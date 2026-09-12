@@ -1,8 +1,11 @@
 import AppKit
 import MrDiffCore
-import UniformTypeIdentifiers
 
-/// 1 組（A と B）を見る窓。上に名前と要約、左に 16 進の表、右に違いの一覧。
+/// 1 組（A と B）を見る窓。上に名前と要約、真ん中に表（種類で変わる）、右に違いの一覧。
+///
+/// 種類は**中身で決める**（CLI と同じ規則: UTF-8 で NUL が無ければテキスト）。
+/// 両方テキストなら 2 画面テキスト、それ以外は Hex。片方だけテキストのときも Hex ──
+/// CLI は「比べない」と断るが、GUI では見せてしまうほうが役に立つ（バイトは並べられる）。
 @MainActor
 final class MainWindowController: NSWindowController {
 
@@ -10,9 +13,9 @@ final class MainWindowController: NSWindowController {
     private let labelB = NSTextField(labelWithString: "B")
     private let summary = NSTextField(labelWithString: "")
     private let hint = NSTextField(labelWithString: S.dropHint)
-    private let hex = HexTable()
     private let spots = SpotList()
-    private var rows: HexRows?
+    private let paneHost = NSView()
+    private var pane: DiffPane?
     /// 1 つだけドロップされたとき、もう 1 つを待つ。
     private var pendingA: URL?
 
@@ -26,8 +29,7 @@ final class MainWindowController: NSWindowController {
         super.init(window: window)
         window.center()
         buildLayout()
-        hex.onSelectOffset = { [weak self] _ in self?.spots.clearSelection() }
-        spots.onSelect = { [weak self] spot in self?.hex.reveal(offset: spot.offset) }
+        spots.onSelect = { [weak self] i in self?.pane?.reveal(spot: i) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
@@ -44,41 +46,58 @@ final class MainWindowController: NSWindowController {
 
         // 読むのと比べるのは裏で。1 GB でも窓が固まらない。
         Task.detached(priority: .userInitiated) { [weak self] in
-            let loaded: Result<HexRows, Error> = Result {
+            let loaded: Result<Loaded, Error> = Result {
                 let da = try Data(contentsOf: a, options: .mappedIfSafe)
                 let db = try Data(contentsOf: b, options: .mappedIfSafe)
-                return HexRows(a: da, b: db, result: BinaryDiff.compare(da, db))
+                if detectKind(da) == .text && detectKind(db) == .text {
+                    return .text(TextRows(diff: compareText(TextSource(data: da), TextSource(data: db))), da.count, db.count)
+                }
+                return .hex(HexRows(a: da, b: db, result: BinaryDiff.compare(da, db)))
             }
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 switch loaded {
-                case .success(let rows):
-                    self.show(rows)
-                case .failure(let error):
-                    self.summary.stringValue = S.cannotOpen(a.path, error.localizedDescription)
+                case .success(let loaded): self.show(loaded)
+                case .failure(let error):  self.summary.stringValue = S.cannotOpen(a.path, error.localizedDescription)
                 }
             }
         }
     }
 
-    private func show(_ rows: HexRows) {
-        self.rows = rows
-        hex.rows = rows
-        spots.spots = rows.spots
-        let r = rows.result
-        var parts: [String] = []
-        if r.isIdentical {
-            parts.append(S.identical)
-        } else {
-            if !r.regions.isEmpty {
-                parts.append(S.summary(regions: r.regions.count, bytes: r.differingBytes, common: min(r.sizeA, r.sizeB)))
-            }
-            if r.sizeA != r.sizeB { parts.append(S.sizes(r.sizeA, r.sizeB)) }
+    private enum Loaded {
+        case hex(HexRows)
+        case text(TextRows, Int, Int)
+    }
+
+    private func show(_ loaded: Loaded) {
+        let pane: DiffPane
+        let sizeA: Int, sizeB: Int
+        switch loaded {
+        case .hex(let rows):
+            pane = HexTable(rows: rows)
+            sizeA = rows.result.sizeA; sizeB = rows.result.sizeB
+        case .text(let rows, let a, let b):
+            pane = TextTable(rows: rows)
+            sizeA = a; sizeB = b
         }
-        summary.stringValue = parts.joined(separator: "  ·  ")
-        labelA.stringValue += "  (\(S.fmt(r.sizeA)) B)"
-        labelB.stringValue += "  (\(S.fmt(r.sizeB)) B)"
-        if let first = rows.spots.first { hex.reveal(offset: first.offset) }
+        self.pane?.view.removeFromSuperview()
+        self.pane = pane
+        paneHost.addSubview(pane.view)
+        pane.view.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            pane.view.leadingAnchor.constraint(equalTo: paneHost.leadingAnchor),
+            pane.view.trailingAnchor.constraint(equalTo: paneHost.trailingAnchor),
+            pane.view.topAnchor.constraint(equalTo: paneHost.topAnchor),
+            pane.view.bottomAnchor.constraint(equalTo: paneHost.bottomAnchor),
+        ])
+        summary.stringValue = pane.summary
+        spots.titles = pane.spotTitles
+        labelA.stringValue += "  (\(S.fmt(sizeA)) B)"
+        labelB.stringValue += "  (\(S.fmt(sizeB)) B)"
+        if !pane.spotTitles.isEmpty {
+            pane.reveal(spot: 0)
+            spots.select(0)
+        }
     }
 
     /// ドロップ。2 つなら比べる。1 つならもう 1 つを待つ。
@@ -100,15 +119,13 @@ final class MainWindowController: NSWindowController {
     // MARK: - 次へ／前へ（View メニュー・⌘↓ ⌘↑）
 
     @objc func nextSpot(_ sender: Any?) {
-        guard let rows, let s = rows.spot(after: hex.currentOffset) else { NSSound.beep(); return }
-        hex.reveal(offset: s.offset)
-        spots.select(s)
+        guard let i = pane?.revealNextSpot() else { NSSound.beep(); return }
+        spots.select(i)
     }
 
     @objc func previousSpot(_ sender: Any?) {
-        guard let rows, let s = rows.spot(before: hex.currentOffset) else { NSSound.beep(); return }
-        hex.reveal(offset: s.offset)
-        spots.select(s)
+        guard let i = pane?.revealPreviousSpot() else { NSSound.beep(); return }
+        spots.select(i)
     }
 
     // MARK: - 組み立て
@@ -143,7 +160,7 @@ final class MainWindowController: NSWindowController {
         let split = NSSplitView()
         split.isVertical = true
         split.dividerStyle = .thin
-        split.addArrangedSubview(hex.scrollView)
+        split.addArrangedSubview(paneHost)
         split.addArrangedSubview(spots.scrollView)
         split.setHoldingPriority(.defaultLow, forSubviewAt: 0)
         split.setHoldingPriority(.defaultHigh, forSubviewAt: 1)
@@ -172,13 +189,13 @@ final class MainWindowController: NSWindowController {
     }
 }
 
-/// 右の一覧。箇所を選ぶと表がそこへ飛ぶ。
+/// 右の一覧。項目を選ぶと表がそこへ飛ぶ。中身の種類は知らない（見出しの文字列だけ）。
 @MainActor
 final class SpotList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     let tableView = NSTableView()
     let scrollView = NSScrollView()
-    var spots: [HexRows.Spot] = [] { didSet { tableView.reloadData() } }
-    var onSelect: ((HexRows.Spot) -> Void)?
+    var titles: [String] = [] { didSet { tableView.reloadData() } }
+    var onSelect: ((Int) -> Void)?
     private var suppress = false
 
     override init() {
@@ -196,46 +213,27 @@ final class SpotList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         scrollView.borderType = .noBorder
     }
 
-    func select(_ spot: HexRows.Spot) {
-        guard let i = spots.firstIndex(of: spot) else { return }
+    func select(_ i: Int) {
+        guard titles.indices.contains(i) else { return }
         suppress = true
         tableView.selectRowIndexes(IndexSet(integer: i), byExtendingSelection: false)
         tableView.scrollRowToVisible(i)
         suppress = false
     }
 
-    func clearSelection() {
-        suppress = true
-        tableView.deselectAll(nil)
-        suppress = false
-    }
-
-    func numberOfRows(in tableView: NSTableView) -> Int { spots.count }
+    func numberOfRows(in tableView: NSTableView) -> Int { titles.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let id = NSUserInterfaceItemIdentifier("spotCell")
-        let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField) ?? {
-            let f = NSTextField(labelWithString: "")
-            f.identifier = id
-            f.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-            f.lineBreakMode = .byTruncatingTail
-            return f
-        }()
-        let s = spots[row]
-        let kind: String
-        switch s.kind {
-        case .changed: kind = ""
-        case .onlyA:   kind = "  " + S.onlyA
-        case .onlyB:   kind = "  " + S.onlyB
-        }
-        cell.stringValue = String(format: "%08X  %@ B%@", s.offset, S.fmt(s.length), kind)
-        cell.textColor = s.kind == .changed ? .labelColor : .secondaryLabelColor
+        let cell = tableView.makeLabelCell(NSUserInterfaceItemIdentifier("spotCell"),
+                                           font: .monospacedSystemFont(ofSize: 11, weight: .regular))
+        cell.lineBreakMode = .byTruncatingTail
+        cell.stringValue = titles[row]
         return cell
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !suppress, tableView.selectedRow >= 0 else { return }
-        onSelect?(spots[tableView.selectedRow])
+        onSelect?(tableView.selectedRow)
     }
 }
 

@@ -5,17 +5,14 @@ import AppKit
 /// 見えている行しか組まない（NSTableView が要るときだけ `HexRows.row` を呼ぶ）。
 /// 1 行は 5 列: オフセット | A の 16 進 | A の文字 | B の 16 進 | B の文字。
 @MainActor
-final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, DiffPane {
 
     let tableView = NSTableView()
     let scrollView = NSScrollView()
+    var view: NSView { scrollView }
 
-    var rows: HexRows? {
-        didSet { tableView.reloadData() }
-    }
-
-    /// 選択が動いたとき（オフセット）。次へ／前への起点に使う。
-    var onSelectOffset: ((Int?) -> Void)?
+    let rows: HexRows
+    private let spots: [HexRows.Spot]
 
     private static let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
     private static let boldFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .bold)
@@ -43,7 +40,9 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         }
     }
 
-    override init() {
+    init(rows: HexRows) {
+        self.rows = rows
+        self.spots = rows.spots
         super.init()
         for c in Column.allCases {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(c.rawValue))
@@ -59,8 +58,6 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         tableView.usesAlternatingRowBackgroundColors = true
         tableView.intercellSpacing = NSSize(width: 6, height: 0)
         tableView.allowsMultipleSelection = false
-        // 選択の青は違いの金を隠す。塗らずに細い枠だけにする（HexRowView）。
-        tableView.selectionHighlightStyle = .regular
         tableView.columnAutoresizingStyle = .noColumnAutoresizing
         tableView.headerView = NSTableHeaderView()
 
@@ -70,73 +67,85 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         scrollView.borderType = .noBorder
     }
 
-    // MARK: - 移動
+    // MARK: - DiffPane
 
-    /// そのオフセットの行を画面に出して選ぶ。
+    var summary: String {
+        let r = rows.result
+        if r.isIdentical { return S.identical }
+        var parts: [String] = []
+        if !r.regions.isEmpty {
+            parts.append(S.summary(regions: r.regions.count, bytes: r.differingBytes, common: min(r.sizeA, r.sizeB)))
+        }
+        if r.sizeA != r.sizeB { parts.append(S.sizes(r.sizeA, r.sizeB)) }
+        return parts.joined(separator: "  ·  ")
+    }
+
+    var spotTitles: [String] {
+        spots.map { s in
+            let kind: String
+            switch s.kind {
+            case .changed: kind = ""
+            case .onlyA:   kind = "  " + S.onlyA
+            case .onlyB:   kind = "  " + S.onlyB
+            }
+            return String(format: "%08X  %@ B%@", s.offset, S.fmt(s.length), kind)
+        }
+    }
+
+    func reveal(spot index: Int) {
+        guard spots.indices.contains(index) else { return }
+        reveal(offset: spots[index].offset)
+    }
+
+    func revealNextSpot() -> Int? {
+        guard let s = rows.spot(after: currentOffset), let i = spots.firstIndex(of: s) else { return nil }
+        reveal(offset: s.offset)
+        return i
+    }
+
+    func revealPreviousSpot() -> Int? {
+        guard let s = rows.spot(before: currentOffset), let i = spots.firstIndex(of: s) else { return nil }
+        reveal(offset: s.offset)
+        return i
+    }
+
+    /// そのオフセットの行を真ん中に出して選ぶ。
     func reveal(offset: Int) {
-        guard let rows, rows.rowCount > 0 else { return }
+        guard rows.rowCount > 0 else { return }
         let row = min(HexRows.rowIndex(forOffset: offset), rows.rowCount - 1)
-        // 端ではなく真ん中に出す。前後の文脈が見えないと「どこが」の答えにならない。
-        let rowRect = tableView.rect(ofRow: row)
-        let visibleHeight = scrollView.contentView.bounds.height
-        let y = max(0, rowRect.midY - visibleHeight / 2)
-        scrollView.contentView.scroll(to: NSPoint(x: scrollView.contentView.bounds.origin.x, y: y))
-        scrollView.reflectScrolledClipView(scrollView.contentView)
+        tableView.scrollRowToCenter(row)
         tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
     }
 
     /// いまの起点。選択があればその行の先頭、無ければ見えている一番上の行。
-    var currentOffset: Int {
-        if tableView.selectedRow >= 0 { return tableView.selectedRow * HexRows.bytesPerRow }
-        let visible = tableView.rows(in: scrollView.contentView.bounds)
-        return max(0, visible.location) * HexRows.bytesPerRow
+    private var currentOffset: Int {
+        let row = tableView.selectedRow >= 0 ? tableView.selectedRow : tableView.topVisibleRow
+        return row * HexRows.bytesPerRow
     }
 
     // MARK: - NSTableViewDataSource
 
-    func numberOfRows(in tableView: NSTableView) -> Int { rows?.rowCount ?? 0 }
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.rowCount }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        let id = NSUserInterfaceItemIdentifier("hexRow")
-        if let v = tableView.makeView(withIdentifier: id, owner: nil) as? HexRowView { return v }
-        let v = HexRowView()
-        v.identifier = id
-        return v
+        tableView.makeRowView("hexRow") { OutlineRowView() }
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let rows, let tableColumn, let column = Column(rawValue: tableColumn.identifier.rawValue) else { return nil }
-        let id = tableColumn.identifier
-        let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField) ?? {
-            let f = NSTextField(labelWithString: "")
-            f.identifier = id
-            f.font = Self.font
-            // 折り返しを切る。切らないと、幅が少し足りない行が `-` や `+` で 2 行目へ折れて
-            // 1 行目しか見えない（文字列側に折り返し点がある ASCII 列で実際に起きた）。
-            f.usesSingleLineMode = true
-            f.cell?.wraps = false
-            f.cell?.isScrollable = true
-            f.lineBreakMode = .byClipping
-            return f
-        }()
+        guard let tableColumn, let column = Column(rawValue: tableColumn.identifier.rawValue) else { return nil }
+        let cell = tableView.makeLabelCell(tableColumn.identifier, font: Self.font)
         let r = rows.row(row)
         switch column {
         case .offset:
-            cell.stringValue = String(format: "%08X", r.offset)
-            cell.textColor = .secondaryLabelColor
-            cell.attributedStringValue = NSAttributedString(string: cell.stringValue,
-                                                            attributes: [.font: Self.font, .foregroundColor: NSColor.secondaryLabelColor])
+            cell.attributedStringValue = NSAttributedString(
+                string: String(format: "%08X", r.offset),
+                attributes: [.font: Self.font, .foregroundColor: NSColor.secondaryLabelColor])
         case .hexA:   cell.attributedStringValue = Self.hexLine(r.a)
         case .hexB:   cell.attributedStringValue = Self.hexLine(r.b)
         case .asciiA: cell.attributedStringValue = Self.asciiLine(r.a)
         case .asciiB: cell.attributedStringValue = Self.asciiLine(r.b)
         }
         return cell
-    }
-
-    func tableViewSelectionDidChange(_ notification: Notification) {
-        let row = tableView.selectedRow
-        onSelectOffset?(row >= 0 ? row * HexRows.bytesPerRow : nil)
     }
 
     // MARK: - 1 行の組み立て
@@ -168,28 +177,11 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate {
 
     private static func byte(_ c: HexRows.Cell, text: String) -> NSAttributedString {
         var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
-        if c.value == nil {
-            attrs[.foregroundColor] = missingColor
-        }
+        if c.value == nil { attrs[.foregroundColor] = missingColor }
         if c.differs {
             attrs[.font] = boldFont
             attrs[.backgroundColor] = differsBackground
         }
         return NSAttributedString(string: text, attributes: attrs)
     }
-}
-
-/// 選択した行。塗りつぶさず、アクセント色の細い枠で「いまここ」だけを言う。
-/// 塗ると、違いの金の地と文字の色が選択の青に負けて、肝心の違いが見えなくなる。
-final class HexRowView: NSTableRowView {
-    override func drawSelection(in dirtyRect: NSRect) {
-        guard selectionHighlightStyle != .none else { return }
-        let rect = bounds.insetBy(dx: 1, dy: 0.5)
-        NSColor.controlAccentColor.withAlphaComponent(0.9).setStroke()
-        let path = NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3)
-        path.lineWidth = 1.5
-        path.stroke()
-    }
-    /// 枠だけなので、文字色を白に反転させない。
-    override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 }

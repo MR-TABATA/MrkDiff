@@ -36,6 +36,13 @@ enum S {
         t("\(regions) 箇所 ── \(fmt(bytes)) / \(fmt(common)) バイトが違う",
           "\(regions) regions — \(fmt(bytes)) of \(fmt(common)) bytes differ")
     }
+    static func textSummary(changed: Int, added: Int, removed: Int) -> String {
+        t("変更 \(changed) 行・追加 \(added) 行・削除 \(removed) 行",
+          "\(changed) changed, \(added) added, \(removed) removed")
+    }
+    static func hunkChanged(_ n: Int) -> String { t("\(n) 行を変更", "\(n) changed") }
+    static func hunkRemoved(_ n: Int) -> String { t("\(n) 行を削除", "\(n) removed") }
+    static func hunkAdded(_ n: Int) -> String   { t("\(n) 行を追加", "\(n) added") }
     static func sizes(_ a: Int, _ b: Int) -> String {
         t("長さが違う ── \(fmt(a)) と \(fmt(b)) バイト", "Sizes differ — \(fmt(a)) vs \(fmt(b)) bytes")
     }

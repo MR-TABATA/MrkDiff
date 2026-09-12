@@ -1,0 +1,209 @@
+import AppKit
+
+/// 2 画面テキストの表。**表は 1 つで、左右を同じ行に並べる**（Hex と同じ設計）。
+///
+/// 1 行は 4 列: 左の行番号 | 左の行 | 右の行番号 | 右の行。
+/// 消えた行は左だけ、足された行は右だけに文字があり、反対側は空のまま色だけ付く。
+/// 置き換えの行は、行内で変わった範囲だけを濃く塗る ── 行ごと赤く塗るだけでは、
+/// `status=200 → 500` の 1 文字が探せない（CLI と同じ考え）。
+@MainActor
+final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, DiffPane {
+
+    let tableView = NSTableView()
+    let scrollView = NSScrollView()
+    var view: NSView { scrollView }
+
+    let rows: TextRows
+
+    private static let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+    private static let numberWidth: CGFloat = 56
+
+    /// 色。地は薄く、行内の変わった範囲だけ濃く。
+    enum Tint {
+        static let removed = NSColor.systemRed.withAlphaComponent(0.10)
+        static let added = NSColor.systemGreen.withAlphaComponent(0.12)
+        static let changed = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.12)
+        static let inline = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.45)
+    }
+
+    enum Column: String, CaseIterable {
+        case numA, textA, numB, textB
+    }
+
+    init(rows: TextRows) {
+        self.rows = rows
+        super.init()
+        for c in Column.allCases {
+            let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(c.rawValue))
+            switch c {
+            case .numA, .numB:
+                col.title = ""
+                col.width = Self.numberWidth
+                col.minWidth = Self.numberWidth
+                col.resizingMask = []
+            case .textA:
+                col.title = "A"
+                col.minWidth = 200
+                col.resizingMask = .autoresizingMask
+            case .textB:
+                col.title = "B"
+                col.minWidth = 200
+                col.resizingMask = .autoresizingMask
+            }
+            tableView.addTableColumn(col)
+        }
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.rowHeight = 18
+        tableView.intercellSpacing = NSSize(width: 6, height: 0)
+        tableView.allowsMultipleSelection = false
+        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        tableView.headerView = NSTableHeaderView()
+
+        scrollView.documentView = tableView
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.borderType = .noBorder
+    }
+
+    // MARK: - DiffPane
+
+    var summary: String {
+        let d = rows.diff
+        if d.isIdentical { return S.identical }
+        return S.textSummary(changed: d.changed, added: d.added, removed: d.removed)
+    }
+
+    var spotTitles: [String] {
+        rows.hunks.map { h in
+            let r = rows.rows[h.row]
+            // 見出しの行番号は、その側にある行のもの（消えた塊なら左、足された塊なら右）。
+            let line = (r.left ?? r.right ?? 0) + 1
+            let side = r.left != nil ? "A" : "B"
+            let what: String
+            switch h.kind {
+            case .changed: what = S.hunkChanged(h.rows)
+            case .removed: what = S.hunkRemoved(h.rows)
+            case .added:   what = S.hunkAdded(h.rows)
+            case .equal:   what = ""
+            }
+            return "\(side):\(line)  \(what)"
+        }
+    }
+
+    func reveal(spot index: Int) {
+        guard rows.hunks.indices.contains(index) else { return }
+        reveal(row: rows.hunks[index].row)
+    }
+
+    func revealNextSpot() -> Int? {
+        guard let h = rows.hunk(after: currentRow), let i = rows.hunks.firstIndex(of: h) else { return nil }
+        reveal(row: h.row)
+        return i
+    }
+
+    func revealPreviousSpot() -> Int? {
+        guard let h = rows.hunk(before: currentRow), let i = rows.hunks.firstIndex(of: h) else { return nil }
+        reveal(row: h.row)
+        return i
+    }
+
+    private func reveal(row: Int) {
+        guard rows.rowCount > 0 else { return }
+        let row = min(row, rows.rowCount - 1)
+        tableView.scrollRowToCenter(row)
+        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+    }
+
+    private var currentRow: Int {
+        tableView.selectedRow >= 0 ? tableView.selectedRow : tableView.topVisibleRow
+    }
+
+    // MARK: - NSTableViewDataSource
+
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.rowCount }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let v = tableView.makeRowView("textRow") { TextRowView() }
+        let r = rows.rows[row]
+        v.leftTint = Self.tint(for: r.kind, side: .left)
+        v.rightTint = Self.tint(for: r.kind, side: .right)
+        v.table = tableView
+        return v
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let tableColumn, let column = Column(rawValue: tableColumn.identifier.rawValue) else { return nil }
+        let cell = tableView.makeLabelCell(tableColumn.identifier, font: Self.font)
+        let r = rows.rows[row]
+        switch column {
+        case .numA: cell.attributedStringValue = Self.number(r.left)
+        case .numB: cell.attributedStringValue = Self.number(r.right)
+        case .textA:
+            let (l, _) = rows.inlineRanges(r)
+            cell.attributedStringValue = Self.line(rows.leftText(r), ranges: l)
+        case .textB:
+            let (_, rr) = rows.inlineRanges(r)
+            cell.attributedStringValue = Self.line(rows.rightText(r), ranges: rr)
+        }
+        return cell
+    }
+
+    // MARK: - 1 行の組み立て
+
+    private enum Side { case left, right }
+
+    private static func tint(for kind: TextRows.Kind, side: Side) -> NSColor? {
+        switch kind {
+        case .equal:   return nil
+        case .changed: return Tint.changed
+        case .removed: return side == .left ? Tint.removed : nil
+        case .added:   return side == .right ? Tint.added : nil
+        }
+    }
+
+    private static func number(_ n: Int?) -> NSAttributedString {
+        NSAttributedString(string: n.map { String($0 + 1) } ?? "",
+                           attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
+    }
+
+    /// タブは 4 桁に開く（NSTextField はタブ幅を持たないので、開かないと詰まって見える）。
+    private static func line(_ text: String?, ranges: [Range<Int>]) -> NSAttributedString {
+        guard let text else { return NSAttributedString(string: "") }
+        let out = NSMutableAttributedString(string: text.replacingOccurrences(of: "\t", with: "    "),
+                                            attributes: [.font: font, .foregroundColor: NSColor.labelColor])
+        guard !ranges.isEmpty, !text.contains("\t") else { return out }
+        // 範囲は Character 単位（CharDiff の約束）。NSString の UTF-16 の位置へ写す。
+        let chars = Array(text)
+        for r in ranges {
+            let lo = min(r.lowerBound, chars.count), hi = min(r.upperBound, chars.count)
+            guard hi > lo else { continue }
+            let start = String(chars[0..<lo]).utf16.count
+            let len = String(chars[lo..<hi]).utf16.count
+            out.addAttribute(.backgroundColor, value: Tint.inline, range: NSRange(location: start, length: len))
+        }
+        return out
+    }
+}
+
+/// 行の地を左右で塗り分ける。消えた行は左だけ赤、足された行は右だけ緑。
+final class TextRowView: OutlineRowView {
+    var leftTint: NSColor?
+    var rightTint: NSColor?
+    weak var table: NSTableView?
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+        guard let table else { return }
+        // 列の境目は表に聞く（列幅は利用者が変えられる）。
+        let leftEnd = table.rect(ofColumn: 1).maxX + table.intercellSpacing.width / 2
+        if let leftTint {
+            leftTint.setFill()
+            NSRect(x: 0, y: 0, width: leftEnd, height: bounds.height).fill()
+        }
+        if let rightTint {
+            rightTint.setFill()
+            NSRect(x: leftEnd, y: 0, width: bounds.width - leftEnd, height: bounds.height).fill()
+        }
+    }
+}

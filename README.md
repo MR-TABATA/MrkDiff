@@ -25,6 +25,9 @@ MrLicense  (private,      ../MrLicense) ──┴─→ MrkDiffApp (library) ─
 | `Sources/MrkDiff/main.swift` | 実行ファイル。1 行 |
 | `Sources/MrkDiffApp/HexRows.swift` | 行の組み立て（純関数・テスト対象）。A と B を同じ行に並べる |
 | `Sources/MrkDiffApp/HexTable.swift` | 16 進の表（NSTableView・見えている行しか組まない） |
+| `Sources/MrkDiffApp/TextRows.swift` | 2 画面テキストの行（純関数・テスト対象）。DiffOp を左右の行に開く |
+| `Sources/MrkDiffApp/TextTable.swift` | 2 画面テキストの表。行内の変わった範囲だけ濃く塗る |
+| `Sources/MrkDiffApp/DiffPane.swift` | 窓と表のあいだの約束（要約・違いの一覧・次へ／前へ）。枠だけの選択行 |
 | `Sources/MrkDiffApp/MainWindowController.swift` | 窓。要約・表・違いの一覧・ドロップ |
 | `Sources/MrkDiffApp/App.swift` | 入口・メニュー・ライセンスの状態 |
 | `Sources/MrkDiffApp/LicenseConfig.swift` | Polar の設定（組織 ID はまだ空 ＝「販売の準備中」） |
@@ -41,9 +44,16 @@ swift test
 
 バンドル ID は `com.aaedit.MrkDiff`。Keychain のサービス名は `com.aaedit.MrkDiff.license`。
 
+## 種類の決め方
+
+中身で決める（CLI と同じ: UTF-8 で NUL が無ければテキスト）。両方テキストなら 2 画面
+テキスト、それ以外は Hex。片方だけテキストのときも Hex ── CLI は「比べない」と断るが、
+GUI では見せてしまうほうが役に立つ。MrEditorCore の DiffViewer は使わない（internal で、
+10 GB 用の機構が 4,800 行付いてくる。ここで比べるテキストにそれは要らない）。
+
 ## 未決
 
 - 何を制限するか（試用の形）。いまはライセンス窓とメニューだけで、機能は全部動く
 - 大容量（1 GB 級）。NSTableView の行数の限界を越えるので、行を自前で描く段が要る
-- 2 画面テキスト diff と画像オーバーレイ（MrkDiff Hex v1 の残り 2 つ）
+- 画像オーバーレイ（MrkDiff Hex v1 の残り 1 つ）
 - 売値（直前に決める）・EULA・公証
