@@ -26,6 +26,8 @@ final class ImagePane: NSObject, DiffPane {
     private let sizeA: Size
     private let sizeB: Size
     private let firstPoint: Point?
+    /// 「最初の違い」にいるか（次・前は 1 つしか無いので、いれば止まる）。
+    private var atFirst = false
 
     /// `mask` は 1 画素 1 バイト（寸法が違えば nil）。
     init(a: DecodedImage, b: DecodedImage) {
@@ -66,28 +68,35 @@ final class ImagePane: NSObject, DiffPane {
 
     func reveal(spot index: Int) {
         guard index == 0, let p = firstPoint else { return }
+        atFirst = true
         centre(on: p)
     }
 
     /// 画像の「違い」は 1 つ（最初の位置）しか持たない。塊の一覧は判定側の仕事で、まだ無い。
+    /// もうそこにいれば nil（＝止まる。同じ点へ何度も飛ばない）。
     func revealNextSpot() -> Int? {
-        guard let p = firstPoint else { return nil }
-        centre(on: p)
+        guard firstPoint != nil, !atFirst else { return nil }
+        reveal(spot: 0)
         return 0
     }
     func revealPreviousSpot() -> Int? { revealNextSpot() }
 
     private func centre(on p: Point) {
         // 100% に寄せてから、その画素を真ん中に。
+        centering = true
         if scrollView.magnification < 1 { setZoom(1) }
         let m = scrollView.magnification
+        // contentView の bounds は倍率込みの文書座標なので、そのまま使える。
         let visible = scrollView.contentView.bounds.size
         // 並べる見方では B 側（右）の同じ点を真ん中に ── 印は B の上に出るので。
         let px = canvas.mode == .sideBySide ? CGFloat(p.x) + canvas.imageSize.width + ImageCanvas.gap : CGFloat(p.x)
-        let x = px - visible.width / 2 / m
-        let y = canvas.canvasSize.height - CGFloat(p.y) - visible.height / 2 / m
+        // キャンバスは上下反転（isFlipped）で描いているので、y は上からの距離のまま。
+        let x = px - visible.width / 2
+        let y = CGFloat(p.y) - visible.height / 2
+        centering = true
         scrollView.contentView.scroll(to: NSPoint(x: max(0, x), y: max(0, y)))
         scrollView.reflectScrolledClipView(scrollView.contentView)
+        centering = false
     }
 
     // MARK: - 操作
@@ -129,6 +138,17 @@ final class ImagePane: NSObject, DiffPane {
         zoomLabel.stringValue = String(format: "%.0f%%", m * 100)
     }
 
+    /// 手でスクロール・拡大したら「最初の違いにいる」状態を解く（次で戻れるように）。
+    private func watchManualScroll() {
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
+                                               object: scrollView.contentView, queue: .main) { [weak self] _ in
+            guard let self, !self.centering else { return }
+            self.atFirst = false
+        }
+    }
+    private var centering = false
+
     // MARK: - 組み立て
 
     private func buildLayout() {
@@ -169,6 +189,7 @@ final class ImagePane: NSObject, DiffPane {
         scrollView.backgroundColor = .windowBackgroundColor
         scrollView.drawsBackground = true
         canvas.frame = NSRect(origin: .zero, size: canvas.canvasSize)
+        watchManualScroll()
 
         root.orientation = .vertical
         root.alignment = .leading
