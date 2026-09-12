@@ -203,14 +203,14 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
 
     private func number(_ n: Int?) -> NSAttributedString {
         NSAttributedString(string: n.map { String($0 + 1) } ?? "",
-                           attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
+                           attributes: [.font: font, .foregroundColor: Settings.dimText])
     }
 
     /// タブは 4 桁に開く（NSTextField はタブ幅を持たないので、開かないと詰まって見える）。
     private func line(_ text: String?, ranges: [Range<Int>]) -> NSAttributedString {
         guard let text else { return NSAttributedString(string: "") }
         let out = NSMutableAttributedString(string: text.replacingOccurrences(of: "\t", with: "    "),
-                                            attributes: [.font: font, .foregroundColor: NSColor.labelColor])
+                                            attributes: [.font: font, .foregroundColor: Settings.text])
         guard !ranges.isEmpty, !text.contains("\t") else { return out }
         // 範囲は Character 単位（CharDiff の約束）。NSString の UTF-16 の位置へ写す。
         let chars = Array(text)

@@ -13,6 +13,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     private let labelB = NSTextField(labelWithString: S.right)
     private let summary = NSTextField(labelWithString: "")
     private let hint = NSTextField(labelWithString: S.dropHint)
+    /// 見出しの地（設定で色を変えられる）。
+    private let headerBox = NSView()
     private let spots = SpotList()
     private let paneHost = NSView()
     private var pane: DiffPane?
@@ -48,6 +50,20 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         NotificationCenter.default.addObserver(forName: .accessChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.applyAccess() }
         }
+        applyColors()
+        NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyColors() }
+        }
+    }
+
+    /// 設定の色（見出し・一覧・文字）。表と画像は各ペインが自分で見る。
+    private func applyColors() {
+        headerBox.wantsLayer = true
+        headerBox.layer?.backgroundColor = (Settings.headerBackground ?? .clear).cgColor
+        for l in [labelA, labelB] { l.textColor = Settings.text }
+        summary.textColor = Settings.dimText
+        accessNote.textColor = Settings.dimText
+        spots.applyColors()
     }
 
     // MARK: - 試用・ライセンス
@@ -360,6 +376,14 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         header.alignment = .leading
         header.spacing = 4
         header.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 8, right: 16)
+        header.translatesAutoresizingMaskIntoConstraints = false
+        headerBox.addSubview(header)
+        NSLayoutConstraint.activate([
+            header.leadingAnchor.constraint(equalTo: headerBox.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: headerBox.trailingAnchor),
+            header.topAnchor.constraint(equalTo: headerBox.topAnchor),
+            header.bottomAnchor.constraint(equalTo: headerBox.bottomAnchor),
+        ])
 
         let split = NSSplitView()
         split.isVertical = true
@@ -371,7 +395,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         spots.scrollView.widthAnchor.constraint(greaterThanOrEqualToConstant: 230).isActive = true
         spots.scrollView.widthAnchor.constraint(lessThanOrEqualToConstant: 320).isActive = true
 
-        let root = NSStackView(views: [header, split])
+        let root = NSStackView(views: [headerBox, split])
         root.orientation = .vertical
         root.alignment = .leading
         root.spacing = 0
@@ -398,7 +422,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             root.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             root.topAnchor.constraint(equalTo: content.topAnchor),
             root.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            header.widthAnchor.constraint(equalTo: root.widthAnchor),
+            headerBox.widthAnchor.constraint(equalTo: root.widthAnchor),
             summaryRow.widthAnchor.constraint(equalTo: header.widthAnchor, constant: -32),
             split.widthAnchor.constraint(equalTo: root.widthAnchor),
             hint.centerXAnchor.constraint(equalTo: content.centerXAnchor),
@@ -431,6 +455,11 @@ final class SpotList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         scrollView.borderType = .noBorder
     }
 
+    func applyColors() {
+        tableView.backgroundColor = Settings.sidebarBackground ?? .controlBackgroundColor
+        tableView.reloadData()
+    }
+
     func select(_ i: Int) {
         guard titles.indices.contains(i) else { return }
         suppress = true
@@ -446,6 +475,7 @@ final class SpotList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
                                            font: .monospacedSystemFont(ofSize: 11, weight: .regular))
         cell.lineBreakMode = .byTruncatingTail
         cell.stringValue = titles[row]
+        cell.textColor = Settings.text
         return cell
     }
 

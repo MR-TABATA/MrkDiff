@@ -194,7 +194,7 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         case .offset:
             cell.attributedStringValue = NSAttributedString(
                 string: String(format: "%08X", r.offset),
-                attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
+                attributes: [.font: font, .foregroundColor: Settings.dimText])
         case .hexA:   cell.attributedStringValue = hexLine(r.a)
         case .hexB:   cell.attributedStringValue = hexLine(r.b)
         case .asciiA: cell.attributedStringValue = asciiLine(r.a)
@@ -231,8 +231,8 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     }
 
     private func byte(_ c: HexRows.Cell, text: String) -> NSAttributedString {
-        var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
-        if c.value == nil { attrs[.foregroundColor] = Self.missingColor }
+        var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Settings.text]
+        if c.value == nil { attrs[.foregroundColor] = Settings.dimText.withAlphaComponent(0.4) }
         if c.differs {
             attrs[.font] = boldFont
             attrs[.backgroundColor] = Self.differsBackground
