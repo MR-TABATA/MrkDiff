@@ -107,6 +107,17 @@ enum S {
         return f.string(from: NSNumber(value: n)) ?? String(n)
     }
 
+    // MARK: - 試用
+
+    static let trialOver         = t("試用は終わりました", "Trial over")
+    static let trialOverTitle    = t("14 日の試用が終わりました", "The 14-day trial is over")
+    static let trialOverBody     = t("ここまで使ってくださってありがとうございます。続けるにはライセンスをどうぞ。購入後に届くキーを「ライセンス…」から入れると、そのまま使えます。",
+                                     "Thank you for trying it. To keep going, please buy a license — paste the key from your purchase email under “License…” and everything comes back.")
+    static func trialUntil(_ until: Date) -> String {
+        let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .short
+        return t("試用中 ── \(f.string(from: until)) まで", "Trial — until \(f.string(from: until))")
+    }
+
     // MARK: - ライセンス（MrkEditor と同じ文言）
 
     static let windowTitle       = t("ライセンス", "License")

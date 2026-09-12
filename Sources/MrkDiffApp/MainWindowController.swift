@@ -16,13 +16,23 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     private let spots = SpotList()
     private let paneHost = NSView()
     private var pane: DiffPane?
+    /// 買っていない人向けの 1 行（試用中 ── ◯月◯日 ◯:◯◯ まで）。買っていれば空。
+    private let accessNote = NSTextField(labelWithString: "")
+    /// 試用が終わったときに表の代わりに出す板。
+    private let lock = LockView()
+    private let access: () -> Access
+    private let openLicense: () -> Void
+    private let purchaseURL: URL?
     /// いま比べている 2 つ。片方だけ差し替えるときに使う。
     private var urlA: URL?
     private var urlB: URL?
     /// 1 つだけドロップされたとき、もう 1 つを待つ。
     private var pendingA: URL?
 
-    init() {
+    init(access: @escaping () -> Access, openLicense: @escaping () -> Void, purchaseURL: URL?) {
+        self.access = access
+        self.openLicense = openLicense
+        self.purchaseURL = purchaseURL
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 680),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
@@ -34,13 +44,40 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         buildLayout()
         buildToolbar()
         spots.onSelect = { [weak self] i in self?.pane?.reveal(spot: i) }
+        applyAccess()
+        NotificationCenter.default.addObserver(forName: .accessChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyAccess() }
+        }
     }
+
+    // MARK: - 試用・ライセンス
+
+    /// 買っていなければ 1 行出す。試用が終わっていれば表を隠して板を出す。
+    private func applyAccess() {
+        switch access() {
+        case .licensed:
+            accessNote.stringValue = ""
+            lock.isHidden = true
+        case .trial(let until):
+            accessNote.stringValue = S.trialUntil(until)
+            lock.isHidden = true
+        case .expired:
+            accessNote.stringValue = S.trialOver
+            lock.isHidden = false
+            lock.window?.makeFirstResponder(nil)
+        }
+        accessNote.isHidden = accessNote.stringValue.isEmpty
+    }
+
+    /// 試用が終わっていれば何もさせない（ドロップ・開く・メニュー）。
+    private var mayUse: Bool { access().allowsUse }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
 
     // MARK: - 読み込み
 
     func load(a: URL, b: URL) {
+        guard mayUse else { NSSound.beep(); return }
         pendingA = nil
         urlA = a
         urlB = b
@@ -167,7 +204,9 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(clearComparison(_:)), #selector(nextSpot(_:)), #selector(previousSpot(_:)):
-            return pane != nil
+            return pane != nil && mayUse
+        case #selector(replaceA(_:)), #selector(replaceB(_:)):
+            return mayUse
         default:
             return true
         }
@@ -176,6 +215,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     /// ドロップ。2 つなら比べる。1 つで、組がもうあるなら**落とした側だけ差し替える**
     /// （左半分なら A、右半分なら B）。組が無ければ、もう 1 つを待つ。
     func drop(urls: [URL], at point: NSPoint?) {
+        guard mayUse else { NSSound.beep(); return }
         let files = urls.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) ?? false }
         if files.count >= 2 {
             load(a: files[0], b: files[1])
@@ -276,9 +316,9 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     /// 組が無いときは「A/B を変更」「前へ／次へ」「消す」を灰色に。「開く」だけは常に。
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
         switch Tool(rawValue: item.itemIdentifier.rawValue) {
-        case .open, .none: return true
-        case .changeA, .changeB: return true
-        case .previous, .next, .clear: return pane != nil
+        case .open, .none: return mayUse
+        case .changeA, .changeB: return mayUse
+        case .previous, .next, .clear: return pane != nil && mayUse
         }
     }
 
@@ -306,7 +346,16 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         names.distribution = .fillEqually
         names.spacing = 16
 
-        let header = NSStackView(views: [names, summary])
+        accessNote.font = .systemFont(ofSize: 11)
+        accessNote.textColor = .secondaryLabelColor
+        accessNote.alignment = .right
+        accessNote.setContentHuggingPriority(.required, for: .horizontal)
+        let summaryRow = NSStackView(views: [summary, accessNote])
+        summaryRow.orientation = .horizontal
+        summaryRow.distribution = .fill
+        summary.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let header = NSStackView(views: [names, summaryRow])
         header.orientation = .vertical
         header.alignment = .leading
         header.spacing = 4
@@ -331,12 +380,26 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         content.addSubview(hint)
         hint.translatesAutoresizingMaskIntoConstraints = false
 
+        // 試用切れの板。表の上に被せる（表そのものは残しておき、鍵を入れたら戻る）。
+        lock.onLicense = { [weak self] in self?.openLicense() }
+        lock.onBuy = { [weak self] in if let u = self?.purchaseURL { NSWorkspace.shared.open(u) } }
+        lock.translatesAutoresizingMaskIntoConstraints = false
+        lock.isHidden = true
+        content.addSubview(lock)
+        NSLayoutConstraint.activate([
+            lock.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            lock.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            lock.topAnchor.constraint(equalTo: split.topAnchor),
+            lock.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+
         NSLayoutConstraint.activate([
             root.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             root.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             root.topAnchor.constraint(equalTo: content.topAnchor),
             root.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             header.widthAnchor.constraint(equalTo: root.widthAnchor),
+            summaryRow.widthAnchor.constraint(equalTo: header.widthAnchor, constant: -32),
             split.widthAnchor.constraint(equalTo: root.widthAnchor),
             hint.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             hint.centerYAnchor.constraint(equalTo: content.centerYAnchor),
@@ -457,4 +520,50 @@ final class DropView: NSView {
         let size = label.size(withAttributes: attrs)
         label.draw(at: NSPoint(x: half.midX - size.width / 2, y: half.midY - size.height / 2), withAttributes: attrs)
     }
+}
+
+/// 試用が終わったあとの板。理由と、次にできること（買う・鍵を入れる）だけを言う。
+final class LockView: NSView {
+    var onLicense: (() -> Void)?
+    var onBuy: (() -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        let title = NSTextField(labelWithString: S.trialOverTitle)
+        title.font = .systemFont(ofSize: 20, weight: .semibold)
+        title.alignment = .center
+        let body = NSTextField(wrappingLabelWithString: S.trialOverBody)
+        body.alignment = .center
+        body.textColor = .secondaryLabelColor
+        body.preferredMaxLayoutWidth = 420
+        let buy = NSButton(title: S.purchase, target: self, action: #selector(buyTapped))
+        buy.keyEquivalent = "\r"
+        let lic = NSButton(title: S.menuLicense, target: self, action: #selector(licenseTapped))
+        let buttons = NSStackView(views: [lic, buy])
+        buttons.orientation = .horizontal
+        buttons.spacing = 12
+        let stack = NSStackView(views: [title, body, buttons])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
+
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+    }
+
+    /// 下の表へクリックやドロップを通さない。
+    override func mouseDown(with event: NSEvent) {}
+    override func hitTest(_ point: NSPoint) -> NSView? { isHidden ? nil : (super.hitTest(point) ?? self) }
+
+    @objc private func buyTapped() { onBuy?() }
+    @objc private func licenseTapped() { onLicense?() }
 }

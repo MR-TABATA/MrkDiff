@@ -14,7 +14,7 @@ public enum MrkDiffApp {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidation, NSMenuItemValidation {
 
     private var windows: [MainWindowController] = []
     private let license = LicenseController()
@@ -54,7 +54,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @discardableResult
     private func newWindow() -> MainWindowController {
-        let w = MainWindowController()
+        let w = MainWindowController(access: { [weak self] in self?.license.access ?? .licensed },
+                                     openLicense: { [weak self] in self?.license.openWindow() },
+                                     purchaseURL: LicenseConfig.shipping.purchaseURL)
         windows.append(w)
         w.showWindow(nil)
         return w
@@ -92,6 +94,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func newDocument(_ sender: Any?) { newWindow() }
+
+    /// 「開く」は AppDelegate が受けるので、試用切れの灰色もここで。
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool { license.access.allowsUse }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action == #selector(openTwoFiles(_:)) ? license.access.allowsUse : true
+    }
 
     @objc private func openLicense(_ sender: Any?) { license.openWindow() }
 
@@ -165,17 +173,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 final class LicenseController {
     private let config: LicenseConfig
     private let license: LicenseManager
-    private(set) var state: LicenseState
+    private(set) var state: LicenseState { didSet { NotificationCenter.default.post(name: .accessChanged, object: nil) } }
     private var window: LicenseWindowController?
+    private let trialStore: TrialStore
 
     init(config: LicenseConfig = .shipping) {
         self.config = config
         self.license = config.makeManager()
         // 起動時はネットワークに触らない（保存済みの答えだけを見る）。
         self.state = license.currentState()
+        // 試用の始まりは、ライセンスと同じ Keychain のサービスに別の鍵で。
+        self.trialStore = TrialStore(store: KeychainSecretStore(service: config.keychainService), secret: config.recordSecret)
     }
 
     var isEntitled: Bool { state.isEntitled }
+
+    /// いま比較してよいか。買っていれば常に。買っていなければ試用の間だけ。
+    var access: Access {
+        if isEntitled { return .licensed }
+        var now = Date()
+        #if DEBUG
+        // 試用切れの画面を見るための逃げ道。配布ビルドには存在しない。
+        //   MRKDIFF_TRIAL_DAYS_AGO=20 open -a "MrkDiff Hex"
+        if let raw = ProcessInfo.processInfo.environment["MRKDIFF_TRIAL_DAYS_AGO"], let days = Double(raw) {
+            now = trialStore.trial().start.addingTimeInterval(days * 86_400)
+        }
+        #endif
+        switch trialStore.trial().state(now: now) {
+        case .active(let until):  return .trial(until: until)
+        case .expired(let since): return .expired(since: since)
+        }
+    }
 
     /// 起動後に 1 度。再検証は裏で、失敗しても何も起きない（猶予の中なら状態は変わらない）。
     func activate() {
@@ -205,4 +233,9 @@ final class LicenseController {
         window = controller
         controller.show(state: state, keySuffix: license.displayKey())
     }
+}
+
+extension Notification.Name {
+    /// ライセンスの状態が変わった（鍵を入れた・外した）。窓が表示を引き直す。
+    static let accessChanged = Notification.Name("MrkDiff.accessChanged")
 }
