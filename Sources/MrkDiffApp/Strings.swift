@@ -71,6 +71,13 @@ enum S {
     static func comparedWith(_ n: Int) -> String {
         t("±\(n) で比較", "compared with ±\(n) per channel")
     }
+    static func toneShift(_ t: ToneDifference) -> String {
+        let n = abs(Int(t.overall.rounded()))
+        let ch = t.mean.map { String(format: "%+.0f", $0) }.joined(separator: " ")
+        return t.overall > 0
+            ? self.t("B は全体に約 \(n) 明るい（R G B: \(ch)）", "B is brighter overall by about \(n) (R G B: \(ch))")
+            : self.t("B は全体に約 \(n) 暗い（R G B: \(ch)）", "B is darker overall by about \(n) (R G B: \(ch))")
+    }
     static func regionTitle(_ r: PixelRegion) -> String {
         "(\(r.x),\(r.y)) \(r.width)×\(r.height) \(fmt(r.count))px"
     }

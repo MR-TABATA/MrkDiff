@@ -26,6 +26,9 @@ final class ImagePane: NSObject, DiffPane {
     private let b: DecodedImage
     private var comparison: ImageComparison = .identical
     private var regions: [PixelRegion] = []
+    /// 全体の色の差（B − A の平均）。しきい値に依らないので 1 回だけ。
+    private lazy var tone: ToneDifference? = toneDifference(a: a.pixels, sizeA: a.size, b: b.pixels, sizeB: b.size,
+                                                            bytesPerPixel: a.bytesPerPixel)
     /// いまいる塊（一覧の添字）。
     private var currentSpot: Int?
     /// しきい値。0 = 完全一致。JPEG の撮り直しや保存し直しは全画素が少しずつずれるので、
@@ -82,8 +85,15 @@ final class ImagePane: NSObject, DiffPane {
             base = S.imageSummary(changed: d.changed, total: d.total, percent: d.displayPercent,
                                   regions: regions.count, maxGap: d.maxGap)
         }
+        var parts = [base]
         // 緩めて比べたなら、そう言う（CLI と同じ約束）。
-        return t > 0 ? base + "  ·  " + S.comparedWith(t) : base
+        if t > 0 { parts.append(S.comparedWith(t)) }
+        // 全体が同じ向きにずれているなら、そう言う。「44% が違う」写真が、実は全画素が +20
+        // 明るいだけだった ── 数だけでは圧縮のノイズとも細工とも区別がつかない。
+        if case .differ = comparison, let tone, abs(tone.overall) >= 2 {
+            parts.append(S.toneShift(tone))
+        }
+        return parts.joined(separator: "  ·  ")
     }
 
     var spotTitles: [String] {
