@@ -1,4 +1,5 @@
 import Foundation
+import MrDiffCore
 
 /// 文言。数が少ないうちは `.lproj` を持たず、日本語か否かだけで切り替える
 /// （MrkEditor の `ProStrings` と同じ作り）。増えてきたら Resources/ を足して `Bundle.module` へ。
@@ -43,6 +44,21 @@ enum S {
     static func hunkChanged(_ n: Int) -> String { t("\(n) 行を変更", "\(n) changed") }
     static func hunkRemoved(_ n: Int) -> String { t("\(n) 行を削除", "\(n) removed") }
     static func hunkAdded(_ n: Int) -> String   { t("\(n) 行を追加", "\(n) added") }
+    // 画像
+    static let highlightDifferences = t("違う画素に印", "Highlight differences")
+    static let zoomFit              = t("全体", "Fit")
+    static func firstDifference(_ p: MrDiffCore.Point) -> String {
+        t("最初の違い (\(p.x), \(p.y))", "First difference at (\(p.x), \(p.y))")
+    }
+    static func imageSizes(_ a: MrDiffCore.Size, _ b: MrDiffCore.Size) -> String {
+        t("寸法が違う ── \(a.width)×\(a.height) と \(b.width)×\(b.height)",
+          "Sizes differ — \(a.width)×\(a.height) vs \(b.width)×\(b.height)")
+    }
+    static func imageSummary(changed: Int, total: Int, percent: String?, first: MrDiffCore.Point, maxGap: Int) -> String {
+        let count = percent.map { "\(fmt(changed)) / \(fmt(total)) (\($0)%)" } ?? "\(fmt(changed)) / \(fmt(total))"
+        return t("\(count) 画素が違う  ·  最初は (\(first.x), \(first.y))  ·  チャンネル差の最大 \(maxGap)",
+                 "\(count) pixels differ  ·  first at (\(first.x), \(first.y))  ·  largest per-channel gap \(maxGap)")
+    }
     static func sizes(_ a: Int, _ b: Int) -> String {
         t("長さが違う ── \(fmt(a)) と \(fmt(b)) バイト", "Sizes differ — \(fmt(a)) vs \(fmt(b)) bytes")
     }

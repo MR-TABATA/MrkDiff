@@ -52,6 +52,10 @@ final class MainWindowController: NSWindowController {
                 if detectKind(da) == .text && detectKind(db) == .text {
                     return .text(TextRows(diff: compareText(TextSource(data: da), TextSource(data: db))), da.count, db.count)
                 }
+                // 両方が画像として読めれば重ね合わせ。片方だけならバイトを並べる（CLI と同じ振り分け）。
+                if looksLikeImage(da) && looksLikeImage(db) {
+                    return .image(try loadImage(at: a), try loadImage(at: b), da.count, db.count)
+                }
                 return .hex(HexRows(a: da, b: db, result: BinaryDiff.compare(da, db)))
             }
             await MainActor.run { [weak self] in
@@ -67,6 +71,7 @@ final class MainWindowController: NSWindowController {
     private enum Loaded {
         case hex(HexRows)
         case text(TextRows, Int, Int)
+        case image(DecodedImage, DecodedImage, Int, Int)
     }
 
     private func show(_ loaded: Loaded) {
@@ -78,6 +83,9 @@ final class MainWindowController: NSWindowController {
             sizeA = rows.result.sizeA; sizeB = rows.result.sizeB
         case .text(let rows, let a, let b):
             pane = TextTable(rows: rows)
+            sizeA = a; sizeB = b
+        case .image(let ia, let ib, let a, let b):
+            pane = ImagePane(a: ia, b: ib)
             sizeA = a; sizeB = b
         }
         self.pane?.view.removeFromSuperview()
