@@ -67,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - メニュー
 
-    @objc private func openTwoFiles(_ sender: Any?) {
+    @objc func openTwoFiles(_ sender: Any?) {
         let panel = NSOpenPanel()
         panel.title = S.openTitle
         panel.message = S.openTitle

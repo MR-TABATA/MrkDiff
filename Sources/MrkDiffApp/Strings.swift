@@ -30,6 +30,15 @@ enum S {
     static let menuPrevSpot     = t("前の違い", "Previous Difference")
     static let menuWindow       = t("ウインドウ", "Window")
 
+    // MARK: - ツールバー
+
+    static let toolOpen         = t("開く", "Open")
+    static let toolChangeA      = t("A を変更", "Change A")
+    static let toolChangeB      = t("B を変更", "Change B")
+    static let toolPrevious     = t("前の違い", "Previous")
+    static let toolNext         = t("次の違い", "Next")
+    static let toolClear        = t("消す", "Clear")
+
     // MARK: - 窓
 
     static let dropHint         = t("ここに 2 つのファイルをドロップ", "Drop two files here")

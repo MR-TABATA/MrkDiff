@@ -7,7 +7,7 @@ import MrDiffCore
 /// 両方テキストなら 2 画面テキスト、それ以外は Hex。片方だけテキストのときも Hex ──
 /// CLI は「比べない」と断るが、GUI では見せてしまうほうが役に立つ（バイトは並べられる）。
 @MainActor
-final class MainWindowController: NSWindowController, NSMenuItemValidation {
+final class MainWindowController: NSWindowController, NSMenuItemValidation, NSToolbarDelegate, NSToolbarItemValidation {
 
     private let labelA = NSTextField(labelWithString: "A")
     private let labelB = NSTextField(labelWithString: "B")
@@ -32,6 +32,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         super.init(window: window)
         window.center()
         buildLayout()
+        buildToolbar()
         spots.onSelect = { [weak self] i in self?.pane?.reveal(spot: i) }
     }
 
@@ -195,6 +196,84 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     @objc func previousSpot(_ sender: Any?) {
         guard let i = pane?.revealPreviousSpot() else { NSSound.beep(); return }
         spots.select(i)
+    }
+
+    // MARK: - ツールバー
+
+    /// 窓の上のボタン。メニューと同じ命令に絵を付けただけ（中身はメニューの action）。
+    /// 初めて開いた人が、ドロップ以外の入口を見つけられるように。
+    private enum Tool: String, CaseIterable {
+        case open, changeA, changeB, previous, next, clear
+        var id: NSToolbarItem.Identifier { NSToolbarItem.Identifier(rawValue) }
+        var label: String {
+            switch self {
+            case .open:     return S.toolOpen
+            case .changeA:  return S.toolChangeA
+            case .changeB:  return S.toolChangeB
+            case .previous: return S.toolPrevious
+            case .next:     return S.toolNext
+            case .clear:    return S.toolClear
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .open:     return "folder"
+            case .changeA:  return "a.square"
+            case .changeB:  return "b.square"
+            case .previous: return "chevron.up"
+            case .next:     return "chevron.down"
+            case .clear:    return "xmark.circle"
+            }
+        }
+        var action: Selector {
+            switch self {
+            case .open:     return #selector(AppDelegate.openTwoFiles(_:))
+            case .changeA:  return #selector(MainWindowController.replaceA(_:))
+            case .changeB:  return #selector(MainWindowController.replaceB(_:))
+            case .previous: return #selector(MainWindowController.previousSpot(_:))
+            case .next:     return #selector(MainWindowController.nextSpot(_:))
+            case .clear:    return #selector(MainWindowController.clearComparison(_:))
+            }
+        }
+    }
+
+    private func buildToolbar() {
+        let toolbar = NSToolbar(identifier: "main")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconAndLabel
+        toolbar.allowsUserCustomization = false
+        window?.toolbar = toolbar
+        window?.toolbarStyle = .unified
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [Tool.open.id, Tool.changeA.id, Tool.changeB.id, .space, Tool.previous.id, Tool.next.id, .flexibleSpace, Tool.clear.id]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar: Bool) -> NSToolbarItem? {
+        guard let tool = Tool(rawValue: id.rawValue) else { return nil }
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.label = tool.label
+        item.toolTip = tool.label
+        item.image = NSImage(systemSymbolName: tool.symbol, accessibilityDescription: tool.label)
+        item.action = tool.action
+        // target は nil ＝ responder chain（開く は AppDelegate、あとはこの窓）。
+        item.target = nil
+        item.isBordered = true
+        return item
+    }
+
+    /// 組が無いときは「A/B を変更」「前へ／次へ」「消す」を灰色に。「開く」だけは常に。
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        switch Tool(rawValue: item.itemIdentifier.rawValue) {
+        case .open, .none: return true
+        case .changeA, .changeB: return true
+        case .previous, .next, .clear: return pane != nil
+        }
     }
 
     // MARK: - 組み立て
