@@ -17,7 +17,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     private var currentSpot: Int?
     private var selectingProgrammatically = false
 
-    private static let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+    private var font = NSFont.monospacedSystemFont(ofSize: Settings.fontSize, weight: .regular)
     private static let numberWidth: CGFloat = 56
 
     /// 色。地は薄く、行内の変わった範囲だけ濃く。
@@ -56,7 +56,10 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         }
         tableView.dataSource = self
         tableView.delegate = self
-        tableView.rowHeight = 18
+        applySettings()
+        NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applySettings() }
+        }
         tableView.intercellSpacing = NSSize(width: 6, height: 0)
         tableView.allowsMultipleSelection = false
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
@@ -66,6 +69,20 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
         scrollView.borderType = .noBorder
+    }
+
+    private func applySettings() {
+        font = .monospacedSystemFont(ofSize: Settings.fontSize, weight: .regular)
+        tableView.rowHeight = (Settings.fontSize * 1.6).rounded()
+        // 背景色。指定があれば縞をやめて一色に（縞は色を持たない前提の飾り）。
+        if let bg = Settings.background {
+            tableView.backgroundColor = bg
+            tableView.usesAlternatingRowBackgroundColors = false
+        } else {
+            tableView.backgroundColor = .controlBackgroundColor
+            tableView.usesAlternatingRowBackgroundColors = false
+        }
+        tableView.reloadData()
     }
 
     // MARK: - DiffPane
@@ -155,17 +172,18 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let tableColumn, let column = Column(rawValue: tableColumn.identifier.rawValue) else { return nil }
-        let cell = tableView.makeLabelCell(tableColumn.identifier, font: Self.font)
+        let cell = tableView.makeLabelCell(tableColumn.identifier, font: font)
+        cell.font = font
         let r = rows.rows[row]
         switch column {
-        case .numA: cell.attributedStringValue = Self.number(r.left)
-        case .numB: cell.attributedStringValue = Self.number(r.right)
+        case .numA: cell.attributedStringValue = number(r.left)
+        case .numB: cell.attributedStringValue = number(r.right)
         case .textA:
             let (l, _) = rows.inlineRanges(r)
-            cell.attributedStringValue = Self.line(rows.leftText(r), ranges: l)
+            cell.attributedStringValue = line(rows.leftText(r), ranges: l)
         case .textB:
             let (_, rr) = rows.inlineRanges(r)
-            cell.attributedStringValue = Self.line(rows.rightText(r), ranges: rr)
+            cell.attributedStringValue = line(rows.rightText(r), ranges: rr)
         }
         return cell
     }
@@ -183,13 +201,13 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         }
     }
 
-    private static func number(_ n: Int?) -> NSAttributedString {
+    private func number(_ n: Int?) -> NSAttributedString {
         NSAttributedString(string: n.map { String($0 + 1) } ?? "",
                            attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
     }
 
     /// タブは 4 桁に開く（NSTextField はタブ幅を持たないので、開かないと詰まって見える）。
-    private static func line(_ text: String?, ranges: [Range<Int>]) -> NSAttributedString {
+    private func line(_ text: String?, ranges: [Range<Int>]) -> NSAttributedString {
         guard let text else { return NSAttributedString(string: "") }
         let out = NSMutableAttributedString(string: text.replacingOccurrences(of: "\t", with: "    "),
                                             attributes: [.font: font, .foregroundColor: NSColor.labelColor])

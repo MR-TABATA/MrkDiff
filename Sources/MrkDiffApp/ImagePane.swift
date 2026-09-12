@@ -37,8 +37,8 @@ final class ImagePane: NSObject, DiffPane {
     private let toleranceLabel = NSTextField(labelWithString: "")
     /// 要約と一覧が変わったことを窓へ知らせる（しきい値を動かしたとき）。
     var onChange: (() -> Void)?
-    /// 起動引数 `--tolerance=N` の値。次に開く画像のしきい値の初期値。
-    static var initialTolerance = 0
+    /// 起動引数 `--tolerance=N` の値。あれば設定より優先。
+    static var toleranceOverride: Int?
 
     init(a: DecodedImage, b: DecodedImage) {
         self.a = a
@@ -49,11 +49,15 @@ final class ImagePane: NSObject, DiffPane {
         canvas.imageB = Self.cgImage(b)
         canvas.imageSize = NSSize(width: max(a.size.width, b.size.width), height: max(a.size.height, b.size.height))
         canvas.blend = 0.5
-        canvas.showMask = true
-        canvas.mode = .sideBySide
+        canvas.showMask = Settings.imageHighlight
+        canvas.mode = Settings.imageMode
 
         buildLayout()
-        let t = min(Self.initialTolerance, Int(tolerance.maxValue))
+        canvas.background = Settings.background
+        NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.canvas.background = Settings.background }
+        }
+        let t = min(Self.toleranceOverride ?? Settings.imageTolerance, Int(tolerance.maxValue))
         tolerance.doubleValue = Double(t)
         recompare(tolerance: t)
     }
@@ -199,16 +203,16 @@ final class ImagePane: NSObject, DiffPane {
         blend.widthAnchor.constraint(equalToConstant: 180).isActive = true
         showMask.target = self
         showMask.action = #selector(maskToggled(_:))
-        showMask.state = .on
+        showMask.state = Settings.imageHighlight ? .on : .off
 
         modes.target = self
         modes.action = #selector(modeChanged(_:))
-        modes.selectedSegment = 0
+        switch Settings.imageMode { case .sideBySide: modes.selectedSegment = 0; case .onion: modes.selectedSegment = 1; case .swipe: modes.selectedSegment = 2 }
         modes.controlSize = .small
         let labelA = sliderLabelA
         let labelB = sliderLabelB
         for l in [labelA, labelB] { l.font = .systemFont(ofSize: 11, weight: .semibold); l.textColor = .secondaryLabelColor }
-        for v in [labelA, blend, labelB] { v.isHidden = true }   // 最初は「並べる」なのでスライダーは無い
+        for v in [labelA, blend, labelB] { v.isHidden = Settings.imageMode == .sideBySide }   // 並べるにはスライダーは無い
         let fit = NSButton(title: S.zoomFit, target: self, action: #selector(zoomFit(_:)))
         let actual = NSButton(title: "100%", target: self, action: #selector(zoomActual(_:)))
         for b in [fit, actual] { b.bezelStyle = .accessoryBarAction; b.controlSize = .small }
@@ -319,6 +323,7 @@ final class ImageCanvas: NSView {
     /// 透かすときは B の濃さ、拭くときは境目の位置（0 = 全部 A、1 = 全部 B）。
     var blend: CGFloat = 0.5 { didSet { needsDisplay = true } }
     var showMask = true { didSet { needsDisplay = true } }
+    var background: NSColor? { didSet { needsDisplay = true } }
 
     /// 描く領域の大きさ。並べるときだけ 2 枚ぶん。
     var canvasSize: NSSize {
@@ -338,7 +343,12 @@ final class ImageCanvas: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         // 透明の下地は市松。透明な画像でも「何も無い」と「白」が見分けられる。
-        drawCheckerboard(ctx, dirtyRect)
+        // 設定で色が指定されていれば、その一色。
+        if let bg = background {
+            bg.setFill(); dirtyRect.fill()
+        } else {
+            drawCheckerboard(ctx, dirtyRect)
+        }
         ctx.interpolationQuality = .none
         // 上下を CG の向きに合わせる（isFlipped なので）。
         ctx.saveGState()

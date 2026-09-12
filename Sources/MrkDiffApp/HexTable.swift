@@ -11,7 +11,7 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     let scrollView = NSScrollView()
     var view: NSView { scrollView }
 
-    let rows: HexRows
+    private(set) var rows: HexRows
     private let spots: [HexRows.Spot]
     /// いまいる違い（一覧の添字）。行の先頭のオフセットから引き直すと、行の途中にある違い
     /// （0x0BDF の行の先頭は 0x0BD0）を「次」でもう一度見つけて動かなかった。
@@ -19,8 +19,8 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     /// 自分で選択を動かしているあいだ true（利用者のクリックと区別する）。
     private var selectingProgrammatically = false
 
-    private static let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-    private static let boldFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .bold)
+    private var font = NSFont.monospacedSystemFont(ofSize: Settings.fontSize, weight: .regular)
+    private var boldFont = NSFont.monospacedSystemFont(ofSize: Settings.fontSize, weight: .bold)
     /// 違うバイトの地。赤ではなく金 ── アイコンと同じ色で「ここ」を指す。
     private static let differsBackground = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.35)
     private static let missingColor = NSColor.tertiaryLabelColor
@@ -36,30 +36,32 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
             case .asciiB: return ""
             }
         }
-        var width: CGFloat {
+        /// 列幅。1 文字の幅 × 文字数 ＋ 余白。文字の大きさと 1 行のバイト数で変わる。
+        func width(charWidth: CGFloat, bytesPerRow n: Int) -> CGFloat {
             switch self {
-            case .offset: return 84
-            case .hexA, .hexB: return 336
-            case .asciiA, .asciiB: return 122
+            case .offset: return charWidth * 8 + 16
+            case .hexA, .hexB: return charWidth * CGFloat(n * 3 - 1 + (n > 8 ? (n / 8 - 1) : 0)) + 16
+            case .asciiA, .asciiB: return charWidth * CGFloat(n) + 16
             }
         }
     }
 
     init(rows: HexRows) {
-        self.rows = rows
+        self.rows = rows.with(bytesPerRow: Settings.bytesPerRow)
         self.spots = rows.spots
         super.init()
         for c in Column.allCases {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(c.rawValue))
             col.title = c.title
-            col.width = c.width
-            col.minWidth = c.width
             col.resizingMask = []
             tableView.addTableColumn(col)
         }
+        applySettings()
+        NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applySettings() }
+        }
         tableView.dataSource = self
         tableView.delegate = self
-        tableView.rowHeight = 18
         tableView.usesAlternatingRowBackgroundColors = true
         tableView.intercellSpacing = NSSize(width: 6, height: 0)
         tableView.allowsMultipleSelection = false
@@ -70,6 +72,31 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
         scrollView.borderType = .noBorder
+    }
+
+    /// 設定（文字の大きさ・1 行のバイト数）を表に反映する。比べ直さない。
+    private func applySettings() {
+        let size = Settings.fontSize
+        font = .monospacedSystemFont(ofSize: size, weight: .regular)
+        boldFont = .monospacedSystemFont(ofSize: size, weight: .bold)
+        if rows.bytesPerRow != Settings.bytesPerRow { rows = rows.with(bytesPerRow: Settings.bytesPerRow) }
+        let charWidth = ("0" as NSString).size(withAttributes: [.font: font]).width
+        for col in tableView.tableColumns {
+            guard let c = Column(rawValue: col.identifier.rawValue) else { continue }
+            let w = c.width(charWidth: charWidth, bytesPerRow: rows.bytesPerRow)
+            col.minWidth = w
+            col.width = w
+        }
+        tableView.rowHeight = (size * 1.6).rounded()
+        // 背景色。指定があれば縞をやめて一色に（縞は色を持たない前提の飾り）。
+        if let bg = Settings.background {
+            tableView.backgroundColor = bg
+            tableView.usesAlternatingRowBackgroundColors = false
+        } else {
+            tableView.backgroundColor = .controlBackgroundColor
+            tableView.usesAlternatingRowBackgroundColors = true
+        }
+        tableView.reloadData()
     }
 
     // MARK: - DiffPane
@@ -132,7 +159,7 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     /// そのオフセットの行を真ん中に出して選ぶ。
     func reveal(offset: Int) {
         guard rows.rowCount > 0 else { return }
-        let row = min(HexRows.rowIndex(forOffset: offset), rows.rowCount - 1)
+        let row = min(rows.rowIndex(forOffset: offset), rows.rowCount - 1)
         tableView.scrollRowToCenter(row)
         selectingProgrammatically = true
         tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
@@ -147,7 +174,7 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     /// 起点のオフセット。選択があればその行の先頭、無ければ見えている一番上の行。
     private var currentOffset: Int {
         let row = tableView.selectedRow >= 0 ? tableView.selectedRow : tableView.topVisibleRow
-        return row * HexRows.bytesPerRow
+        return row * rows.bytesPerRow
     }
 
     // MARK: - NSTableViewDataSource
@@ -160,17 +187,18 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let tableColumn, let column = Column(rawValue: tableColumn.identifier.rawValue) else { return nil }
-        let cell = tableView.makeLabelCell(tableColumn.identifier, font: Self.font)
+        let cell = tableView.makeLabelCell(tableColumn.identifier, font: font)
+        cell.font = font
         let r = rows.row(row)
         switch column {
         case .offset:
             cell.attributedStringValue = NSAttributedString(
                 string: String(format: "%08X", r.offset),
-                attributes: [.font: Self.font, .foregroundColor: NSColor.secondaryLabelColor])
-        case .hexA:   cell.attributedStringValue = Self.hexLine(r.a)
-        case .hexB:   cell.attributedStringValue = Self.hexLine(r.b)
-        case .asciiA: cell.attributedStringValue = Self.asciiLine(r.a)
-        case .asciiB: cell.attributedStringValue = Self.asciiLine(r.b)
+                attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
+        case .hexA:   cell.attributedStringValue = hexLine(r.a)
+        case .hexB:   cell.attributedStringValue = hexLine(r.b)
+        case .asciiA: cell.attributedStringValue = asciiLine(r.a)
+        case .asciiB: cell.attributedStringValue = asciiLine(r.b)
         }
         return cell
     }
@@ -178,17 +206,17 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     // MARK: - 1 行の組み立て
 
     /// `00 11 22 …`。8 バイト目のあとに 1 つ余分に空ける（16 進ダンプの慣習）。
-    private static func hexLine(_ cells: [HexRows.Cell]) -> NSAttributedString {
+    private func hexLine(_ cells: [HexRows.Cell]) -> NSAttributedString {
         let out = NSMutableAttributedString()
         for (i, c) in cells.enumerated() {
-            if i > 0 { out.append(NSAttributedString(string: i == 8 ? "  " : " ", attributes: [.font: font])) }
+            if i > 0 { out.append(NSAttributedString(string: i % 8 == 0 ? "  " : " ", attributes: [.font: font])) }
             out.append(byte(c, text: c.value.map { String(format: "%02X", $0) } ?? "··"))
         }
         return out
     }
 
     /// 印字できる ASCII はそのまま、それ以外は `.`。
-    private static func asciiLine(_ cells: [HexRows.Cell]) -> NSAttributedString {
+    private func asciiLine(_ cells: [HexRows.Cell]) -> NSAttributedString {
         let out = NSMutableAttributedString()
         for c in cells {
             let ch: String
@@ -202,12 +230,12 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         return out
     }
 
-    private static func byte(_ c: HexRows.Cell, text: String) -> NSAttributedString {
+    private func byte(_ c: HexRows.Cell, text: String) -> NSAttributedString {
         var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
-        if c.value == nil { attrs[.foregroundColor] = missingColor }
+        if c.value == nil { attrs[.foregroundColor] = Self.missingColor }
         if c.differs {
             attrs[.font] = boldFont
-            attrs[.backgroundColor] = differsBackground
+            attrs[.backgroundColor] = Self.differsBackground
         }
         return NSAttributedString(string: text, attributes: attrs)
     }

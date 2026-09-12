@@ -77,3 +77,20 @@ final class HexRowsTests: XCTestCase {
         XCTAssertEqual(r.spot(before: 3), nil)
     }
 }
+
+extension HexRowsTests {
+    /// 1 行のバイト数を変えても、違いの判定は変わらない（行の切り方だけ）。
+    func testBytesPerRowOnlyChangesRowShape() {
+        var b = Array(repeating: UInt8(0), count: 64)
+        b[40] = 1
+        let da = Data(Array(repeating: UInt8(0), count: 64)), db = Data(b)
+        let r16 = HexRows(a: da, b: db, result: BinaryDiff.compare(da, db))
+        let r8 = r16.with(bytesPerRow: 8)
+        XCTAssertEqual(r16.rowCount, 4)
+        XCTAssertEqual(r8.rowCount, 8)
+        XCTAssertEqual(r16.rowIndex(forOffset: 40), 2)
+        XCTAssertEqual(r8.rowIndex(forOffset: 40), 5)
+        XCTAssertTrue(r8.row(5).b[0].differs)
+        XCTAssertEqual(r8.spots, r16.spots)
+    }
+}

@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
 
     private var windows: [MainWindowController] = []
     private let license = LicenseController()
+    private var preferences: PreferencesWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
@@ -28,7 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         // `--tolerance=N` は CLI と同じ意味（画像のしきい値の初期値）。
         if let raw = CommandLine.arguments.first(where: { $0.hasPrefix("--tolerance=") })?.dropFirst("--tolerance=".count),
            let n = Int(raw), n >= 0 {
-            ImagePane.initialTolerance = n
+            ImagePane.toleranceOverride = n
         }
         let args = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
         if args.count == 2 {
@@ -103,6 +104,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
 
     @objc private func openLicense(_ sender: Any?) { license.openWindow() }
 
+    @objc private func openPreferences(_ sender: Any?) {
+        let p = preferences ?? PreferencesWindowController()
+        preferences = p
+        p.show()
+    }
+
     private func buildMenu() {
         let main = NSMenu()
 
@@ -110,6 +117,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: S.menuAbout, action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
+        let prefs = NSMenuItem(title: S.menuPreferences, action: #selector(openPreferences(_:)), keyEquivalent: ",")
+        prefs.target = self
+        appMenu.addItem(prefs)
         let lic = NSMenuItem(title: S.menuLicense, action: #selector(openLicense(_:)), keyEquivalent: "")
         lic.target = self
         appMenu.addItem(lic)

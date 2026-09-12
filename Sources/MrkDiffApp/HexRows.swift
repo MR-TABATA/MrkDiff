@@ -8,8 +8,8 @@ import MrDiffCore
 /// を答えるだけで、比較はしない。**同じ答えを CLI と GUI が出す**のは、判定が 1 か所にあるから。
 public struct HexRows {
 
-    /// 1 行に並べるバイト数。16 進ダンプの慣習に合わせて 16。
-    public static let bytesPerRow = 16
+    /// 1 行に並べるバイト数。16 進ダンプの慣習は 16。設定で 8 / 32 にもできる。
+    public let bytesPerRow: Int
 
     public let a: Data
     public let b: Data
@@ -31,27 +31,33 @@ public struct HexRows {
         public var hasDifference: Bool { a.contains { $0.differs } || b.contains { $0.differs } }
     }
 
-    public init(a: Data, b: Data, result: BinaryDiff.Result) {
+    public init(a: Data, b: Data, result: BinaryDiff.Result, bytesPerRow: Int = 16) {
         self.a = a
         self.b = b
         self.result = result
+        self.bytesPerRow = max(1, bytesPerRow)
+    }
+
+    /// 同じ中身で、1 行のバイト数だけ変える（設定を変えたとき。比べ直さない）。
+    public func with(bytesPerRow: Int) -> HexRows {
+        HexRows(a: a, b: b, result: result, bytesPerRow: bytesPerRow)
     }
 
     /// 長いほうを 16 で割り上げた行数。両方 0 バイトなら 0。
     public var rowCount: Int {
         let longest = max(a.count, b.count)
-        return (longest + Self.bytesPerRow - 1) / Self.bytesPerRow
+        return (longest + bytesPerRow - 1) / bytesPerRow
     }
 
     /// 行を組む。**見えている行しか呼ばれない**前提（NSTableView が要るときだけ聞く）。
     public func row(_ index: Int) -> Row {
-        let start = index * Self.bytesPerRow
-        let end = start + Self.bytesPerRow
+        let start = index * bytesPerRow
+        let end = start + bytesPerRow
         let common = min(a.count, b.count)
         var ca: [Cell] = []
         var cb: [Cell] = []
-        ca.reserveCapacity(Self.bytesPerRow)
-        cb.reserveCapacity(Self.bytesPerRow)
+        ca.reserveCapacity(bytesPerRow)
+        cb.reserveCapacity(bytesPerRow)
         for off in start..<end {
             let va: UInt8? = off < a.count ? a[a.startIndex + off] : nil
             let vb: UInt8? = off < b.count ? b[b.startIndex + off] : nil
@@ -83,7 +89,7 @@ public struct HexRows {
     }
 
     /// そのオフセットを含む行。
-    public static func rowIndex(forOffset offset: Int) -> Int { offset / bytesPerRow }
+    public func rowIndex(forOffset offset: Int) -> Int { offset / bytesPerRow }
 
     // MARK: - 箇所の一覧（右のリスト・次へ／前へ）
 
