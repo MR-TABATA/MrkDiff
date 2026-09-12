@@ -46,6 +46,10 @@ enum S {
     static func hunkAdded(_ n: Int) -> String   { t("\(n) 行を追加", "\(n) added") }
     // 画像
     static let highlightDifferences = t("違う画素に印", "Highlight differences")
+    static let modeSideBySide       = t("並べる", "Side by side")
+    static let modeOnion            = t("透かす", "Onion skin")
+    static let modeSwipe            = t("拭く", "Swipe")
+    static let modeDifference       = t("違いだけ", "Difference")
     static let zoomFit              = t("全体", "Fit")
     static func firstDifference(_ p: MrDiffCore.Point) -> String {
         t("最初の違い (\(p.x), \(p.y))", "First difference at (\(p.x), \(p.y))")

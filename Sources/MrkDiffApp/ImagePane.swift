@@ -12,6 +12,10 @@ final class ImagePane: NSObject, DiffPane {
     private let root = NSStackView()
     private let scrollView = NSScrollView()
     private let canvas = ImageCanvas()
+    private let modes = NSSegmentedControl(labels: [S.modeSideBySide, S.modeOnion, S.modeSwipe, S.modeDifference],
+                                           trackingMode: .selectOne, target: nil, action: nil)
+    private let sliderLabelA = NSTextField(labelWithString: "A")
+    private let sliderLabelB = NSTextField(labelWithString: "B")
     private let blend = NSSlider(value: 0.5, minValue: 0, maxValue: 1, target: nil, action: nil)
     private let showMask = NSButton(checkboxWithTitle: S.highlightDifferences, target: nil, action: nil)
     private let zoomLabel = NSTextField(labelWithString: "")
@@ -35,9 +39,10 @@ final class ImagePane: NSObject, DiffPane {
         canvas.imageA = Self.cgImage(a)
         canvas.imageB = Self.cgImage(b)
         canvas.mask = mask.flatMap { Self.maskImage($0, size: a.size) }
-        canvas.canvasSize = NSSize(width: max(a.size.width, b.size.width), height: max(a.size.height, b.size.height))
+        canvas.imageSize = NSSize(width: max(a.size.width, b.size.width), height: max(a.size.height, b.size.height))
         canvas.blend = 0.5
         canvas.showMask = true
+        canvas.mode = .sideBySide
 
         buildLayout()
     }
@@ -77,7 +82,9 @@ final class ImagePane: NSObject, DiffPane {
         if scrollView.magnification < 1 { setZoom(1) }
         let m = scrollView.magnification
         let visible = scrollView.contentView.bounds.size
-        let x = CGFloat(p.x) - visible.width / 2 / m
+        // 並べる見方では B 側（右）の同じ点を真ん中に ── 印は B の上に出るので。
+        let px = canvas.mode == .sideBySide ? CGFloat(p.x) + canvas.imageSize.width + ImageCanvas.gap : CGFloat(p.x)
+        let x = px - visible.width / 2 / m
         let y = canvas.canvasSize.height - CGFloat(p.y) - visible.height / 2 / m
         scrollView.contentView.scroll(to: NSPoint(x: max(0, x), y: max(0, y)))
         scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -87,6 +94,24 @@ final class ImagePane: NSObject, DiffPane {
 
     @objc private func blendChanged(_ sender: NSSlider) {
         canvas.blend = CGFloat(sender.doubleValue)
+    }
+
+    @objc private func modeChanged(_ sender: NSSegmentedControl) {
+        let mode: ImageCanvas.Mode
+        switch sender.selectedSegment {
+        case 0:  mode = .sideBySide
+        case 1:  mode = .onion
+        case 2:  mode = .swipe
+        default: mode = .difference
+        }
+        let m = scrollView.magnification
+        canvas.mode = mode
+        // 透かしと拭くだけがスライダーを使う。並べると違いだけには無い。
+        let usesSlider = mode == .onion || mode == .swipe
+        for v in [sliderLabelA, blend, sliderLabelB] { v.isHidden = !usesSlider }
+        // 違いだけ、では印を消す意味が無い（印が本体）。
+        showMask.isEnabled = mode != .difference
+        setZoom(m)
     }
 
     @objc private func maskToggled(_ sender: NSButton) {
@@ -118,16 +143,21 @@ final class ImagePane: NSObject, DiffPane {
         showMask.action = #selector(maskToggled(_:))
         showMask.state = .on
 
-        let labelA = NSTextField(labelWithString: "A")
-        let labelB = NSTextField(labelWithString: "B")
+        modes.target = self
+        modes.action = #selector(modeChanged(_:))
+        modes.selectedSegment = 0
+        modes.controlSize = .small
+        let labelA = sliderLabelA
+        let labelB = sliderLabelB
         for l in [labelA, labelB] { l.font = .systemFont(ofSize: 11, weight: .semibold); l.textColor = .secondaryLabelColor }
+        for v in [labelA, blend, labelB] { v.isHidden = true }   // 最初は「並べる」なのでスライダーは無い
         let fit = NSButton(title: S.zoomFit, target: self, action: #selector(zoomFit(_:)))
         let actual = NSButton(title: "100%", target: self, action: #selector(zoomActual(_:)))
         for b in [fit, actual] { b.bezelStyle = .accessoryBarAction; b.controlSize = .small }
         zoomLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         zoomLabel.textColor = .secondaryLabelColor
 
-        let bar = NSStackView(views: [labelA, blend, labelB, NSBox.spacer(16), showMask, NSBox.spacer(24), fit, actual, zoomLabel])
+        let bar = NSStackView(views: [modes, NSBox.spacer(16), labelA, blend, labelB, NSBox.spacer(16), showMask, NSBox.spacer(24), fit, actual, zoomLabel])
         bar.orientation = .horizontal
         bar.spacing = 8
         bar.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
@@ -196,17 +226,37 @@ final class ImagePane: NSObject, DiffPane {
     }
 }
 
-/// 描く場所。A、その上に B（透かし）、その上に印。倍率が上がったら画素をぼかさない。
+/// 描く場所。見方（並べる／透かす／拭く／違いだけ）で描き分ける。倍率が上がったら画素をぼかさない。
 final class ImageCanvas: NSView {
+    enum Mode { case sideBySide, onion, swipe, difference }
+
+    /// 並べるときの A と B の隙間。
+    static let gap: CGFloat = 12
+
     var imageA: CGImage?
     var imageB: CGImage?
     var mask: CGImage?
-    var canvasSize = NSSize.zero { didSet { frame = NSRect(origin: .zero, size: canvasSize) } }
+    /// 1 枚ぶんの大きさ（2 枚の大きいほう）。
+    var imageSize = NSSize.zero { didSet { relayout() } }
+    var mode: Mode = .sideBySide { didSet { relayout() } }
+    /// 透かすときは B の濃さ、拭くときは境目の位置（0 = 全部 A、1 = 全部 B）。
     var blend: CGFloat = 0.5 { didSet { needsDisplay = true } }
     var showMask = true { didSet { needsDisplay = true } }
 
+    /// 描く領域の大きさ。並べるときだけ 2 枚ぶん。
+    var canvasSize: NSSize {
+        mode == .sideBySide
+            ? NSSize(width: imageSize.width * 2 + Self.gap, height: imageSize.height)
+            : imageSize
+    }
+
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { canvasSize }
+
+    private func relayout() {
+        frame = NSRect(origin: .zero, size: canvasSize)
+        needsDisplay = true
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
@@ -217,26 +267,52 @@ final class ImageCanvas: NSView {
         ctx.saveGState()
         ctx.translateBy(x: 0, y: canvasSize.height)
         ctx.scaleBy(x: 1, y: -1)
-        // A は不透明のまま、B だけ透かす。両方を薄くすると下地の市松が透けて、
-        // 「半透明の絵」ではなく「薄い絵」に見えてしまう。
-        if let a = imageA {
-            ctx.setAlpha(1)
-            ctx.draw(a, in: rectFlipped(width: a.width, height: a.height))
-        }
-        if let b = imageB {
-            ctx.setAlpha(blend)
-            ctx.draw(b, in: rectFlipped(width: b.width, height: b.height))
-        }
-        if showMask, let m = mask {
-            ctx.setAlpha(1)
-            ctx.draw(m, in: rectFlipped(width: m.width, height: m.height))
+
+        switch mode {
+        case .sideBySide:
+            draw(imageA, at: 0, alpha: 1, in: ctx)
+            let bx = imageSize.width + Self.gap
+            draw(imageB, at: bx, alpha: 1, in: ctx)
+            if showMask { draw(mask, at: bx, alpha: 1, in: ctx) }
+
+        case .onion:
+            // A は不透明のまま、B だけ透かす。両方を薄くすると下地の市松が透けて、
+            // 「半透明の絵」ではなく「薄い絵」に見えてしまう。
+            draw(imageA, at: 0, alpha: 1, in: ctx)
+            draw(imageB, at: 0, alpha: blend, in: ctx)
+            if showMask { draw(mask, at: 0, alpha: 1, in: ctx) }
+
+        case .swipe:
+            // 境目の左が B、右が A（スライダーを右へ動かすほど B が広がる）。
+            draw(imageA, at: 0, alpha: 1, in: ctx)
+            let split = imageSize.width * blend
+            ctx.saveGState()
+            ctx.clip(to: CGRect(x: 0, y: 0, width: split, height: canvasSize.height))
+            draw(imageB, at: 0, alpha: 1, in: ctx)
+            ctx.restoreGState()
+            if showMask { draw(mask, at: 0, alpha: 1, in: ctx) }
+            // 境目の線
+            ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
+            ctx.setLineWidth(1.5)
+            ctx.move(to: CGPoint(x: split, y: 0))
+            ctx.addLine(to: CGPoint(x: split, y: canvasSize.height))
+            ctx.strokePath()
+
+        case .difference:
+            // 印が本体。A は薄く敷いて、どこの話かだけ分かるようにする。
+            draw(imageA, at: 0, alpha: 0.18, in: ctx)
+            draw(mask, at: 0, alpha: 1, in: ctx)
+            draw(mask, at: 0, alpha: 1, in: ctx)   // 2 回重ねて濃く（印は α 0.6 で焼いてある）
         }
         ctx.restoreGState()
     }
 
-    /// 左上そろえ。CG は左下原点なので、上辺を canvasSize.height に合わせる。
-    private func rectFlipped(width: Int, height: Int) -> CGRect {
-        CGRect(x: 0, y: canvasSize.height - CGFloat(height), width: CGFloat(width), height: CGFloat(height))
+    /// 左上そろえで描く。CG は左下原点なので、上辺を canvasSize.height に合わせる。
+    private func draw(_ image: CGImage?, at x: CGFloat, alpha: CGFloat, in ctx: CGContext) {
+        guard let image else { return }
+        ctx.setAlpha(alpha)
+        ctx.draw(image, in: CGRect(x: x, y: canvasSize.height - CGFloat(image.height),
+                                   width: CGFloat(image.width), height: CGFloat(image.height)))
     }
 
     private func drawCheckerboard(_ ctx: CGContext, _ rect: NSRect) {
