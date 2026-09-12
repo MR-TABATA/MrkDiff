@@ -41,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             openPair(urls[0], urls[1])
         } else if let one = urls.first {
             let w = frontOrNewWindow()
-            w.drop(urls: [one])
+            w.drop(urls: [one], at: nil)
         }
     }
 
@@ -113,6 +113,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let open = NSMenuItem(title: S.menuOpen, action: #selector(openTwoFiles(_:)), keyEquivalent: "o")
         open.target = self
         fileMenu.addItem(open)
+        // 片方だけ選び直す。ドロップなら左半分が A、右半分が B。
+        fileMenu.addItem(.separator())
+        let ra = NSMenuItem(title: S.menuReplaceA, action: #selector(MainWindowController.replaceA(_:)), keyEquivalent: "1")
+        ra.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(ra)
+        let rb = NSMenuItem(title: S.menuReplaceB, action: #selector(MainWindowController.replaceB(_:)), keyEquivalent: "2")
+        rb.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(rb)
         fileMenu.addItem(.separator())
         // ⌘⌫ で組を消す（窓はそのまま）。⌘W は窓ごと閉じる。
         let clear = NSMenuItem(title: S.menuClear, action: #selector(MainWindowController.clearComparison(_:)), keyEquivalent: "\u{8}")

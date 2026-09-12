@@ -16,6 +16,9 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     private let spots = SpotList()
     private let paneHost = NSView()
     private var pane: DiffPane?
+    /// いま比べている 2 つ。片方だけ差し替えるときに使う。
+    private var urlA: URL?
+    private var urlB: URL?
     /// 1 つだけドロップされたとき、もう 1 つを待つ。
     private var pendingA: URL?
 
@@ -38,6 +41,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
 
     func load(a: URL, b: URL) {
         pendingA = nil
+        urlA = a
+        urlB = b
         labelA.stringValue = "A  " + a.lastPathComponent
         labelB.stringValue = "B  " + b.lastPathComponent
         summary.stringValue = S.working
@@ -113,6 +118,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         pane?.view.removeFromSuperview()
         pane = nil
         pendingA = nil
+        urlA = nil
+        urlB = nil
         labelA.stringValue = "A"
         labelB.stringValue = "B"
         summary.stringValue = ""
@@ -120,6 +127,33 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         hint.stringValue = S.dropHint
         hint.isHidden = false
         window?.title = "MrkDiff Hex"
+    }
+
+    /// A だけ、B だけを選び直す（ファイル ▸ A を変更… / B を変更…）。
+    @objc func replaceA(_ sender: Any?) { chooseOne(forA: true) }
+    @objc func replaceB(_ sender: Any?) { chooseOne(forA: false) }
+
+    private func chooseOne(forA: Bool) {
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.message = forA ? S.chooseA : S.chooseB
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let self, let url = panel.url else { return }
+            self.replace(url, forA: forA)
+        }
+    }
+
+    /// 片方だけ差し替える。相手がまだ無ければ、これを A（または B）として置いて相手を待つ。
+    private func replace(_ url: URL, forA: Bool) {
+        if forA, let b = urlB {
+            load(a: url, b: b)
+        } else if !forA, let a = urlA {
+            load(a: a, b: url)
+        } else {
+            drop(urls: [url], at: nil)
+        }
     }
 
     /// メニューの有効・無効。組が無ければ「消す」「次へ／前へ」は押せない。
@@ -132,13 +166,16 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         }
     }
 
-    /// ドロップ。2 つなら比べる。1 つならもう 1 つを待つ。
-    func drop(urls: [URL]) {
+    /// ドロップ。2 つなら比べる。1 つで、組がもうあるなら**落とした側だけ差し替える**
+    /// （左半分なら A、右半分なら B）。組が無ければ、もう 1 つを待つ。
+    func drop(urls: [URL], at point: NSPoint?) {
         let files = urls.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) ?? false }
         if files.count >= 2 {
             load(a: files[0], b: files[1])
         } else if let one = files.first {
-            if let a = pendingA {
+            if let a = urlA, let b = urlB, let point, let width = window?.contentView?.bounds.width {
+                if point.x < width / 2 { load(a: one, b: b) } else { load(a: a, b: one) }
+            } else if let a = pendingA {
                 load(a: a, b: one)
             } else {
                 pendingA = one
@@ -165,7 +202,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     private func buildLayout() {
         guard let window else { return }
         let content = DropView()
-        content.onDrop = { [weak self] urls in self?.drop(urls: urls) }
+        content.onDrop = { [weak self] urls, point in self?.drop(urls: urls, at: point) }
+        content.hasPair = { [weak self] in self?.urlA != nil && self?.urlB != nil }
         window.contentView = content
 
         for l in [labelA, labelB] {
@@ -269,9 +307,12 @@ final class SpotList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     }
 }
 
-/// ファイルのドロップを受ける地。
+/// ファイルのドロップを受ける地。組がもうあるときは、左右どちらの半分に落とすかを示す。
 final class DropView: NSView {
-    var onDrop: (([URL]) -> Void)?
+    var onDrop: (([URL], NSPoint) -> Void)?
+    /// 組があるか（左右の半分に意味があるのはそのときだけ）。
+    var hasPair: (() -> Bool)?
+    private var hoverLeft: Bool?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -279,13 +320,56 @@ final class DropView: NSView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
 
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
+    private func fileCount(_ sender: NSDraggingInfo) -> Int {
+        (sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                                                options: [.urlReadingFileURLsOnly: true]) as? [URL])?.count ?? 0
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        updateHover(sender)
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        updateHover(sender)
+        return .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        hoverLeft = nil
+        needsDisplay = true
+    }
+
+    private func updateHover(_ sender: NSDraggingInfo) {
+        // 1 つだけ、かつ組があるときだけ半分を示す。
+        guard fileCount(sender) == 1, hasPair?() == true else { hoverLeft = nil; needsDisplay = true; return }
+        let p = convert(sender.draggingLocation, from: nil)
+        hoverLeft = p.x < bounds.midX
+        needsDisplay = true
+    }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        hoverLeft = nil
+        needsDisplay = true
         let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
                                                           options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         guard !urls.isEmpty else { return false }
-        onDrop?(urls)
+        onDrop?(urls, convert(sender.draggingLocation, from: nil))
         return true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let hoverLeft else { return }
+        let half = NSRect(x: hoverLeft ? 0 : bounds.midX, y: 0, width: bounds.midX, height: bounds.height)
+        NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
+        half.fill()
+        let label = hoverLeft ? S.replaceAHint : S.replaceBHint
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 22, weight: .semibold),
+            .foregroundColor: NSColor.controlAccentColor,
+        ]
+        let size = label.size(withAttributes: attrs)
+        label.draw(at: NSPoint(x: half.midX - size.width / 2, y: half.midY - size.height / 2), withAttributes: attrs)
     }
 }
