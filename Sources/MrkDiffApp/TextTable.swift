@@ -14,6 +14,8 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     var view: NSView { scrollView }
 
     let rows: TextRows
+    private var currentSpot: Int?
+    private var selectingProgrammatically = false
 
     private static let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
     private static let numberWidth: CGFloat = 56
@@ -93,26 +95,45 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
 
     func reveal(spot index: Int) {
         guard rows.hunks.indices.contains(index) else { return }
+        currentSpot = index
         reveal(row: rows.hunks[index].row)
     }
 
     func revealNextSpot() -> Int? {
-        guard let h = rows.hunk(after: currentRow), let i = rows.hunks.firstIndex(of: h) else { return nil }
-        reveal(row: h.row)
-        return i
+        let next: Int?
+        if let cur = currentSpot {
+            next = cur + 1 < rows.hunks.count ? cur + 1 : nil
+        } else {
+            next = rows.hunks.firstIndex { $0.row >= currentRow }
+        }
+        guard let next else { return nil }
+        reveal(spot: next)
+        return next
     }
 
     func revealPreviousSpot() -> Int? {
-        guard let h = rows.hunk(before: currentRow), let i = rows.hunks.firstIndex(of: h) else { return nil }
-        reveal(row: h.row)
-        return i
+        let prev: Int?
+        if let cur = currentSpot {
+            prev = cur > 0 ? cur - 1 : nil
+        } else {
+            prev = rows.hunks.lastIndex { $0.row < currentRow }
+        }
+        guard let prev else { return nil }
+        reveal(spot: prev)
+        return prev
     }
 
     private func reveal(row: Int) {
         guard rows.rowCount > 0 else { return }
         let row = min(row, rows.rowCount - 1)
         tableView.scrollRowToCenter(row)
+        selectingProgrammatically = true
         tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        selectingProgrammatically = false
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        if !selectingProgrammatically { currentSpot = nil }
     }
 
     private var currentRow: Int {

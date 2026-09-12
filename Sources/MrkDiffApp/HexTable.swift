@@ -13,6 +13,11 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
 
     let rows: HexRows
     private let spots: [HexRows.Spot]
+    /// いまいる違い（一覧の添字）。行の先頭のオフセットから引き直すと、行の途中にある違い
+    /// （0x0BDF の行の先頭は 0x0BD0）を「次」でもう一度見つけて動かなかった。
+    private var currentSpot: Int?
+    /// 自分で選択を動かしているあいだ true（利用者のクリックと区別する）。
+    private var selectingProgrammatically = false
 
     private static let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
     private static let boldFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .bold)
@@ -94,19 +99,34 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
 
     func reveal(spot index: Int) {
         guard spots.indices.contains(index) else { return }
+        currentSpot = index
         reveal(offset: spots[index].offset)
     }
 
+    /// いまの違いの次。違いにいないとき（クリックで行を選んだ・まだ飛んでいない）は、
+    /// その行より後ろの最初の違い。
     func revealNextSpot() -> Int? {
-        guard let s = rows.spot(after: currentOffset), let i = spots.firstIndex(of: s) else { return nil }
-        reveal(offset: s.offset)
-        return i
+        let next: Int?
+        if let cur = currentSpot {
+            next = cur + 1 < spots.count ? cur + 1 : nil
+        } else {
+            next = spots.firstIndex { $0.offset >= currentOffset }
+        }
+        guard let next else { return nil }
+        reveal(spot: next)
+        return next
     }
 
     func revealPreviousSpot() -> Int? {
-        guard let s = rows.spot(before: currentOffset), let i = spots.firstIndex(of: s) else { return nil }
-        reveal(offset: s.offset)
-        return i
+        let prev: Int?
+        if let cur = currentSpot {
+            prev = cur > 0 ? cur - 1 : nil
+        } else {
+            prev = spots.lastIndex { $0.offset < currentOffset }
+        }
+        guard let prev else { return nil }
+        reveal(spot: prev)
+        return prev
     }
 
     /// そのオフセットの行を真ん中に出して選ぶ。
@@ -114,10 +134,17 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         guard rows.rowCount > 0 else { return }
         let row = min(HexRows.rowIndex(forOffset: offset), rows.rowCount - 1)
         tableView.scrollRowToCenter(row)
+        selectingProgrammatically = true
         tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        selectingProgrammatically = false
     }
 
-    /// いまの起点。選択があればその行の先頭、無ければ見えている一番上の行。
+    /// 利用者が行をクリックしたら「違いにいる」状態を解く。
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        if !selectingProgrammatically { currentSpot = nil }
+    }
+
+    /// 起点のオフセット。選択があればその行の先頭、無ければ見えている一番上の行。
     private var currentOffset: Int {
         let row = tableView.selectedRow >= 0 ? tableView.selectedRow : tableView.topVisibleRow
         return row * HexRows.bytesPerRow
