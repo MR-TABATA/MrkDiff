@@ -12,52 +12,14 @@ enum Settings {
         static let imageMode = "imageMode"
         static let imageTolerance = "imageTolerance"
         static let imageHighlight = "imageHighlight"
-        static let background = "background"
-        static let headerBackground = "headerBackground"
-        static let sidebarBackground = "sidebarBackground"
-        static let textColor = "textColor"
     }
 
-    /// 色の設定。nil = システムの色。
-    enum ColorKey: String, CaseIterable {
-        case background, headerBackground, sidebarBackground, textColor
-        var key: String {
-            switch self {
-            case .background:        return Key.background
-            case .headerBackground:  return Key.headerBackground
-            case .sidebarBackground: return Key.sidebarBackground
-            case .textColor:         return Key.textColor
-            }
-        }
-    }
-
-    static func color(_ which: ColorKey) -> NSColor? {
-        guard let data = d.data(forKey: which.key),
-              let c = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: data) else { return nil }
-        return c
-    }
-
-    static func setColor(_ which: ColorKey, _ color: NSColor?) {
-        if let c = color, let data = try? NSKeyedArchiver.archivedData(withRootObject: c, requiringSecureCoding: true) {
-            d.set(data, forKey: which.key)
-        } else {
-            d.removeObject(forKey: which.key)
-        }
-        changed()
-    }
-
-    /// 表と画像の下地。nil = システム（表は縞、画像は市松）。
-    static var background: NSColor? { color(.background) }
-    /// 上の見出し（名前と要約）の地。
-    static var headerBackground: NSColor? { color(.headerBackground) }
-    /// 右の一覧の地。
-    static var sidebarBackground: NSColor? { color(.sidebarBackground) }
-    /// 表と一覧の文字。nil = システム。番号・オフセットなどの薄い文字は、これを少し透かした色。
-    static var textColor: NSColor? { color(.textColor) }
-    /// 本文の色（指定が無ければシステム）。
-    static var text: NSColor { textColor ?? .labelColor }
-    /// 薄い文字（行番号・オフセット・見出し）。
-    static var dimText: NSColor { textColor.map { $0.withAlphaComponent(0.6) } ?? .secondaryLabelColor }
+    // 色は Theme（プリセット ＋ カスタム 2 色）。ここは読み口だけ。
+    static var theme: ColorTheme { Theme.current() }
+    /// 表と画像の下地。システムなら nil（表は縞、画像は市松）。
+    static var background: NSColor? { theme.isSystem ? nil : theme.background }
+    static var text: NSColor { theme.text }
+    static var dimText: NSColor { theme.chromeSecondaryText }
 
     /// 表の文字の大きさ（Hex・テキスト）。
     static var fontSize: CGFloat {

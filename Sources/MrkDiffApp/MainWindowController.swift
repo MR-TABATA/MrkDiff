@@ -56,13 +56,16 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         }
     }
 
-    /// 設定の色（見出し・一覧・文字）。表と画像は各ペインが自分で見る。
+    /// 配色（ヘッダー・一覧・窓の明暗）。表と画像は各ペインが自分で見る。
     private func applyColors() {
+        let t = Theme.current()
+        window?.appearance = t.appearanceName.map { NSAppearance(named: $0) } ?? nil
         headerBox.wantsLayer = true
-        headerBox.layer?.backgroundColor = (Settings.headerBackground ?? .clear).cgColor
-        for l in [labelA, labelB] { l.textColor = Settings.text }
-        summary.textColor = Settings.dimText
-        accessNote.textColor = Settings.dimText
+        headerBox.layer?.backgroundColor = (t.isSystem ? NSColor.clear : t.chromeBackground).cgColor
+        window?.backgroundColor = t.isSystem ? .windowBackgroundColor : t.chromeBackground
+        for l in [labelA, labelB] { l.textColor = t.chromeText }
+        summary.textColor = t.chromeSecondaryText
+        accessNote.textColor = t.chromeSecondaryText
         spots.applyColors()
     }
 
@@ -456,7 +459,8 @@ final class SpotList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func applyColors() {
-        tableView.backgroundColor = Settings.sidebarBackground ?? .controlBackgroundColor
+        let t = Theme.current()
+        tableView.backgroundColor = t.isSystem ? .controlBackgroundColor : t.chromeBackground
         tableView.reloadData()
     }
 
@@ -475,7 +479,7 @@ final class SpotList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
                                            font: .monospacedSystemFont(ofSize: 11, weight: .regular))
         cell.lineBreakMode = .byTruncatingTail
         cell.stringValue = titles[row]
-        cell.textColor = Settings.text
+        cell.textColor = Theme.current().chromeText
         return cell
     }
 
