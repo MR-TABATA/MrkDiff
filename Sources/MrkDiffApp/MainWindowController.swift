@@ -7,7 +7,7 @@ import MrDiffCore
 /// 両方テキストなら 2 画面テキスト、それ以外は Hex。片方だけテキストのときも Hex ──
 /// CLI は「比べない」と断るが、GUI では見せてしまうほうが役に立つ（バイトは並べられる）。
 @MainActor
-final class MainWindowController: NSWindowController {
+final class MainWindowController: NSWindowController, NSMenuItemValidation {
 
     private let labelA = NSTextField(labelWithString: "A")
     private let labelB = NSTextField(labelWithString: "B")
@@ -105,6 +105,30 @@ final class MainWindowController: NSWindowController {
         if !pane.spotTitles.isEmpty {
             pane.reveal(spot: 0)
             spots.select(0)
+        }
+    }
+
+    /// いまの組を消して、空の窓に戻す（窓は閉じない）。ファイル ▸ 比較を消す（⌘⌫）。
+    @objc func clearComparison(_ sender: Any?) {
+        pane?.view.removeFromSuperview()
+        pane = nil
+        pendingA = nil
+        labelA.stringValue = "A"
+        labelB.stringValue = "B"
+        summary.stringValue = ""
+        spots.titles = []
+        hint.stringValue = S.dropHint
+        hint.isHidden = false
+        window?.title = "MrkDiff Hex"
+    }
+
+    /// メニューの有効・無効。組が無ければ「消す」「次へ／前へ」は押せない。
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(clearComparison(_:)), #selector(nextSpot(_:)), #selector(previousSpot(_:)):
+            return pane != nil
+        default:
+            return true
         }
     }
 

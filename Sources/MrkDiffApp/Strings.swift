@@ -17,6 +17,7 @@ enum S {
     static let menuQuit         = t("MrkDiff Hex を終了", "Quit MrkDiff Hex")
     static let menuFile         = t("ファイル", "File")
     static let menuOpen         = t("2 つのファイルを開く…", "Open Two Files…")
+    static let menuClear        = t("比較を消す", "Clear Comparison")
     static let menuClose        = t("閉じる", "Close")
     static let menuView         = t("表示", "View")
     static let menuNextSpot     = t("次の違い", "Next Difference")

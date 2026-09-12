@@ -114,6 +114,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         open.target = self
         fileMenu.addItem(open)
         fileMenu.addItem(.separator())
+        // ⌘⌫ で組を消す（窓はそのまま）。⌘W は窓ごと閉じる。
+        let clear = NSMenuItem(title: S.menuClear, action: #selector(MainWindowController.clearComparison(_:)), keyEquivalent: "\u{8}")
+        clear.keyEquivalentModifierMask = [.command]
+        fileMenu.addItem(clear)
         fileMenu.addItem(withTitle: S.menuClose, action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
