@@ -49,7 +49,6 @@ enum S {
     static let modeSideBySide       = t("並べる", "Side by side")
     static let modeOnion            = t("透かす", "Onion skin")
     static let modeSwipe            = t("拭く", "Swipe")
-    static let modeDifference       = t("違いだけ", "Difference")
     static let zoomFit              = t("全体", "Fit")
     static func firstDifference(_ p: MrDiffCore.Point) -> String {
         t("最初の違い (\(p.x), \(p.y))", "First difference at (\(p.x), \(p.y))")

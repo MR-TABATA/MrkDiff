@@ -12,7 +12,7 @@ final class ImagePane: NSObject, DiffPane {
     private let root = NSStackView()
     private let scrollView = NSScrollView()
     private let canvas = ImageCanvas()
-    private let modes = NSSegmentedControl(labels: [S.modeSideBySide, S.modeOnion, S.modeSwipe, S.modeDifference],
+    private let modes = NSSegmentedControl(labels: [S.modeSideBySide, S.modeOnion, S.modeSwipe],
                                            trackingMode: .selectOne, target: nil, action: nil)
     private let sliderLabelA = NSTextField(labelWithString: "A")
     private let sliderLabelB = NSTextField(labelWithString: "B")
@@ -101,16 +101,13 @@ final class ImagePane: NSObject, DiffPane {
         switch sender.selectedSegment {
         case 0:  mode = .sideBySide
         case 1:  mode = .onion
-        case 2:  mode = .swipe
-        default: mode = .difference
+        default: mode = .swipe
         }
         let m = scrollView.magnification
         canvas.mode = mode
-        // 透かしと拭くだけがスライダーを使う。並べると違いだけには無い。
+        // 透かすと拭くだけがスライダーを使う。並べるには無い。
         let usesSlider = mode == .onion || mode == .swipe
         for v in [sliderLabelA, blend, sliderLabelB] { v.isHidden = !usesSlider }
-        // 違いだけ、では印を消す意味が無い（印が本体）。
-        showMask.isEnabled = mode != .difference
         setZoom(m)
     }
 
@@ -226,9 +223,14 @@ final class ImagePane: NSObject, DiffPane {
     }
 }
 
-/// 描く場所。見方（並べる／透かす／拭く／違いだけ）で描き分ける。倍率が上がったら画素をぼかさない。
+/// 描く場所。見方（並べる／透かす／拭く）で描き分ける。倍率が上がったら画素をぼかさない。
+///
+/// 「違いだけ」（A を薄くして印だけ）は一度入れて外した。印のチェックと情報が同じで、
+/// 見方が増えたように見えて答えは増えていなかった。Kaleidoscope の Difference が意味を
+/// 持つのは差の**大きさ**を明るさで出すからで、それは判定側に画素ごとの差を出させる
+/// ヒートマップの話（CONCEPT の有償の欄）。欲しくなったらそちらで。
 final class ImageCanvas: NSView {
-    enum Mode { case sideBySide, onion, swipe, difference }
+    enum Mode { case sideBySide, onion, swipe }
 
     /// 並べるときの A と B の隙間。
     static let gap: CGFloat = 12
@@ -297,12 +299,6 @@ final class ImageCanvas: NSView {
             ctx.move(to: CGPoint(x: split, y: 0))
             ctx.addLine(to: CGPoint(x: split, y: canvasSize.height))
             ctx.strokePath()
-
-        case .difference:
-            // 印が本体。A は薄く敷いて、どこの話かだけ分かるようにする。
-            draw(imageA, at: 0, alpha: 0.18, in: ctx)
-            draw(mask, at: 0, alpha: 1, in: ctx)
-            draw(mask, at: 0, alpha: 1, in: ctx)   // 2 回重ねて濃く（印は α 0.6 で焼いてある）
         }
         ctx.restoreGState()
     }
