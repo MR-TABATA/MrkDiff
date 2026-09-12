@@ -10,6 +10,12 @@ enum S {
 
     static func t(_ ja: String, _ en: String) -> String { isJapanese ? ja : en }
 
+    // MARK: - 左右
+
+    /// 2 つの呼び名。A / B ではなく 左 / 右 ── 画面で見えている位置そのもので呼ぶ。
+    static let left  = t("左", "Left")
+    static let right = t("右", "Right")
+
     // MARK: - メニュー
 
     static let menuAbout        = t("MrkDiff Hex について", "About MrkDiff Hex")
@@ -17,12 +23,12 @@ enum S {
     static let menuQuit         = t("MrkDiff Hex を終了", "Quit MrkDiff Hex")
     static let menuFile         = t("ファイル", "File")
     static let menuOpen         = t("2 つのファイルを開く…", "Open Two Files…")
-    static let menuReplaceA     = t("A を変更…", "Change A…")
-    static let menuReplaceB     = t("B を変更…", "Change B…")
-    static let chooseA          = t("A にするファイルを選ぶ", "Choose the file for A")
-    static let chooseB          = t("B にするファイルを選ぶ", "Choose the file for B")
-    static let replaceAHint     = t("A を差し替え", "Replace A")
-    static let replaceBHint     = t("B を差し替え", "Replace B")
+    static let menuReplaceA     = t("左を変更…", "Change Left…")
+    static let menuReplaceB     = t("右を変更…", "Change Right…")
+    static let chooseA          = t("左に置くファイルを選ぶ", "Choose the file for the left")
+    static let chooseB          = t("右に置くファイルを選ぶ", "Choose the file for the right")
+    static let replaceAHint     = t("左を差し替え", "Replace left")
+    static let replaceBHint     = t("右を差し替え", "Replace right")
     static let menuClear        = t("比較を消す", "Clear Comparison")
     static let menuClose        = t("閉じる", "Close")
     static let menuView         = t("表示", "View")
@@ -33,8 +39,8 @@ enum S {
     // MARK: - ツールバー
 
     static let toolOpen         = t("開く", "Open")
-    static let toolChangeA      = t("A を変更", "Change A")
-    static let toolChangeB      = t("B を変更", "Change B")
+    static let toolChangeA      = t("左を変更", "Change Left")
+    static let toolChangeB      = t("右を変更", "Change Right")
     static let toolPrevious     = t("前の違い", "Previous")
     static let toolNext         = t("次の違い", "Next")
     static let toolClear        = t("消す", "Clear")
@@ -46,8 +52,8 @@ enum S {
     static let openTwo          = t("ファイルは 2 つ選んでください", "Please choose exactly two files")
     static let identical        = t("違いはありません", "No differences")
     static let spotsHeader      = t("違い", "Differences")
-    static let onlyA            = t("A のみ", "A only")
-    static let onlyB            = t("B のみ", "B only")
+    static let onlyA            = t("左のみ", "left only")
+    static let onlyB            = t("右のみ", "right only")
 
     static func summary(regions: Int, bytes: Int, common: Int) -> String {
         t("\(regions) 箇所 ── \(fmt(bytes)) / \(fmt(common)) バイトが違う",
@@ -75,8 +81,8 @@ enum S {
         let n = abs(Int(t.overall.rounded()))
         let ch = t.mean.map { String(format: "%+.0f", $0) }.joined(separator: " ")
         return t.overall > 0
-            ? self.t("B は全体に約 \(n) 明るい（R G B: \(ch)）", "B is brighter overall by about \(n) (R G B: \(ch))")
-            : self.t("B は全体に約 \(n) 暗い（R G B: \(ch)）", "B is darker overall by about \(n) (R G B: \(ch))")
+            ? self.t("右は全体に約 \(n) 明るい（R G B: \(ch)）", "Right is brighter overall by about \(n) (R G B: \(ch))")
+            : self.t("右は全体に約 \(n) 暗い（R G B: \(ch)）", "Right is darker overall by about \(n) (R G B: \(ch))")
     }
     static func regionTitle(_ r: PixelRegion) -> String {
         "(\(r.x),\(r.y)) \(r.width)×\(r.height) \(fmt(r.count))px"

@@ -44,11 +44,11 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
                 col.minWidth = Self.numberWidth
                 col.resizingMask = []
             case .textA:
-                col.title = "A"
+                col.title = S.left
                 col.minWidth = 200
                 col.resizingMask = .autoresizingMask
             case .textB:
-                col.title = "B"
+                col.title = S.right
                 col.minWidth = 200
                 col.resizingMask = .autoresizingMask
             }
@@ -81,7 +81,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             let r = rows.rows[h.row]
             // 見出しの行番号は、その側にある行のもの（消えた塊なら左、足された塊なら右）。
             let line = (r.left ?? r.right ?? 0) + 1
-            let side = r.left != nil ? "A" : "B"
+            let side = r.left != nil ? S.left : S.right
             let what: String
             switch h.kind {
             case .changed: what = S.hunkChanged(h.rows)

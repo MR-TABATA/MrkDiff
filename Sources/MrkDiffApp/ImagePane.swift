@@ -14,8 +14,8 @@ final class ImagePane: NSObject, DiffPane {
     private let canvas = ImageCanvas()
     private let modes = NSSegmentedControl(labels: [S.modeSideBySide, S.modeOnion, S.modeSwipe],
                                            trackingMode: .selectOne, target: nil, action: nil)
-    private let sliderLabelA = NSTextField(labelWithString: "A")
-    private let sliderLabelB = NSTextField(labelWithString: "B")
+    private let sliderLabelA = NSTextField(labelWithString: S.left)
+    private let sliderLabelB = NSTextField(labelWithString: S.right)
     private let blend = NSSlider(value: 0.5, minValue: 0, maxValue: 1, target: nil, action: nil)
     private let showMask = NSButton(checkboxWithTitle: S.highlightDifferences, target: nil, action: nil)
     private let zoomLabel = NSTextField(labelWithString: "")

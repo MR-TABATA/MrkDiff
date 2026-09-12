@@ -9,8 +9,8 @@ import MrDiffCore
 @MainActor
 final class MainWindowController: NSWindowController, NSMenuItemValidation, NSToolbarDelegate, NSToolbarItemValidation {
 
-    private let labelA = NSTextField(labelWithString: "A")
-    private let labelB = NSTextField(labelWithString: "B")
+    private let labelA = NSTextField(labelWithString: S.left)
+    private let labelB = NSTextField(labelWithString: S.right)
     private let summary = NSTextField(labelWithString: "")
     private let hint = NSTextField(labelWithString: S.dropHint)
     private let spots = SpotList()
@@ -44,8 +44,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         pendingA = nil
         urlA = a
         urlB = b
-        labelA.stringValue = "A  " + a.lastPathComponent
-        labelB.stringValue = "B  " + b.lastPathComponent
+        labelA.stringValue = S.left + "  " + a.lastPathComponent
+        labelB.stringValue = S.right + "  " + b.lastPathComponent
         summary.stringValue = S.working
         hint.isHidden = true
         window?.title = "\(a.lastPathComponent) ↔ \(b.lastPathComponent) — MrkDiff Hex"
@@ -127,8 +127,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         pendingA = nil
         urlA = nil
         urlB = nil
-        labelA.stringValue = "A"
-        labelB.stringValue = "B"
+        labelA.stringValue = S.left
+        labelB.stringValue = S.right
         summary.stringValue = ""
         spots.titles = []
         hint.stringValue = S.dropHint
@@ -186,8 +186,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                 load(a: a, b: one)
             } else {
                 pendingA = one
-                labelA.stringValue = "A  " + one.lastPathComponent
-                hint.stringValue = S.t("もう 1 つをドロップ（B）", "Drop the other file (B)")
+                labelA.stringValue = S.left + "  " + one.lastPathComponent
+                hint.stringValue = S.t("もう 1 つをドロップ（右）", "Drop the other file (right)")
             }
         }
     }
@@ -224,8 +224,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         var symbol: String {
             switch self {
             case .open:     return "folder"
-            case .changeA:  return "a.square"
-            case .changeB:  return "b.square"
+            case .changeA:  return "rectangle.lefthalf.inset.filled"
+            case .changeB:  return "rectangle.righthalf.inset.filled"
             case .previous: return "chevron.up"
             case .next:     return "chevron.down"
             case .clear:    return "xmark.circle"

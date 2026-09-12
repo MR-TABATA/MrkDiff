@@ -30,9 +30,9 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         var title: String {
             switch self {
             case .offset: return "offset"
-            case .hexA:   return "A"
+            case .hexA:   return S.left
             case .asciiA: return ""
-            case .hexB:   return "B"
+            case .hexB:   return S.right
             case .asciiB: return ""
             }
         }
