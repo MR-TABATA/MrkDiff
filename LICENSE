@@ -1,0 +1,13 @@
+Copyright © 2026 TABATA Hitoshi. All rights reserved.
+
+This software is proprietary. It is **not** open source, and no permission is
+granted to copy, modify, distribute, or use it except under a separate written
+licence from the copyright holder.
+
+このソフトウェアは商用（クローズドソース）です。著作権者との個別の許諾なしに、
+複製・改変・配布・使用することはできません。
+
+It builds on MrEditorCore, which is published separately under the MIT licence
+(https://github.com/MR-TABATA/MrEditor). That licence covers the core only.
+本ソフトウェアが依存する MrEditorCore は MIT ライセンスで別途公開されています。
+MIT が及ぶのはコアだけです。

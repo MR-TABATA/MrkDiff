@@ -1,0 +1,79 @@
+import XCTest
+import MrDiffCore
+@testable import MrkDiffApp
+
+/// 「どの行のどのバイトに色を付けるか」を縛る。比較そのものは公開コアのテストが持つ。
+final class HexRowsTests: XCTestCase {
+
+    private func rows(_ a: [UInt8], _ b: [UInt8]) -> HexRows {
+        let da = Data(a), db = Data(b)
+        return HexRows(a: da, b: db, result: BinaryDiff.compare(da, db))
+    }
+
+    func testRowCountRoundsUp() {
+        XCTAssertEqual(rows([], []).rowCount, 0)
+        XCTAssertEqual(rows([1], [1]).rowCount, 1)
+        XCTAssertEqual(rows(Array(repeating: 0, count: 16), Array(repeating: 0, count: 16)).rowCount, 1)
+        XCTAssertEqual(rows(Array(repeating: 0, count: 17), []).rowCount, 2)
+    }
+
+    func testDifferingByteIsMarkedOnBothSides() {
+        var b = Array(repeating: UInt8(0), count: 32)
+        b[20] = 0xFF
+        let r = rows(Array(repeating: 0, count: 32), b)
+        let row1 = r.row(1)
+        XCTAssertEqual(row1.offset, 16)
+        XCTAssertTrue(row1.a[4].differs)
+        XCTAssertTrue(row1.b[4].differs)
+        XCTAssertEqual(row1.b[4].value, 0xFF)
+        XCTAssertFalse(row1.a[3].differs)
+        XCTAssertFalse(r.row(0).hasDifference)
+        XCTAssertTrue(row1.hasDifference)
+    }
+
+    /// 短いほうを越えた分は、無い側が nil、両側とも「違う」。
+    func testTailBeyondShorterFile() {
+        let r = rows(Array(repeating: 1, count: 20), Array(repeating: 1, count: 16))
+        let row1 = r.row(1)
+        XCTAssertEqual(row1.a[0].value, 1)
+        XCTAssertNil(row1.b[0].value)
+        XCTAssertTrue(row1.a[0].differs)
+        XCTAssertTrue(row1.b[0].differs)
+        // 20 バイト目以降はどちらにも無い ＝ 違いでもない
+        XCTAssertNil(row1.a[5].value)
+        XCTAssertFalse(row1.a[5].differs)
+    }
+
+    /// regions の境界で二分探索が外れないこと。
+    func testIsDifferentAtRegionEdges() {
+        var b = Array(repeating: UInt8(0), count: 100)
+        for i in 10..<13 { b[i] = 9 }   // [10, 13)
+        for i in 50..<51 { b[i] = 9 }   // [50, 51)
+        let r = rows(Array(repeating: 0, count: 100), b)
+        XCTAssertFalse(r.isDifferent(offset: 9))
+        XCTAssertTrue(r.isDifferent(offset: 10))
+        XCTAssertTrue(r.isDifferent(offset: 12))
+        XCTAssertFalse(r.isDifferent(offset: 13))
+        XCTAssertTrue(r.isDifferent(offset: 50))
+        XCTAssertFalse(r.isDifferent(offset: 51))
+        XCTAssertFalse(r.isDifferent(offset: 99))
+    }
+
+    /// 箇所の一覧は regions ＋ 余り。次へ／前へは回り込まない。
+    func testSpotsAndNavigation() {
+        var b = Array(repeating: UInt8(0), count: 40)
+        b[3] = 1
+        b[30] = 1
+        let r = rows(Array(repeating: 0, count: 48), b)   // A が 8 バイト長い
+        let spots = r.spots
+        XCTAssertEqual(spots.map(\.offset), [3, 30, 40])
+        XCTAssertEqual(spots.last?.kind, .onlyA)
+        XCTAssertEqual(spots.last?.length, 8)
+
+        XCTAssertEqual(r.spot(after: -1)?.offset, 3)
+        XCTAssertEqual(r.spot(after: 3)?.offset, 30)
+        XCTAssertEqual(r.spot(after: 40), nil)
+        XCTAssertEqual(r.spot(before: 30)?.offset, 3)
+        XCTAssertEqual(r.spot(before: 3), nil)
+    }
+}

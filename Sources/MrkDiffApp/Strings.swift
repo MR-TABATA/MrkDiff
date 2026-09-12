@@ -1,0 +1,83 @@
+import Foundation
+
+/// 文言。数が少ないうちは `.lproj` を持たず、日本語か否かだけで切り替える
+/// （MrkEditor の `ProStrings` と同じ作り）。増えてきたら Resources/ を足して `Bundle.module` へ。
+enum S {
+    static var isJapanese: Bool {
+        (Locale.preferredLanguages.first ?? "en").hasPrefix("ja")
+    }
+
+    static func t(_ ja: String, _ en: String) -> String { isJapanese ? ja : en }
+
+    // MARK: - メニュー
+
+    static let menuAbout        = t("MrkDiff Hex について", "About MrkDiff Hex")
+    static let menuLicense      = t("ライセンス…", "License…")
+    static let menuQuit         = t("MrkDiff Hex を終了", "Quit MrkDiff Hex")
+    static let menuFile         = t("ファイル", "File")
+    static let menuOpen         = t("2 つのファイルを開く…", "Open Two Files…")
+    static let menuClose        = t("閉じる", "Close")
+    static let menuView         = t("表示", "View")
+    static let menuNextSpot     = t("次の違い", "Next Difference")
+    static let menuPrevSpot     = t("前の違い", "Previous Difference")
+    static let menuWindow       = t("ウインドウ", "Window")
+
+    // MARK: - 窓
+
+    static let dropHint         = t("ここに 2 つのファイルをドロップ", "Drop two files here")
+    static let openTitle        = t("比べる 2 つのファイルを選ぶ", "Choose the two files to compare")
+    static let openTwo          = t("ファイルは 2 つ選んでください", "Please choose exactly two files")
+    static let identical        = t("違いはありません", "No differences")
+    static let spotsHeader      = t("違い", "Differences")
+    static let onlyA            = t("A のみ", "A only")
+    static let onlyB            = t("B のみ", "B only")
+
+    static func summary(regions: Int, bytes: Int, common: Int) -> String {
+        t("\(regions) 箇所 ── \(fmt(bytes)) / \(fmt(common)) バイトが違う",
+          "\(regions) regions — \(fmt(bytes)) of \(fmt(common)) bytes differ")
+    }
+    static func sizes(_ a: Int, _ b: Int) -> String {
+        t("長さが違う ── \(fmt(a)) と \(fmt(b)) バイト", "Sizes differ — \(fmt(a)) vs \(fmt(b)) bytes")
+    }
+    static func cannotOpen(_ path: String, _ why: String) -> String {
+        t("開けません: \(path)\n\(why)", "Cannot open \(path)\n\(why)")
+    }
+    static func fmt(_ n: Int) -> String {
+        let f = NumberFormatter(); f.numberStyle = .decimal
+        return f.string(from: NSNumber(value: n)) ?? String(n)
+    }
+
+    // MARK: - ライセンス（MrkEditor と同じ文言）
+
+    static let windowTitle       = t("ライセンス", "License")
+    static let keyPlaceholder    = "XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"
+    static let activate          = t("有効化", "Activate")
+    static let deactivate        = t("この Mac から外す", "Remove from this Mac")
+    static let purchase          = t("購入…", "Buy…")
+    static let working           = t("確認中…", "Checking…")
+    static let statusNone        = t("未購入", "Not purchased")
+    static let statusActive      = t("有効", "Active")
+    static let statusLapsed      = t("期限切れ。もう一度インターネットに繋いで有効化してください。",
+                                     "Lapsed. Connect to the internet and activate again.")
+    static let statusRevoked     = t("このキーは無効になりました（返金・失効）。",
+                                     "This key is no longer valid (refunded or revoked).")
+    static let notSellable       = t("販売の準備中です。まだキーを発行していません。",
+                                     "Sales are not set up yet — no keys have been issued.")
+    static let failed            = t("有効化できませんでした", "Could not activate")
+    static let deactivatedButSlotHeld = t(
+        "この Mac からは外しました。ただしインターネットに繋がらなかったので、台数の枠は使われたままです。繋がるときにもう一度押すと戻ります。",
+        "Removed from this Mac. The activation slot was not released because the network was unreachable — press it again when you are online.")
+
+    static func statusActive(until: Date) -> String {
+        let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .none
+        return t("有効（\(f.string(from: until)) まで）", "Active until \(f.string(from: until))")
+    }
+    static func statusGrace(until: Date) -> String {
+        let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .none
+        return t("有効（オフラインのまま使用中。\(f.string(from: until)) までに接続してください）",
+                 "Active offline — please connect before \(f.string(from: until)).")
+    }
+    static func keySuffix(_ suffix: String) -> String {
+        t("キー ····\(suffix)", "Key ····\(suffix)")
+    }
+}

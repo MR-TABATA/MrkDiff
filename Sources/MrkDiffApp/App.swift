@@ -1,0 +1,191 @@
+import AppKit
+import MrLicense
+
+/// アプリの入口。実行ファイル（Sources/MrkDiff/main.swift）はこれを 1 行呼ぶだけ。
+public enum MrkDiffApp {
+    @MainActor
+    public static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        app.run()
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+
+    private var windows: [MainWindowController] = []
+    private let license = LicenseController()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        buildMenu()
+        license.activate()
+        NSApp.activate(ignoringOtherApps: true)
+
+        // 引数に 2 つ来ていればそれを開く（`open -a "MrkDiff Hex" a.bin b.bin` と、開発中の直起動）。
+        let args = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
+        if args.count == 2 {
+            openPair(URL(fileURLWithPath: args[0]), URL(fileURLWithPath: args[1]))
+        } else if windows.isEmpty {
+            newWindow()
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Finder から 2 つ選んで開いたとき。1 つだけなら空の窓に載せて、もう 1 つを待つ。
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if urls.count >= 2 {
+            openPair(urls[0], urls[1])
+        } else if let one = urls.first {
+            let w = frontOrNewWindow()
+            w.drop(urls: [one])
+        }
+    }
+
+    // MARK: - 窓
+
+    @discardableResult
+    private func newWindow() -> MainWindowController {
+        let w = MainWindowController()
+        windows.append(w)
+        w.showWindow(nil)
+        return w
+    }
+
+    private func frontOrNewWindow() -> MainWindowController {
+        if let key = NSApp.keyWindow?.windowController as? MainWindowController { return key }
+        return newWindow()
+    }
+
+    private func openPair(_ a: URL, _ b: URL) {
+        let w = frontOrNewWindow()
+        w.load(a: a, b: b)
+    }
+
+    // MARK: - メニュー
+
+    @objc private func openTwoFiles(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.title = S.openTitle
+        panel.message = S.openTitle
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.begin { [weak self] response in
+            guard response == .OK, let self else { return }
+            let urls = panel.urls
+            guard urls.count == 2 else {
+                let alert = NSAlert()
+                alert.messageText = S.openTwo
+                alert.runModal()
+                return
+            }
+            self.openPair(urls[0], urls[1])
+        }
+    }
+
+    @objc private func newDocument(_ sender: Any?) { newWindow() }
+
+    @objc private func openLicense(_ sender: Any?) { license.openWindow() }
+
+    private func buildMenu() {
+        let main = NSMenu()
+
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: S.menuAbout, action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        let lic = NSMenuItem(title: S.menuLicense, action: #selector(openLicense(_:)), keyEquivalent: "")
+        lic.target = self
+        appMenu.addItem(lic)
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: S.menuQuit, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+
+        let fileItem = NSMenuItem()
+        let fileMenu = NSMenu(title: S.menuFile)
+        let newItem = NSMenuItem(title: S.t("新規ウインドウ", "New Window"), action: #selector(newDocument(_:)), keyEquivalent: "n")
+        newItem.target = self
+        fileMenu.addItem(newItem)
+        let open = NSMenuItem(title: S.menuOpen, action: #selector(openTwoFiles(_:)), keyEquivalent: "o")
+        open.target = self
+        fileMenu.addItem(open)
+        fileMenu.addItem(.separator())
+        fileMenu.addItem(withTitle: S.menuClose, action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileItem.submenu = fileMenu
+        main.addItem(fileItem)
+
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: S.menuView)
+        // ⌘↓ / ⌘↑ で次・前の違いへ。MrEditor の diff（hunk 移動）と同じ手。
+        let next = NSMenuItem(title: S.menuNextSpot, action: #selector(MainWindowController.nextSpot(_:)), keyEquivalent: String(UnicodeScalar(NSDownArrowFunctionKey)!))
+        next.keyEquivalentModifierMask = [.command]
+        viewMenu.addItem(next)
+        let prev = NSMenuItem(title: S.menuPrevSpot, action: #selector(MainWindowController.previousSpot(_:)), keyEquivalent: String(UnicodeScalar(NSUpArrowFunctionKey)!))
+        prev.keyEquivalentModifierMask = [.command]
+        viewMenu.addItem(prev)
+        viewItem.submenu = viewMenu
+        main.addItem(viewItem)
+
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: S.menuWindow)
+        windowMenu.addItem(withTitle: S.t("しまう", "Minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowItem.submenu = windowMenu
+        main.addItem(windowItem)
+        NSApp.windowsMenu = windowMenu
+
+        NSApp.mainMenu = main
+    }
+}
+
+/// ライセンスの状態と窓。**この app は全部が有償**なので、MrkEditor のように core へ
+/// 「権利」を差し込む形ではなく、ここが状態を持つだけ。何を制限するか（試用の形）は未決で、
+/// いまは窓とメニューだけ ── 販売設定が空のあいだは「販売の準備中」と出て、ネットへ出ない。
+@MainActor
+final class LicenseController {
+    private let config: LicenseConfig
+    private let license: LicenseManager
+    private(set) var state: LicenseState
+    private var window: LicenseWindowController?
+
+    init(config: LicenseConfig = .shipping) {
+        self.config = config
+        self.license = config.makeManager()
+        // 起動時はネットワークに触らない（保存済みの答えだけを見る）。
+        self.state = license.currentState()
+    }
+
+    var isEntitled: Bool { state.isEntitled }
+
+    /// 起動後に 1 度。再検証は裏で、失敗しても何も起きない（猶予の中なら状態は変わらない）。
+    func activate() {
+        Task { @MainActor in
+            let refreshed = await license.refresh()
+            self.state = refreshed
+            self.window?.show(state: refreshed, keySuffix: self.license.displayKey())
+        }
+    }
+
+    func openWindow() {
+        let controller = window ?? LicenseWindowController(
+            config: config,
+            activate: { [weak self] key in
+                guard let self else { return .none }
+                let s = try await self.license.activate(key: key)
+                self.state = s
+                return s
+            },
+            deactivate: { [weak self] in
+                guard let self else { return (.none, true) }
+                let released = await self.license.deactivate()
+                self.state = .none
+                return (.none, released)
+            }
+        )
+        window = controller
+        controller.show(state: state, keySuffix: license.displayKey())
+    }
+}
