@@ -91,7 +91,13 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             pane = TextTable(rows: rows)
             sizeA = a; sizeB = b
         case .image(let ia, let ib, let a, let b):
-            pane = ImagePane(a: ia, b: ib)
+            let image = ImagePane(a: ia, b: ib)
+            image.onChange = { [weak self, weak image] in
+                guard let self, let image else { return }
+                self.summary.stringValue = image.summary
+                self.spots.titles = image.spotTitles
+            }
+            pane = image
             sizeA = a; sizeB = b
         }
         self.pane?.view.removeFromSuperview()

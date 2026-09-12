@@ -25,6 +25,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
 
         // 引数に 2 つ来ていればそれを開く（`open -a "MrkDiff Hex" a.bin b.bin` と、開発中の直起動）。
+        // `--tolerance=N` は CLI と同じ意味（画像のしきい値の初期値）。
+        if let raw = CommandLine.arguments.first(where: { $0.hasPrefix("--tolerance=") })?.dropFirst("--tolerance=".count),
+           let n = Int(raw), n >= 0 {
+            ImagePane.initialTolerance = n
+        }
         let args = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
         if args.count == 2 {
             openPair(URL(fileURLWithPath: args[0]), URL(fileURLWithPath: args[1]))

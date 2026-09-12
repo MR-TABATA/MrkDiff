@@ -22,70 +22,97 @@ final class ImagePane: NSObject, DiffPane {
     private var fitOnce: NSObjectProtocol?
     var view: NSView { root }
 
-    private let comparison: ImageComparison
-    private let sizeA: Size
-    private let sizeB: Size
-    private let firstPoint: Point?
-    /// 「最初の違い」にいるか（次・前は 1 つしか無いので、いれば止まる）。
-    private var atFirst = false
+    private let a: DecodedImage
+    private let b: DecodedImage
+    private var comparison: ImageComparison = .identical
+    private var regions: [PixelRegion] = []
+    /// いまいる塊（一覧の添字）。
+    private var currentSpot: Int?
+    /// しきい値。0 = 完全一致。JPEG の撮り直しや保存し直しは全画素が少しずつずれるので、
+    /// 動かせないと「44% が違う」で終わる（CLI の --tolerance と同じ規則）。
+    private let tolerance = NSSlider(value: 0, minValue: 0, maxValue: 64, target: nil, action: nil)
+    private let toleranceLabel = NSTextField(labelWithString: "")
+    /// 要約と一覧が変わったことを窓へ知らせる（しきい値を動かしたとき）。
+    var onChange: (() -> Void)?
+    /// 起動引数 `--tolerance=N` の値。次に開く画像のしきい値の初期値。
+    static var initialTolerance = 0
 
-    /// `mask` は 1 画素 1 バイト（寸法が違えば nil）。
     init(a: DecodedImage, b: DecodedImage) {
-        sizeA = a.size
-        sizeB = b.size
-        comparison = comparePixels(a: a.pixels, sizeA: a.size, b: b.pixels, sizeB: b.size, bytesPerPixel: a.bytesPerPixel)
-        if case .differ(let d) = comparison { firstPoint = d.first } else { firstPoint = nil }
-        let mask = differingPixels(a: a.pixels, sizeA: a.size, b: b.pixels, sizeB: b.size, bytesPerPixel: a.bytesPerPixel)
+        self.a = a
+        self.b = b
         super.init()
 
         canvas.imageA = Self.cgImage(a)
         canvas.imageB = Self.cgImage(b)
-        canvas.mask = mask.flatMap { Self.maskImage($0, size: a.size) }
         canvas.imageSize = NSSize(width: max(a.size.width, b.size.width), height: max(a.size.height, b.size.height))
         canvas.blend = 0.5
         canvas.showMask = true
         canvas.mode = .sideBySide
 
         buildLayout()
+        let t = min(Self.initialTolerance, Int(tolerance.maxValue))
+        tolerance.doubleValue = Double(t)
+        recompare(tolerance: t)
+    }
+
+    /// 判定をやり直す（しきい値が変わったとき）。数・印・塊はすべて公開コアが出す。
+    private func recompare(tolerance t: Int) {
+        comparison = comparePixels(a: a.pixels, sizeA: a.size, b: b.pixels, sizeB: b.size,
+                                   bytesPerPixel: a.bytesPerPixel, tolerance: t)
+        let mask = differingPixels(a: a.pixels, sizeA: a.size, b: b.pixels, sizeB: b.size,
+                                   bytesPerPixel: a.bytesPerPixel, tolerance: t)
+        regions = mask.map { differenceRegions(mask: $0, width: a.size.width, height: a.size.height) } ?? []
+        canvas.mask = mask.flatMap { Self.maskImage($0, size: a.size) }
+        canvas.regions = regions.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
+        currentSpot = nil
+        toleranceLabel.stringValue = t == 0 ? S.toleranceExact : "±\(t)"
     }
 
     // MARK: - DiffPane
 
     var summary: String {
+        let t = Int(tolerance.doubleValue)
+        let base: String
         switch comparison {
         case .identical:
-            return S.identical
+            base = S.identical
         case .sizeMismatch(let a, let b):
-            return S.imageSizes(a, b)
+            base = S.imageSizes(a, b)
         case .differ(let d):
-            return S.imageSummary(changed: d.changed, total: d.total, percent: d.displayPercent, first: d.first, maxGap: d.maxGap)
+            base = S.imageSummary(changed: d.changed, total: d.total, percent: d.displayPercent,
+                                  regions: regions.count, maxGap: d.maxGap)
         }
+        // 緩めて比べたなら、そう言う（CLI と同じ約束）。
+        return t > 0 ? base + "  ·  " + S.comparedWith(t) : base
     }
 
     var spotTitles: [String] {
-        firstPoint.map { [S.firstDifference($0)] } ?? []
+        regions.map { S.regionTitle($0) }
     }
 
     func reveal(spot index: Int) {
-        guard index == 0, let p = firstPoint else { return }
-        atFirst = true
-        centre(on: p)
+        guard regions.indices.contains(index) else { return }
+        currentSpot = index
+        centre(on: regions[index].center)
     }
 
-    /// 画像の「違い」は 1 つ（最初の位置）しか持たない。塊の一覧は判定側の仕事で、まだ無い。
-    /// もうそこにいれば nil（＝止まる。同じ点へ何度も飛ばない）。
     func revealNextSpot() -> Int? {
-        guard firstPoint != nil, !atFirst else { return nil }
-        reveal(spot: 0)
-        return 0
+        let next = currentSpot.map { $0 + 1 } ?? 0
+        guard next < regions.count else { return nil }
+        reveal(spot: next)
+        return next
     }
-    func revealPreviousSpot() -> Int? { revealNextSpot() }
+
+    func revealPreviousSpot() -> Int? {
+        guard let cur = currentSpot, cur > 0 else { return nil }
+        reveal(spot: cur - 1)
+        return cur - 1
+    }
 
     private func centre(on p: Point) {
         // 100% に寄せてから、その画素を真ん中に。
         centering = true
         if scrollView.magnification < 1 { setZoom(1) }
-        let m = scrollView.magnification
         // contentView の bounds は倍率込みの文書座標なので、そのまま使える。
         let visible = scrollView.contentView.bounds.size
         // 並べる見方では B 側（右）の同じ点を真ん中に ── 印は B の上に出るので。
@@ -93,7 +120,6 @@ final class ImagePane: NSObject, DiffPane {
         // キャンバスは上下反転（isFlipped）で描いているので、y は上からの距離のまま。
         let x = px - visible.width / 2
         let y = CGFloat(p.y) - visible.height / 2
-        centering = true
         scrollView.contentView.scroll(to: NSPoint(x: max(0, x), y: max(0, y)))
         scrollView.reflectScrolledClipView(scrollView.contentView)
         centering = false
@@ -120,6 +146,11 @@ final class ImagePane: NSObject, DiffPane {
         setZoom(m)
     }
 
+    @objc private func toleranceChanged(_ sender: NSSlider) {
+        recompare(tolerance: Int(sender.doubleValue.rounded()))
+        onChange?()
+    }
+
     @objc private func maskToggled(_ sender: NSButton) {
         canvas.showMask = sender.state == .on
     }
@@ -144,7 +175,7 @@ final class ImagePane: NSObject, DiffPane {
         NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
                                                object: scrollView.contentView, queue: .main) { [weak self] _ in
             guard let self, !self.centering else { return }
-            self.atFirst = false
+            self.currentSpot = nil
         }
     }
     private var centering = false
@@ -174,7 +205,18 @@ final class ImagePane: NSObject, DiffPane {
         zoomLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         zoomLabel.textColor = .secondaryLabelColor
 
-        let bar = NSStackView(views: [modes, NSBox.spacer(16), labelA, blend, labelB, NSBox.spacer(16), showMask, NSBox.spacer(24), fit, actual, zoomLabel])
+        tolerance.target = self
+        tolerance.action = #selector(toleranceChanged(_:))
+        tolerance.isContinuous = false   // 離したときだけ判定し直す（1,600 万画素で毎回は重い）
+        tolerance.widthAnchor.constraint(equalToConstant: 120).isActive = true
+        let tolTitle = NSTextField(labelWithString: S.toleranceTitle)
+        tolTitle.font = .systemFont(ofSize: 11); tolTitle.textColor = .secondaryLabelColor
+        toleranceLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        toleranceLabel.textColor = .secondaryLabelColor
+
+        let bar = NSStackView(views: [modes, NSBox.spacer(16), labelA, blend, labelB, NSBox.spacer(16), showMask,
+                                      NSBox.spacer(16), tolTitle, tolerance, toleranceLabel,
+                                      NSBox.spacer(24), fit, actual, zoomLabel])
         bar.orientation = .horizontal
         bar.spacing = 8
         bar.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
@@ -259,6 +301,8 @@ final class ImageCanvas: NSView {
     var imageA: CGImage?
     var imageB: CGImage?
     var mask: CGImage?
+    /// 違いの塊の外接矩形（画像座標）。印の上に枠として描く ── 細い線の違いは印だけだと見落とす。
+    var regions: [CGRect] = [] { didSet { needsDisplay = true } }
     /// 1 枚ぶんの大きさ（2 枚の大きいほう）。
     var imageSize = NSSize.zero { didSet { relayout() } }
     var mode: Mode = .sideBySide { didSet { relayout() } }
@@ -296,14 +340,14 @@ final class ImageCanvas: NSView {
             draw(imageA, at: 0, alpha: 1, in: ctx)
             let bx = imageSize.width + Self.gap
             draw(imageB, at: bx, alpha: 1, in: ctx)
-            if showMask { draw(mask, at: bx, alpha: 1, in: ctx) }
+            if showMask { draw(mask, at: bx, alpha: 1, in: ctx); drawRegions(at: bx, in: ctx) }
 
         case .onion:
             // A は不透明のまま、B だけ透かす。両方を薄くすると下地の市松が透けて、
             // 「半透明の絵」ではなく「薄い絵」に見えてしまう。
             draw(imageA, at: 0, alpha: 1, in: ctx)
             draw(imageB, at: 0, alpha: blend, in: ctx)
-            if showMask { draw(mask, at: 0, alpha: 1, in: ctx) }
+            if showMask { draw(mask, at: 0, alpha: 1, in: ctx); drawRegions(at: 0, in: ctx) }
 
         case .swipe:
             // 境目の左が B、右が A（スライダーを右へ動かすほど B が広がる）。
@@ -313,7 +357,7 @@ final class ImageCanvas: NSView {
             ctx.clip(to: CGRect(x: 0, y: 0, width: split, height: canvasSize.height))
             draw(imageB, at: 0, alpha: 1, in: ctx)
             ctx.restoreGState()
-            if showMask { draw(mask, at: 0, alpha: 1, in: ctx) }
+            if showMask { draw(mask, at: 0, alpha: 1, in: ctx); drawRegions(at: 0, in: ctx) }
             // 境目の線
             ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
             ctx.setLineWidth(1.5)
@@ -322,6 +366,22 @@ final class ImageCanvas: NSView {
             ctx.strokePath()
         }
         ctx.restoreGState()
+    }
+
+    /// 塊の枠。倍率で線が太らないよう、1 画面ピクセルぶんの太さに戻す。
+    private func drawRegions(at x: CGFloat, in ctx: CGContext) {
+        guard !regions.isEmpty else { return }
+        ctx.setAlpha(1)
+        ctx.setStrokeColor(NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.95).cgColor)
+        let scale = (window?.backingScaleFactor ?? 1) * (enclosingScrollView?.magnification ?? 1)
+        ctx.setLineWidth(1.5 / scale)
+        for r in regions {
+            // 反転済みの座標系: 上辺は canvasSize.height - y。少し外側に膨らませる。
+            let pad = 2 / scale
+            let rect = CGRect(x: x + r.minX - pad, y: canvasSize.height - r.maxY - pad,
+                              width: r.width + pad * 2, height: r.height + pad * 2)
+            ctx.stroke(rect)
+        }
     }
 
     /// 左上そろえで描く。CG は左下原点なので、上辺を canvasSize.height に合わせる。

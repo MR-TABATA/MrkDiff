@@ -66,17 +66,22 @@ enum S {
     static let modeOnion            = t("透かす", "Onion skin")
     static let modeSwipe            = t("拭く", "Swipe")
     static let zoomFit              = t("全体", "Fit")
-    static func firstDifference(_ p: MrDiffCore.Point) -> String {
-        t("最初の違い (\(p.x), \(p.y))", "First difference at (\(p.x), \(p.y))")
+    static let toleranceTitle       = t("しきい値", "Tolerance")
+    static let toleranceExact       = t("完全一致", "exact")
+    static func comparedWith(_ n: Int) -> String {
+        t("±\(n) で比較", "compared with ±\(n) per channel")
+    }
+    static func regionTitle(_ r: PixelRegion) -> String {
+        "(\(r.x),\(r.y)) \(r.width)×\(r.height) \(fmt(r.count))px"
     }
     static func imageSizes(_ a: MrDiffCore.Size, _ b: MrDiffCore.Size) -> String {
         t("寸法が違う ── \(a.width)×\(a.height) と \(b.width)×\(b.height)",
           "Sizes differ — \(a.width)×\(a.height) vs \(b.width)×\(b.height)")
     }
-    static func imageSummary(changed: Int, total: Int, percent: String?, first: MrDiffCore.Point, maxGap: Int) -> String {
+    static func imageSummary(changed: Int, total: Int, percent: String?, regions: Int, maxGap: Int) -> String {
         let count = percent.map { "\(fmt(changed)) / \(fmt(total)) (\($0)%)" } ?? "\(fmt(changed)) / \(fmt(total))"
-        return t("\(count) 画素が違う  ·  最初は (\(first.x), \(first.y))  ·  チャンネル差の最大 \(maxGap)",
-                 "\(count) pixels differ  ·  first at (\(first.x), \(first.y))  ·  largest per-channel gap \(maxGap)")
+        return t("\(count) 画素が違う  ·  \(regions) 箇所  ·  チャンネル差の最大 \(maxGap)",
+                 "\(count) pixels differ  ·  \(regions) regions  ·  largest per-channel gap \(maxGap)")
     }
     static func sizes(_ a: Int, _ b: Int) -> String {
         t("長さが違う ── \(fmt(a)) と \(fmt(b)) バイト", "Sizes differ — \(fmt(a)) vs \(fmt(b)) bytes")
