@@ -58,6 +58,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let w = MainWindowController(access: { [weak self] in self?.license.access ?? .licensed },
                                      openLicense: { [weak self] in self?.license.openWindow() },
                                      purchaseURL: LicenseConfig.shipping.purchaseURL)
+        w.openInNewWindow = { [weak self] a, b in
+            guard let self else { return }
+            let n = self.newWindow()
+            n.load(a: a, b: b)
+        }
         windows.append(w)
         w.showWindow(nil)
         return w
@@ -80,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         panel.title = S.openTitle
         panel.message = S.openTitle
         panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true
         panel.begin { [weak self] response in
             guard response == .OK, let self else { return }
             let urls = panel.urls

@@ -14,6 +14,8 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     var view: NSView { scrollView }
 
     let rows: TextRows
+    /// 要約に添える 1 句（Word の「本文以外の部品が N 個違う」）。
+    var extraSummary: String?
     private var currentSpot: Int?
     private var selectingProgrammatically = false
 
@@ -89,8 +91,8 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
 
     var summary: String {
         let d = rows.diff
-        if d.isIdentical { return S.identical }
-        return S.textSummary(changed: d.changed, added: d.added, removed: d.removed)
+        let base = d.isIdentical ? S.identical : S.textSummary(changed: d.changed, added: d.added, removed: d.removed)
+        return extraSummary.map { base + "  ·  " + $0 } ?? base
     }
 
     var spotTitles: [String] {

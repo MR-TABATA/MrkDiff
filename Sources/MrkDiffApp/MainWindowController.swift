@@ -30,6 +30,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     private var urlB: URL?
     /// 1 つだけドロップされたとき、もう 1 つを待つ。
     private var pendingA: URL?
+    /// フォルダの一覧の行から、その 2 本を新しい窓で開く（App が差す）。
+    var openInNewWindow: ((URL, URL) -> Void)?
 
     init(access: @escaping () -> Access, openLicense: @escaping () -> Void, purchaseURL: URL?) {
         self.access = access
@@ -109,10 +111,40 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         // 読むのと比べるのは裏で。1 GB でも窓が固まらない。
         Task.detached(priority: .userInitiated) { [weak self] in
             let loaded: Result<Loaded, Error> = Result {
+                // フォルダ同士は一覧（どのファイルが違うか）。行を開けばその 2 本の窓になる。
+                if Self.isDirectory(a) && Self.isDirectory(b) {
+                    let l = try RemoteTree.local(a), r = try RemoteTree.local(b)
+                    let d = TreeDiff.compare(leftPaths: l.keys.sorted(), rightPaths: r.keys.sorted(),
+                                             leftHash: { l[$0] }, rightHash: { r[$0] })
+                    return .list(d, roots: (a, b), archive: false, 0, 0)
+                }
                 let da = try Data(contentsOf: a, options: .mappedIfSafe)
                 let db = try Data(contentsOf: b, options: .mappedIfSafe)
                 if detectKind(da) == .text && detectKind(db) == .text {
                     return .text(TextRows(diff: compareText(TextSource(data: da), TextSource(data: db))), da.count, db.count)
+                }
+                // 種類の順は CLI と同じ：PDF は画像より先（ImageIO が PDF を 1 ページ目の画像として読むため）。
+                if looksLikePDF(da) && looksLikePDF(db) {
+                    let td: TextDiff? = {
+                        guard let ta = PDFText.text(in: da), let tb = PDFText.text(in: db) else { return nil }
+                        return compareText(TextSource(data: Data(ta.utf8)), TextSource(data: Data(tb.utf8)))
+                    }()
+                    return .pdf(da, db, try comparePDFs(da, db), td)
+                }
+                // zip は中身の一覧。両方に Word の本文があれば段落の行 diff。
+                if let za = ZipArchive(data: da), let zb = ZipArchive(data: db) {
+                    let fa = za.fingerprints, fb = zb.fingerprints
+                    let parts = TreeDiff.compare(leftPaths: fa.keys.sorted(), rightPaths: fb.keys.sorted(),
+                                                 leftHash: { fa[$0] }, rightHash: { fb[$0] })
+                    if let ta = DocxText.text(in: za), let tb = DocxText.text(in: zb) {
+                        let others = parts.rows.filter { $0.status != .identical && $0.path != DocxText.bodyPath }.count
+                        let d = compareText(TextSource(data: Data(ta.utf8)), TextSource(data: Data(tb.utf8)))
+                        return .docx(TextRows(diff: d), others, da.count, db.count)
+                    }
+                    return .list(parts, roots: nil, archive: true, da.count, db.count)
+                }
+                if looksLikeFont(da) && looksLikeFont(db) {
+                    return .font(da, db, try compareFonts(da, db))
                 }
                 // 両方が画像として読めれば重ね合わせ。片方だけならバイトを並べる（CLI と同じ振り分け）。
                 if looksLikeImage(da) && looksLikeImage(db) {
@@ -134,6 +166,15 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         case hex(HexRows)
         case text(TextRows, Int, Int)
         case image(DecodedImage, DecodedImage, Int, Int)
+        case pdf(Data, Data, PDFComparison, TextDiff?)
+        case docx(TextRows, Int, Int, Int)
+        case list(TreeDiff, roots: (URL, URL)?, archive: Bool, Int, Int)
+        case font(Data, Data, FontComparison)
+    }
+
+    nonisolated private static func isDirectory(_ u: URL) -> Bool {
+        var d: ObjCBool = false
+        return FileManager.default.fileExists(atPath: u.path, isDirectory: &d) && d.boolValue
     }
 
     private func show(_ loaded: Loaded) {
@@ -155,6 +196,32 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             }
             pane = image
             sizeA = a; sizeB = b
+        case .pdf(let da, let db, let comparison, let td):
+            do {
+                let p = try PDFPane(a: da, b: db, comparison: comparison, textDiff: td)
+                p.onChange = { [weak self, weak p] in
+                    guard let self, let p else { return }
+                    self.summary.stringValue = p.summary
+                }
+                pane = p
+            } catch {
+                summary.stringValue = S.cannotOpen(urlA?.path ?? "", error.localizedDescription)
+                return
+            }
+            sizeA = da.count; sizeB = db.count
+        case .docx(let rows, let others, let a, let b):
+            let t = TextTable(rows: rows)
+            t.extraSummary = others > 0 ? S.docxOthers(others) : nil
+            pane = t
+            sizeA = a; sizeB = b
+        case .list(let d, let roots, let archive, let a, let b):
+            let l = ListPane(diff: d, roots: roots, isArchive: archive)
+            l.onOpenPair = { [weak self] x, y in self?.openInNewWindow?(x, y) }
+            pane = l
+            sizeA = a; sizeB = b
+        case .font(let da, let db, let comparison):
+            pane = FontPane(a: da, b: db, comparison: comparison)
+            sizeA = da.count; sizeB = db.count
         }
         self.pane?.view.removeFromSuperview()
         self.pane = pane
@@ -168,8 +235,10 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         ])
         summary.stringValue = pane.summary
         spots.titles = pane.spotTitles
-        labelA.stringValue += "  (\(S.fmt(sizeA)) B)"
-        labelB.stringValue += "  (\(S.fmt(sizeB)) B)"
+        if sizeA > 0 || sizeB > 0 {
+            labelA.stringValue += "  (\(S.fmt(sizeA)) B)"
+            labelB.stringValue += "  (\(S.fmt(sizeB)) B)"
+        }
         if !pane.spotTitles.isEmpty {
             pane.reveal(spot: 0)
             spots.select(0)
@@ -201,7 +270,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         let panel = NSOpenPanel()
         panel.message = forA ? S.chooseA : S.chooseB
         panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let self, let url = panel.url else { return }
             self.replace(url, forA: forA)
@@ -235,7 +304,10 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     /// （左半分なら A、右半分なら B）。組が無ければ、もう 1 つを待つ。
     func drop(urls: [URL], at point: NSPoint?) {
         guard mayUse else { NSSound.beep(); return }
-        let files = urls.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) ?? false }
+        let files = urls.filter {
+            let v = try? $0.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
+            return v?.isRegularFile == true || v?.isDirectory == true
+        }
         if files.count >= 2 {
             load(a: files[0], b: files[1])
         } else if let one = files.first {

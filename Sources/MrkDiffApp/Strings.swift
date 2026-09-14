@@ -82,6 +82,12 @@ enum S {
     static let modeSwipe            = t("拭く", "Swipe")
     static let zoomFit              = t("全体", "Fit")
     static let toleranceTitle       = t("しきい値", "Tolerance")
+    static let offsetReset          = t("ずらしを戻す", "Reset offset")
+    static func offsetLabel(_ x: Int, _ y: Int) -> String { t("ずらし (\(x), \(y))", "offset (\(x), \(y))") }
+    static func comparedShifted(_ x: Int, _ y: Int, overlap: Int?) -> String {
+        let o = overlap.map { "  ·  " + t("重なった \(fmt($0)) 画素だけ", "\(fmt($0)) overlapping pixels only") } ?? ""
+        return t("右を (\(x), \(y)) にずらして比較", "right shifted by (\(x), \(y))") + o
+    }
     static let toleranceExact       = t("完全一致", "exact")
     static func comparedWith(_ n: Int) -> String {
         t("±\(n) で比較", "compared with ±\(n) per channel")
@@ -105,6 +111,54 @@ enum S {
         return t("\(count) 画素が違う  ·  \(regions) 箇所  ·  チャンネル差の最大 \(maxGap)",
                  "\(count) pixels differ  ·  \(regions) regions  ·  largest per-channel gap \(maxGap)")
     }
+    // フォルダ・zip の一覧
+    static let listPath    = t("パス", "Path")
+    static let listSame    = t("同じ", "same")
+    static let listChanged = t("違う", "changed")
+    static func listIdentical(_ n: Int, archive: Bool) -> String {
+        archive ? t("違いはありません ── 中の \(fmt(n)) 個が一致", "No differences — \(fmt(n)) files inside match")
+                : t("違いはありません ── \(fmt(n)) 個が一致", "No differences — \(fmt(n)) files match")
+    }
+    static func listSummary(changed: Int, onlyA: Int, onlyB: Int, same: Int, archive: Bool) -> String {
+        let where_ = archive ? t("（zip の中）", " (inside the archive)") : ""
+        return t("違う \(changed)／左だけ \(onlyA)／右だけ \(onlyB)／同じ \(fmt(same))\(where_)",
+                 "\(changed) changed, \(onlyA) left only, \(onlyB) right only, \(fmt(same)) same\(where_)")
+    }
+    static let listOpenHint = t("行をダブルクリックで、その 2 本を開く", "Double-click a row to open that pair")
+    // Word
+    static func docxOthers(_ n: Int) -> String {
+        t("本文以外の部品が \(n) 個違う（書式・画像・プロパティ）", "\(n) other parts differ (formatting, media, properties)")
+    }
+    static func docxIdentical(_ n: Int) -> String { t("本文に違いはありません（\(n) 段落）", "No differences in the text (\(n) paragraphs)") }
+    // PDF
+    static let pdfModeVisual = t("見た目", "Rendering")
+    static let pdfModeText   = t("文字", "Text")
+    static func pdfPageCount(_ a: Int, _ b: Int) -> String { t("ページ数が違う ── \(a) と \(b)", "Page count differs — \(a) vs \(b)") }
+    static func pdfCommonSame(_ n: Int) -> String { t("共通の \(n) ページに違いはない", "the \(n) pages in common are identical") }
+    static func pdfSummary(differing: Int, of n: Int) -> String { t("\(n) ページ中 \(differing) ページが違う", "\(differing) of \(n) pages differ") }
+    static let pdfTextSame  = t("文字は同じ ── 違うのは見た目だけ", "text identical — only the rendering differs")
+    static func pdfTextDiffers(_ n: Int) -> String { t("文字が \(n) 行違う", "text differs in \(n) lines") }
+    static let pdfNoText    = t("比べる文字が無い（スキャン？）", "no text to compare (scanned?)")
+    static func pdfRegion(_ r: PDFRegion) -> String {
+        let mm = { (v: Double) in String(Int(v.rounded())) }
+        return t("上 \(mm(r.top)) mm 左 \(mm(r.left)) mm  \(mm(r.width)) × \(mm(r.height)) mm",
+                 "top \(mm(r.top)) mm, left \(mm(r.left)) mm, \(mm(r.width)) × \(mm(r.height)) mm")
+    }
+    static func pdfPageSize(_ a: PDFPageSize, _ b: PDFPageSize) -> String {
+        let mm = { (v: Double) in String(Int(v.rounded())) }
+        return t("紙の大きさが違う ── \(mm(a.width)) × \(mm(a.height)) と \(mm(b.width)) × \(mm(b.height)) mm",
+                 "page size differs — \(mm(a.width)) × \(mm(a.height)) vs \(mm(b.width)) × \(mm(b.height)) mm")
+    }
+    static func pdfRenderedAt(_ dpi: Int) -> String { t("\(dpi) dpi で描いて重ねる。位置は紙の上の mm", "rendered at \(dpi) dpi; positions in mm on the page") }
+    static let pdfTextNote  = t("文字を 1 行ずつ。[p.N] がページの境。注釈も含む", "text line by line; [p.N] marks pages; annotations included")
+    // フォント
+    static let fontColChar    = t("文字", "Character")
+    static let fontColOverlay = t("重ね", "Overlay")
+    static func fontIdentical(_ n: Int) -> String { t("違いはありません ── \(fmt(n)) 字の字形が同じ", "No differences — \(fmt(n)) glyphs render the same") }
+    static func fontSameGlyphs(_ n: Int) -> String { t("両方が持つ \(fmt(n)) 字の字形は同じ", "the \(fmt(n)) glyphs both have render the same") }
+    static func fontSummary(changed: Int, of n: Int) -> String { t("\(fmt(n)) 字中 \(fmt(changed)) 字の字形が違う", "\(fmt(changed)) of \(fmt(n)) glyphs render differently") }
+    static func fontOnly(_ side: String, _ n: Int) -> String { "\(side) \(fmt(n))" }
+
     static func sizes(_ a: Int, _ b: Int) -> String {
         t("長さが違う ── \(fmt(a)) と \(fmt(b)) バイト", "Sizes differ — \(fmt(a)) vs \(fmt(b)) bytes")
     }
