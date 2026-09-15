@@ -111,15 +111,14 @@ enum S {
         return t("\(count) 画素が違う  ·  \(regions) 箇所  ·  チャンネル差の最大 \(maxGap)",
                  "\(count) pixels differ  ·  \(regions) regions  ·  largest per-channel gap \(maxGap)")
     }
-    // フォルダ・zip・JSON/YAML の一覧
+    // フォルダ・zip の一覧
     static let listPath    = t("パス", "Path")
     static let listSame    = t("同じ", "same")
     static let listChanged = t("違う", "changed")
     static func listIdentical(_ n: Int, kind: ListKind) -> String {
         switch kind {
-        case .archive:    return t("違いはありません ── 中の \(fmt(n)) 個が一致", "No differences — \(fmt(n)) files inside match")
-        case .folder:     return t("違いはありません ── \(fmt(n)) 個が一致", "No differences — \(fmt(n)) files match")
-        case .structured: return t("違いはありません", "No differences")
+        case .archive: return t("違いはありません ── 中の \(fmt(n)) 個が一致", "No differences — \(fmt(n)) files inside match")
+        case .folder:  return t("違いはありません ── \(fmt(n)) 個が一致", "No differences — \(fmt(n)) files match")
         }
     }
     static func listSummary(changed: Int, onlyA: Int, onlyB: Int, same: Int, kind: ListKind) -> String {
@@ -130,15 +129,9 @@ enum S {
         case .folder:
             return t("違う \(changed)／左だけ \(onlyA)／右だけ \(onlyB)／同じ \(fmt(same))",
                      "\(changed) changed, \(onlyA) left only, \(onlyB) right only, \(fmt(same)) same")
-        case .structured:
-            // 左だけ＝削除・右だけ＝追加 ── フォルダ／zip と同じ意味を、JSON/YAML の言葉で言う。
-            return t("変更 \(changed)・追加 \(onlyB)・削除 \(onlyA)",
-                     "\(changed) changed, \(onlyB) added, \(onlyA) removed")
         }
     }
     static let listOpenHint = t("行をダブルクリックで、その 2 本を開く", "Double-click a row to open that pair")
-    /// JSON/YAML の構造差分で、変わった場所が文書そのもの（配列 ⇄ オブジェクト等）だったとき。
-    static let listRootPath = t("（ルート）", "(root)")
     // Word
     static func docxOthers(_ n: Int) -> String {
         t("本文以外の部品が \(n) 個違う（書式・画像・プロパティ）", "\(n) other parts differ (formatting, media, properties)")

@@ -4,9 +4,10 @@ import MrDiffCore
 /// 1 組（A と B）を見る窓。上に名前と要約、真ん中に表（種類で変わる）、右に違いの一覧。
 ///
 /// 種類は**中身で決める**（CLI と同じ規則: UTF-8 で NUL が無ければテキスト）。
-/// 両方テキストで、かつ両方が JSON として／YAML の部分集合として読めれば構造の一覧、
-/// 読めなければ 2 画面テキスト。それ以外は Hex。片方だけテキストのときも Hex ──
-/// CLI は「比べない」と断るが、GUI では見せてしまうほうが役に立つ（バイトは並べられる）。
+/// 両方テキストなら 2 画面テキスト ── 両方が JSON として／YAML の部分集合として読めれば、
+/// キーをソートして整形した正規化テキストに直してから同じ表へ（`load` を見る）。
+/// それ以外は Hex。片方だけテキストのときも Hex ── CLI は「比べない」と断るが、
+/// GUI では見せてしまうほうが役に立つ（バイトは並べられる）。
 @MainActor
 final class MainWindowController: NSWindowController, NSMenuItemValidation, NSToolbarDelegate, NSToolbarItemValidation {
 
@@ -122,12 +123,21 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                 let da = try Data(contentsOf: a, options: .mappedIfSafe)
                 let db = try Data(contentsOf: b, options: .mappedIfSafe)
                 if detectKind(da) == .text && detectKind(db) == .text {
-                    // JSON/YAML として両方読めたら構造で（キーの並びは差分に出さない）。
-                    // 読めなければ CLI と同じく黙って 2 画面テキストへ（`mrdiff` main.swift と同じ判断）。
+                    // JSON/YAML として両方読めたら、キーをソートして整形した正規化テキストへ
+                    // 直してから、いつもの 2 画面テキスト diff に掛ける。**表は増やさない**
+                    // ── 一覧だけの画面は「パスと状態だけでは何が変わったか分からない」で
+                    // 突き返した（2026-09-15）。正規化すれば「キーの順だけ違う」は同じ文字列に
+                    // なって消え、行内ハイライトと文脈は今までどおり見える。
+                    // 読めなければ CLI と同じく黙って素のテキストへ（`mrdiff` main.swift と同じ判断）。
+                    let textA: TextSource, textB: TextSource
                     if let (va, _) = parseStructured(da), let (vb, _) = parseStructured(db) {
-                        return .list(structuredRows(compareStructured(va, vb)), roots: nil, kind: .structured, da.count, db.count)
+                        textA = TextSource(text: prettyPrint(va))
+                        textB = TextSource(text: prettyPrint(vb))
+                    } else {
+                        textA = TextSource(data: da)
+                        textB = TextSource(data: db)
                     }
-                    return .text(TextRows(diff: compareText(TextSource(data: da), TextSource(data: db))), da.count, db.count)
+                    return .text(TextRows(diff: compareText(textA, textB)), da.count, db.count)
                 }
                 // 種類の順は CLI と同じ：PDF は画像より先（ImageIO が PDF を 1 ページ目の画像として読むため）。
                 if looksLikePDF(da) && looksLikePDF(db) {

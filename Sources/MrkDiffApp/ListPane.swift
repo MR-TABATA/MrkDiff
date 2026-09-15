@@ -1,15 +1,18 @@
 import AppKit
 import MrDiffCore
 
-/// フォルダ同士・zip の中身・JSON/YAML の構造差分を 1 行 1 項目で並べる一覧。
-/// **どこが違うか・片側にしか無いか**を、パスと状態の 2 列で見せる。
+/// フォルダ同士・zip の中身の一覧。**どのファイルが違うか・片側にしか無いか**を 1 行 1 ファイルで。
 ///
-/// 判定は公開コア（`TreeDiff`。フォルダ／zip の指紋は `RemoteTree.local` / `ZipArchive`、
-/// JSON/YAML は `StructuredDiff` を `TreeDiff.Row` の形へ写したもの ── `structuredRows` を見る）。
-/// ここは行に並べて色を付けるだけ。フォルダなら行をダブルクリックでその 2 本を新しい窓で開く
-/// ── 「どこが」から「そこの中のどこが」へ 1 手で降りる。zip の中身と JSON/YAML の項目は
-/// 開く相手が無いので、ダブルクリックは効かない（一覧まで）。
-enum ListKind { case folder, archive, structured }
+/// 判定は公開コア（`TreeDiff`、指紋は `RemoteTree.local` か `ZipArchive`）。ここは行に
+/// 並べて色を付けるだけ。フォルダなら行をダブルクリックでその 2 本を新しい窓で開く
+/// ── 「どのファイルが」から「そのファイルのどこが」へ 1 手で降りる。zip の中身は
+/// 起こさないと開けないので、ダブルクリックは効かない（一覧まで）。
+///
+/// **JSON/YAML はここに乗せない。**パスと状態だけの一覧を試したが、「何が何だか分からない」
+/// で戻した（2026-09-15）── 見るには値が要り、値は文脈（前後の行）込みで読みたいという話に
+/// なったので、`MainWindowController.load` はキーを揃えた正規化テキストにしてから
+/// 2 画面テキスト（`TextTable`）へ渡す。判定（構造比較）自体は公開コアにそのまま残っている。
+enum ListKind { case folder, archive }
 
 @MainActor
 final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, DiffPane {
@@ -21,7 +24,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     let diff: TreeDiff
     /// 同じでない行だけを並べる（同じ行は数だけ要約に出す）。添字は `diff.rows` のもの。
     private let shown: [Int]
-    /// フォルダのとき、行の 2 本を開くための根。zip・JSON/YAML なら nil。
+    /// フォルダのとき、行の 2 本を開くための根。zip なら nil。
     private let roots: (URL, URL)?
     private let kind: ListKind
     /// 行のダブルクリックで、その 2 本を開く（窓が差す）。
@@ -90,7 +93,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     var spotTitles: [String] {
         shown.map { i in
             let r = diff.rows[i]
-            return "\(Self.statusLabel(r.status))  \(r.path.isEmpty ? S.listRootPath : r.path)"
+            return "\(Self.statusLabel(r.status))  \(r.path)"
         }
     }
 
@@ -134,7 +137,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
             cell.stringValue = Self.statusLabel(r.status)
             cell.textColor = Self.statusColor(r.status)
         case .path:
-            cell.stringValue = r.path.isEmpty ? S.listRootPath : r.path
+            cell.stringValue = r.path
             cell.textColor = .labelColor
         }
         cell.font = font
