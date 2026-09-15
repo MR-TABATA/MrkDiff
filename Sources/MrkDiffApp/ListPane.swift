@@ -1,12 +1,16 @@
 import AppKit
 import MrDiffCore
 
-/// フォルダ同士・zip の中身の一覧。**どのファイルが違うか・片側にしか無いか**を 1 行 1 ファイルで。
+/// フォルダ同士・zip の中身・JSON/YAML の構造差分を 1 行 1 項目で並べる一覧。
+/// **どこが違うか・片側にしか無いか**を、パスと状態の 2 列で見せる。
 ///
-/// 判定は公開コア（`TreeDiff`、指紋は `RemoteTree.local` か `ZipArchive`）。ここは行に
-/// 並べて色を付けるだけ。フォルダなら行をダブルクリックでその 2 本を新しい窓で開く
-/// ── 「どのファイルが」から「そのファイルのどこが」へ 1 手で降りる。zip の中身は
-/// 起こさないと開けないので、ダブルクリックは効かない（一覧まで）。
+/// 判定は公開コア（`TreeDiff`。フォルダ／zip の指紋は `RemoteTree.local` / `ZipArchive`、
+/// JSON/YAML は `StructuredDiff` を `TreeDiff.Row` の形へ写したもの ── `structuredRows` を見る）。
+/// ここは行に並べて色を付けるだけ。フォルダなら行をダブルクリックでその 2 本を新しい窓で開く
+/// ── 「どこが」から「そこの中のどこが」へ 1 手で降りる。zip の中身と JSON/YAML の項目は
+/// 開く相手が無いので、ダブルクリックは効かない（一覧まで）。
+enum ListKind { case folder, archive, structured }
+
 @MainActor
 final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, DiffPane {
 
@@ -17,9 +21,9 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     let diff: TreeDiff
     /// 同じでない行だけを並べる（同じ行は数だけ要約に出す）。添字は `diff.rows` のもの。
     private let shown: [Int]
-    /// フォルダのとき、行の 2 本を開くための根。zip なら nil。
+    /// フォルダのとき、行の 2 本を開くための根。zip・JSON/YAML なら nil。
     private let roots: (URL, URL)?
-    private let isArchive: Bool
+    private let kind: ListKind
     /// 行のダブルクリックで、その 2 本を開く（窓が差す）。
     var onOpenPair: ((URL, URL) -> Void)?
     private var currentSpot: Int?
@@ -29,10 +33,10 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
 
     enum Column: String, CaseIterable { case status, path }
 
-    init(diff: TreeDiff, roots: (URL, URL)?, isArchive: Bool) {
+    init(diff: TreeDiff, roots: (URL, URL)?, kind: ListKind) {
         self.diff = diff
         self.roots = roots
-        self.isArchive = isArchive
+        self.kind = kind
         self.shown = diff.rows.indices.filter { diff.rows[$0].status != .identical }
         super.init()
         for c in Column.allCases {
@@ -78,15 +82,15 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     // MARK: - DiffPane
 
     var summary: String {
-        if diff.allIdentical { return S.listIdentical(diff.rows.count, archive: isArchive) }
+        if diff.allIdentical { return S.listIdentical(diff.rows.count, kind: kind) }
         return S.listSummary(changed: diff.changed.count, onlyA: diff.onlyLeft.count, onlyB: diff.onlyRight.count,
-                             same: diff.identical.count, archive: isArchive)
+                             same: diff.identical.count, kind: kind)
     }
 
     var spotTitles: [String] {
         shown.map { i in
             let r = diff.rows[i]
-            return "\(Self.statusLabel(r.status))  \(r.path)"
+            return "\(Self.statusLabel(r.status))  \(r.path.isEmpty ? S.listRootPath : r.path)"
         }
     }
 
@@ -130,7 +134,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
             cell.stringValue = Self.statusLabel(r.status)
             cell.textColor = Self.statusColor(r.status)
         case .path:
-            cell.stringValue = r.path
+            cell.stringValue = r.path.isEmpty ? S.listRootPath : r.path
             cell.textColor = .labelColor
         }
         cell.font = font

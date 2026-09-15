@@ -4,7 +4,8 @@ import MrDiffCore
 /// 1 組（A と B）を見る窓。上に名前と要約、真ん中に表（種類で変わる）、右に違いの一覧。
 ///
 /// 種類は**中身で決める**（CLI と同じ規則: UTF-8 で NUL が無ければテキスト）。
-/// 両方テキストなら 2 画面テキスト、それ以外は Hex。片方だけテキストのときも Hex ──
+/// 両方テキストで、かつ両方が JSON として／YAML の部分集合として読めれば構造の一覧、
+/// 読めなければ 2 画面テキスト。それ以外は Hex。片方だけテキストのときも Hex ──
 /// CLI は「比べない」と断るが、GUI では見せてしまうほうが役に立つ（バイトは並べられる）。
 @MainActor
 final class MainWindowController: NSWindowController, NSMenuItemValidation, NSToolbarDelegate, NSToolbarItemValidation {
@@ -116,11 +117,16 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                     let l = try RemoteTree.local(a), r = try RemoteTree.local(b)
                     let d = TreeDiff.compare(leftPaths: l.keys.sorted(), rightPaths: r.keys.sorted(),
                                              leftHash: { l[$0] }, rightHash: { r[$0] })
-                    return .list(d, roots: (a, b), archive: false, 0, 0)
+                    return .list(d, roots: (a, b), kind: .folder, 0, 0)
                 }
                 let da = try Data(contentsOf: a, options: .mappedIfSafe)
                 let db = try Data(contentsOf: b, options: .mappedIfSafe)
                 if detectKind(da) == .text && detectKind(db) == .text {
+                    // JSON/YAML として両方読めたら構造で（キーの並びは差分に出さない）。
+                    // 読めなければ CLI と同じく黙って 2 画面テキストへ（`mrdiff` main.swift と同じ判断）。
+                    if let (va, _) = parseStructured(da), let (vb, _) = parseStructured(db) {
+                        return .list(structuredRows(compareStructured(va, vb)), roots: nil, kind: .structured, da.count, db.count)
+                    }
                     return .text(TextRows(diff: compareText(TextSource(data: da), TextSource(data: db))), da.count, db.count)
                 }
                 // 種類の順は CLI と同じ：PDF は画像より先（ImageIO が PDF を 1 ページ目の画像として読むため）。
@@ -141,7 +147,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                         let d = compareText(TextSource(data: Data(ta.utf8)), TextSource(data: Data(tb.utf8)))
                         return .docx(TextRows(diff: d), others, da.count, db.count)
                     }
-                    return .list(parts, roots: nil, archive: true, da.count, db.count)
+                    return .list(parts, roots: nil, kind: .archive, da.count, db.count)
                 }
                 if looksLikeFont(da) && looksLikeFont(db) {
                     return .font(da, db, try compareFonts(da, db))
@@ -168,7 +174,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         case image(DecodedImage, DecodedImage, Int, Int)
         case pdf(Data, Data, PDFComparison, TextDiff?)
         case docx(TextRows, Int, Int, Int)
-        case list(TreeDiff, roots: (URL, URL)?, archive: Bool, Int, Int)
+        case list(TreeDiff, roots: (URL, URL)?, kind: ListKind, Int, Int)
         case font(Data, Data, FontComparison)
     }
 
@@ -214,8 +220,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             t.extraSummary = others > 0 ? S.docxOthers(others) : nil
             pane = t
             sizeA = a; sizeB = b
-        case .list(let d, let roots, let archive, let a, let b):
-            let l = ListPane(diff: d, roots: roots, isArchive: archive)
+        case .list(let d, let roots, let kind, let a, let b):
+            let l = ListPane(diff: d, roots: roots, kind: kind)
             l.onOpenPair = { [weak self] x, y in self?.openInNewWindow?(x, y) }
             pane = l
             sizeA = a; sizeB = b
