@@ -28,6 +28,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         static let added = NSColor.systemGreen.withAlphaComponent(0.12)
         static let changed = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.12)
         static let inline = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.45)
+        static let collapsed = NSColor(calibratedWhite: 0.5, alpha: 0.08)
     }
 
     enum Column: String, CaseIterable {
@@ -166,8 +167,13 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let v = tableView.makeRowView("textRow") { TextRowView() }
         let r = rows.rows[row]
-        v.leftTint = Self.tint(for: r.kind, side: .left)
-        v.rightTint = Self.tint(for: r.kind, side: .right)
+        if r.collapsedCount != nil {
+            v.leftTint = Self.Tint.collapsed
+            v.rightTint = Self.Tint.collapsed
+        } else {
+            v.leftTint = Self.tint(for: r.kind, side: .left)
+            v.rightTint = Self.tint(for: r.kind, side: .right)
+        }
         v.table = tableView
         return v
     }
@@ -177,6 +183,11 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         let cell = tableView.makeLabelCell(tableColumn.identifier, font: font)
         cell.font = font
         let r = rows.rows[row]
+        if let hidden = r.collapsedCount {
+            // 畳んだ行の中身は要らない（どれも同じ）。文言は左の列だけに出す。
+            cell.attributedStringValue = column == .textA ? collapsedLabel(hidden) : NSAttributedString(string: "")
+            return cell
+        }
         switch column {
         case .numA: cell.attributedStringValue = number(r.left)
         case .numB: cell.attributedStringValue = number(r.right)
@@ -205,6 +216,11 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
 
     private func number(_ n: Int?) -> NSAttributedString {
         NSAttributedString(string: n.map { String($0 + 1) } ?? "",
+                           attributes: [.font: font, .foregroundColor: Settings.dimText])
+    }
+
+    private func collapsedLabel(_ n: Int) -> NSAttributedString {
+        NSAttributedString(string: S.collapsedLines(n),
                            attributes: [.font: font, .foregroundColor: Settings.dimText])
     }
 

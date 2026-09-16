@@ -93,4 +93,71 @@ extension HexRowsTests {
         XCTAssertTrue(r8.row(5).b[0].differs)
         XCTAssertEqual(r8.spots, r16.spots)
     }
+
+    /// すべて 0 だと block ごとの memcmp が毎回「同じ」で抜ける最速経路しか通らないので、
+    /// 決定的な擬似ランダムで埋める（実データの再現に近づける）。
+    private func pseudoRandom(_ size: Int) -> [UInt8] {
+        var out = [UInt8](repeating: 0, count: size)
+        for i in 0..<size { out[i] = UInt8(truncatingIfNeeded: i &* 2_654_435_761) }
+        return out
+    }
+
+    /// 大容量（数十 MB）で、散らばった数か所だけ違うケース ── 動画の再エンコードのような
+    /// 実データに近い形。`row()` / `isDifferent()` は**見ている場所だけ**を見る設計
+    /// （HexRows の注記）なので、離れた場所を直接呼んでも遅くも間違ってもならないはず。
+    func testLargeBufferStaysCorrectAndFast() throws {
+        let size = 32 << 20   // 32 MiB
+        var bytes = pseudoRandom(size)
+        let diffOffsets = [0, size / 4, size / 2, size - size / 4, size - 1]
+        var b = bytes
+        for off in diffOffsets { b[off] = b[off] &+ 1 }
+
+        let da = Data(bytes), db = Data(b)
+        let result = BinaryDiff.compare(da, db)
+        XCTAssertEqual(result.regions.count, diffOffsets.count)
+
+        let r = HexRows(a: da, b: db, result: result)
+        XCTAssertEqual(r.rowCount, (size + r.bytesPerRow - 1) / r.bytesPerRow)
+
+        for off in diffOffsets {
+            XCTAssertTrue(r.row(r.rowIndex(forOffset: off)).hasDifference, "offset \(off) に差が出ていない")
+        }
+        XCTAssertFalse(r.row(r.rowIndex(forOffset: size / 8)).hasDifference)
+
+        // 末尾の 1 行を組む・末尾の判定をする ── 先頭から舐める作りだったら、
+        // この 1 回だけで数十 MB 分の時間を食う。
+        let start = Date()
+        _ = r.row(r.rowCount - 1)
+        _ = r.isDifferent(offset: size - 1)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.1)
+        bytes.removeAll()  // 使い終わったら早めに解放（32 MiB を 3 本抱えたままにしない）
+    }
+
+    /// 差分が細かく散らばって region が何千個にもなるケース。`isDifferent` の二分探索が
+    /// region の数に強いこと、`spots` が漏れなく拾えることを確かめる。
+    func testManyScatteredRegionsStayCorrect() {
+        let size = 4 << 20   // 4 MiB
+        let step = 4096
+        let bytes = pseudoRandom(size)
+        var b = bytes
+        var offsets: [Int] = []
+        var off = 0
+        while off < size {
+            b[off] = b[off] &+ 1
+            offsets.append(off)
+            off += step
+        }
+
+        let da = Data(bytes), db = Data(b)
+        let result = BinaryDiff.compare(da, db)
+        XCTAssertEqual(result.regions.count, offsets.count)
+
+        let r = HexRows(a: da, b: db, result: result)
+        for off in offsets {
+            XCTAssertTrue(r.isDifferent(offset: off))
+            if off + 1 < size { XCTAssertFalse(r.isDifferent(offset: off + 1)) }
+        }
+        XCTAssertEqual(r.spots.count, offsets.count)
+        XCTAssertEqual(r.spots.map(\.offset), offsets)
+    }
 }

@@ -75,6 +75,7 @@ enum S {
     static func hunkChanged(_ n: Int) -> String { t("\(n) 行を変更", "\(n) changed") }
     static func hunkRemoved(_ n: Int) -> String { t("\(n) 行を削除", "\(n) removed") }
     static func hunkAdded(_ n: Int) -> String   { t("\(n) 行を追加", "\(n) added") }
+    static func collapsedLines(_ n: Int) -> String { t("⋯ 同じ \(n) 行 ⋯", "⋯ \(n) identical lines ⋯") }
     // 画像
     static let highlightDifferences = t("違う画素に印", "Highlight differences")
     static let modeSideBySide       = t("並べる", "Side by side")

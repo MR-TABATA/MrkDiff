@@ -38,6 +38,34 @@ final class TextRowsTests: XCTestCase {
         XCTAssertNil(r.hunk(before: 1))
     }
 
+    /// 大容量のログ想定: ほとんど同じで、途中の数行だけ違う。畳まないと GUI 側だけ
+    /// 全行ぶんの Row を組んで NSTableView に渡すことになる（roadmap の「大容量対応」。
+    /// CLI は行を String にしないので同じ問題を持たない ── ここが GUI 固有の穴だった）。
+    func testLargeEqualRunsCollapse() {
+        let lines = 20_000
+        let a = (0..<lines).map { "line \($0)" }
+        var bLines = a
+        bLines[10_000] = "changed"
+        let r = rows(a.joined(separator: "\n") + "\n", bLines.joined(separator: "\n") + "\n")
+        // 変更は 1 か所だけ。畳んでいれば「文脈 + 畳んだ 1 行」の桁に収まる
+        // ── 畳んでいなければ 20,000 前後になっているはず。
+        XCTAssertLessThan(r.rows.count, 20)
+        XCTAssertEqual(r.rows.filter { $0.collapsedCount != nil }.count, 2)
+        XCTAssertEqual(r.hunks.count, 1)
+        // 畳んだ行の中身は聞かれても nil（表示する行が無い）。
+        let collapsed = r.rows.first { $0.collapsedCount != nil }!
+        XCTAssertNil(r.leftText(collapsed))
+        XCTAssertNil(r.rightText(collapsed))
+    }
+
+    /// 完全に同じ内容の短いファイルは畳まない ── 畳んでも得が無い小ささでは、
+    /// そのまま並べたほうが素直（testEqualLinesSitSideBySide と同じ確認を大きめの塊で）。
+    func testShortIdenticalRunDoesNotCollapse() {
+        let r = rows("a\nb\nc\n", "a\nb\nc\n")
+        XCTAssertEqual(r.rows.count, 3)
+        XCTAssertTrue(r.rows.allSatisfy { $0.collapsedCount == nil })
+    }
+
     /// 行内差分は置き換えの行だけ。消えた行・足された行には無い。
     func testInlineRangesOnlyForChangedRows() {
         let r = rows("status=200 ok\nx\n", "status=500 ok\n")
