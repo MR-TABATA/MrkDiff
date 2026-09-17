@@ -12,7 +12,7 @@ CONFIG="${1:-debug}"
 APP_NAME="${APP_NAME:-MrkDiff Hex}"
 BUNDLE_ID="${BUNDLE_ID:-com.aaedit.MrkDiff}"
 EXECUTABLE="MrkDiff"
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-1.0.0}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ICON="$ROOT/art/AppIcon.icns"
 BINDIR="$ROOT/.build/$CONFIG"
@@ -96,5 +96,25 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --sign "$SIGN_IDENTITY" --deep "$APP" >/dev/null 2>&1 || true
+# ---------------------------------------------------------------------------
+# コード署名。**これを省くと、ダウンロードした他の Mac でアプリがクラッシュする**
+# （MrEditor の scripts/make_app.sh と同じ理由・同じ注記）。
+#
+# Swift のリンカは実行バイナリを ad-hoc 署名する（flags: adhoc,linker-signed）が、
+# バンドルにリソース署名（Contents/_CodeSignature/CodeResources）が無いまま .app へ
+# コピーすると署名が矛盾する。開発機は quarantine が付かず気づけないが、
+# ダウンロードした Mac では AMFI がここで落として「予期しない理由で終了しました」になる。
+if [ "$SIGN_IDENTITY" = "-" ]; then
+    codesign --force --deep --sign - "$APP"
+else
+    # 正式署名では入れ子から順に署名し、hardened runtime を有効にする（公証の要件）。
+    for b in "$APP/Contents/Resources"/*.bundle; do
+        [ -d "$b" ] && codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$b"
+    done
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
+fi
+
+# 署名が矛盾していないことを必ず確かめる（矛盾したまま配ると他機でクラッシュする）。
+codesign --verify --deep --strict "$APP"
+
 echo "$APP"
