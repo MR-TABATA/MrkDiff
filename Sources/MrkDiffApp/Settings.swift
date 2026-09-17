@@ -12,6 +12,7 @@ enum Settings {
         static let imageMode = "imageMode"
         static let imageTolerance = "imageTolerance"
         static let imageHighlight = "imageHighlight"
+        static let textEditorBookmark = "textEditorBookmark"
     }
 
     // 色は Theme（プリセット ＋ カスタム 2 色）。ここは読み口だけ。
@@ -61,6 +62,23 @@ enum Settings {
     static var imageHighlight: Bool {
         get { d.object(forKey: Key.imageHighlight) == nil ? true : d.bool(forKey: Key.imageHighlight) }
         set { d.set(newValue, forKey: Key.imageHighlight); changed() }
+    }
+
+    /// 「左を変更…」「エディタで開く」で使うエディタ。未設定なら nil（そのファイルの既定アプリ）。
+    static var textEditorURL: URL? {
+        get {
+            guard let data = d.data(forKey: Key.textEditorBookmark) else { return nil }
+            var stale = false
+            let url = try? URL(resolvingBookmarkData: data, options: .withoutUI, relativeTo: nil, bookmarkDataIsStale: &stale)
+            return url.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+        }
+        set {
+            guard let newValue, let data = try? newValue.bookmarkData() else {
+                d.removeObject(forKey: Key.textEditorBookmark); changed(); return
+            }
+            d.set(data, forKey: Key.textEditorBookmark)
+            changed()
+        }
     }
 
     private static func changed() {
