@@ -18,17 +18,19 @@ public struct LicenseConfig: Sendable {
 
     /// 出荷時の設定。
     ///
-    /// ⚠️ `polarOrganizationId` は**まだ空**（Polar の商品が未作成）。空のあいだライセンス窓は
-    /// 「販売の準備中」と出し、ネットワークへは一切出ない。
+    /// 2026-09-17、MrkDiff Hex の商品作成に伴い Organization ID を設定（Polar dashboard の
+    /// Identifier）。Product ID（`b79459f4-f76e-457c-abf2-fe8fa57072b8`、秘密ではないがここでは
+    /// 未使用）とは別物。`purchaseURL` は MrkDiff Hex 専用の Checkout Link（同日、Products >
+    /// Checkout Links で作成）。
     ///
     /// 動作確認は環境変数で差し替えられる:
     ///   `MRKDIFF_POLAR_ORG=<uuid> MRKDIFF_POLAR_ENV=sandbox open -a "MrkDiff Hex"`
     public static var shipping: LicenseConfig {
         let env = ProcessInfo.processInfo.environment
         return LicenseConfig(
-            polarOrganizationId: env["MRKDIFF_POLAR_ORG"] ?? "",
+            polarOrganizationId: env["MRKDIFF_POLAR_ORG"] ?? "a9b883b2-ed88-4734-adf2-71e02acb99d6",
             polarEnvironment: env["MRKDIFF_POLAR_ENV"] == "sandbox" ? .sandbox : .production,
-            purchaseURL: URL(string: "https://polar.sh/mr-tabata"),
+            purchaseURL: URL(string: "https://buy.polar.sh/polar_cl_vrDLOzK0OkerLsPwzobzx3YM5AwjKWV1fdpU80VIwgd"),
             keychainService: "com.aaedit.MrkDiff.license",
             recordSecret: SymmetricKey(data: Data(base64Encoded: Self.secretBase64)!)
         )
