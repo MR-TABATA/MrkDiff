@@ -29,11 +29,15 @@ MrLicense  (private,      ../MrLicense) ──┴─→ MrkDiffApp (library) ─
 | `Sources/MrkDiffApp/TextTable.swift` | 2 画面テキストの表。行内の変わった範囲だけ濃く塗る |
 | `Sources/MrkDiffApp/ImagePane.swift` | 画像の重ね合わせ。A の上に B を透かし、違う画素に金の印。倍率つき |
 | `Sources/MrkDiffApp/DiffPane.swift` | 窓と表のあいだの約束（要約・違いの一覧・次へ／前へ）。枠だけの選択行 |
-| `Sources/MrkDiffApp/MainWindowController.swift` | 窓。要約・表・違いの一覧・ドロップ |
+| `Sources/MrkDiffApp/MainWindowController.swift` | 窓。左のタブ（開いている比較）・要約・表・違いの一覧・ドロップ |
+| `Sources/MrkDiffApp/TabSidebar.swift` | 左のタブ一覧（MRDown / MrEditor と同じ形） |
+| `Sources/MrkDiffApp/Merge.swift` | Merge（選んだ違いを左右どちらかへ適用）の判定。`DiffOp` からバイト範囲を出すだけで、コアは変えない |
 | `Sources/MrkDiffApp/App.swift` | 入口・メニュー・ライセンスの状態 |
-| `Sources/MrkDiffApp/LicenseConfig.swift` | Polar の設定（組織 ID はまだ空 ＝「販売の準備中」） |
+| `Sources/MrkDiffApp/LicenseConfig.swift` | Polar の設定 |
 | `Sources/MrkDiffApp/LicenseWindowController.swift` | キー入力 UI（MrkEditor の写し） |
-| `scripts/make_app.sh` | `MrkDiff Hex.app` を包む |
+| `scripts/make_app.sh` | `MrkDiff Hex.app` を包む（`debug` / `release`） |
+| `scripts/make_dmg.sh` | release ビルド → `.app` → 配布用 `.dmg`。既定は ad-hoc 署名 |
+| `CHANGELOG.md` | 版ごとの記録（非公開・自分たち用） |
 
 ## 動かす
 
@@ -42,6 +46,9 @@ swift build && sh scripts/make_app.sh debug
 open -n ".build/MrkDiff Hex.app" --args a.bin b.bin
 swift test
 ```
+
+配布用（universal・.dmg）は `sh scripts/make_dmg.sh`。既定は ad-hoc 署名で、
+正式配布（Developer ID 署名＋公証）はスクリプト冒頭の注記どおり `SIGN_IDENTITY` / `NOTARY_PROFILE` を渡す。
 
 バンドル ID は `com.aaedit.MrkDiff`。Keychain のサービス名は `com.aaedit.MrkDiff.license`。
 
@@ -52,13 +59,26 @@ swift test
 GUI では見せてしまうほうが役に立つ。MrEditorCore の DiffViewer は使わない（internal で、
 10 GB 用の機構が 4,800 行付いてくる。ここで比べるテキストにそれは要らない）。
 
+## Merge・エディタで開く・タブ
+
+**Merge** は 3-Way Merge ではない。差分を見ながら、選んだ違い 1 つを左右どちらかへ
+適用するだけ（`Merge.swift`、`DiffOp` からバイト範囲を出して書き戻す）。Word・
+JSON/YAML の整形し直した表示では出さない（`TextTable.isMergeable` が false のとき）。
+
+**エディタで開く** はテキストと Hex／バイナリで別のエディタを設定できる
+（`Settings.textEditorURL` / `Settings.hexEditorURL`）。テキストは未設定ならシステムの
+既定アプリへ、Hex は未設定だとボタンごと押せない（文字化けして見えるだけの既定アプリへは逃がさない）。
+
+**左のタブ** は 1 ウインドウの中で複数の比較を切り替える（`MainWindowController.Session`）。
+「開く」は今のタブが空ならそこへ、そうでなければ新しいタブへ入る。⌘N は新しいウインドウのまま。
+
 ## 設定（⌘,）
 
 置き場は UserDefaults（`com.aaedit.MrkDiff`）、読み口は `Settings.swift` の 1 か所。
 配色（MrEditor と同じプリセット: システム / Solarized / Monokai / Dracula / Nord / Grass / Red Sands / カスタム。
 カスタムは文字と背景の 2 色で、ヘッダーと一覧はその混色。`Theme.swift`）、表の文字の大きさ、
 Hex の 1 行のバイト数（8 / 16 / 32）、画像を開いたときの見方、画像のしきい値の初期値、
-違う画素に印。変えたら `.settingsChanged` で開いている表が組み直す（比べ直さない）。
+違う画素に印、テキスト／Hex それぞれのエディタ。変えたら `.settingsChanged` で開いている表が組み直す（比べ直さない）。
 
 ## 試用
 
@@ -71,5 +91,6 @@ Hex の 1 行のバイト数（8 / 16 / 32）、画像を開いたときの見�
 
 - 大容量（1 GB 級）。NSTableView の行数の限界を越えるので、行を自前で描く段が要る
 - 画像の「違いの塊」の一覧（いまは最初の 1 点だけ。塊にまとめるのは判定側の仕事で、まだ無い）
-- 画像の `--tolerance` 相当（いまは完全一致だけ）
-- 売値（直前に決める）・EULA・公証
+- Developer ID 署名＋公証（いまは ad-hoc のみ。初回は右クリック →「開く」が要る）
+- LP の Hex 節は `hex-lp-pending-price-fix` ブランチ（`../MrDiff`）に退避中。
+  Polar の checkout link が ¥0 で通ってしまう不具合が直ったら main へ戻す
