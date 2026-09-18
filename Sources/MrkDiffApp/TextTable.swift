@@ -250,7 +250,8 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
 
     /// タブを 4 桁に開く。不可視文字表示が立っていれば、開いたタブの頭を `→`、
     /// スペースを `·` に置き換える（見た目だけ ── ハイライトの位置計算より前に呼ぶ）。
-    private static func displayText(_ text: String) -> String {
+    /// テストから呼べるよう `private` にはしていない。
+    static func displayText(_ text: String) -> String {
         guard Settings.showInvisibles else { return text.replacingOccurrences(of: "\t", with: "    ") }
         return text.replacingOccurrences(of: "\t", with: "→   ")
                    .replacingOccurrences(of: " ", with: "·")

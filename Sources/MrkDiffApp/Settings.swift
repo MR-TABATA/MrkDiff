@@ -131,8 +131,12 @@ enum Settings {
     }
 
     /// `forceTextExtensionsRaw` を、拡張子（先頭の `.` は落とし小文字化）の集合にしたもの。
-    static var forceTextExtensions: Set<String> {
-        Set(forceTextExtensionsRaw
+    static var forceTextExtensions: Set<String> { parseExtensions(forceTextExtensionsRaw) }
+
+    /// カンマ・空白区切りの文字列を、拡張子（先頭の `.` は落とし小文字化）の集合にする。
+    /// `UserDefaults` を経由しない純関数にしてある ── テストしやすくするため。
+    static func parseExtensions(_ raw: String) -> Set<String> {
+        Set(raw
             .split(whereSeparator: { $0 == "," || $0 == " " })
             .map { $0.hasPrefix(".") ? String($0.dropFirst()) : String($0) }
             .map { $0.lowercased() }
