@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 
 /// 設定の窓（⌘,）。項目は Settings にあるものだけ。
 @MainActor
@@ -15,9 +16,15 @@ final class PreferencesWindowController: NSWindowController {
     private let customText = NSColorWell()
     private let customBackground = NSColorWell()
     private var customRow: NSStackView!
+    private let editorLabel = NSTextField(labelWithString: "")
+    private let editorChoose = NSButton(title: S.prefsChooseEditor, target: nil, action: nil)
+    private let editorReset = NSButton(title: S.prefsResetEditor, target: nil, action: nil)
+    private let hexEditorLabel = NSTextField(labelWithString: "")
+    private let hexEditorChoose = NSButton(title: S.prefsChooseEditor, target: nil, action: nil)
+    private let hexEditorReset = NSButton(title: S.prefsResetEditor, target: nil, action: nil)
 
     init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 360),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 440),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = S.prefsTitle
         window.isReleasedWhenClosed = false
@@ -50,6 +57,10 @@ final class PreferencesWindowController: NSWindowController {
         customRow.isHidden = Theme.preset != .custom
         customText.color = Theme.customText
         customBackground.color = Theme.customBackground
+        editorLabel.stringValue = Settings.textEditorDisplayName ?? S.prefsSystemDefault
+        editorReset.isEnabled = Settings.textEditorURL != nil
+        hexEditorLabel.stringValue = Settings.hexEditorDisplayName ?? S.prefsNotSet
+        hexEditorReset.isEnabled = Settings.hexEditorURL != nil
     }
 
     @objc private func themePicked(_ s: NSPopUpButton) {
@@ -69,6 +80,48 @@ final class PreferencesWindowController: NSWindowController {
         toleranceLabel.stringValue = Settings.imageTolerance == 0 ? S.toleranceExact : "±\(Settings.imageTolerance)"
     }
     @objc private func highlightChanged(_ s: NSButton) { Settings.imageHighlight = s.state == .on }
+
+    @objc private func chooseEditorTapped() {
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.title = S.chooseEditorTitle
+        panel.message = S.chooseEditorTitle
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedContentTypes = [.application]
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            Settings.textEditorURL = url
+            self?.load()
+        }
+    }
+
+    @objc private func resetEditorTapped() {
+        Settings.textEditorURL = nil
+        load()
+    }
+
+    @objc private func chooseHexEditorTapped() {
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.title = S.chooseEditorTitle
+        panel.message = S.chooseEditorTitle
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedContentTypes = [.application]
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            Settings.hexEditorURL = url
+            self?.load()
+        }
+    }
+
+    @objc private func resetHexEditorTapped() {
+        Settings.hexEditorURL = nil
+        load()
+    }
 
 
     private func buildLayout() {
@@ -102,6 +155,20 @@ final class PreferencesWindowController: NSWindowController {
         toleranceLabel.widthAnchor.constraint(equalToConstant: 64).isActive = true
         highlight.target = self; highlight.action = #selector(highlightChanged(_:))
 
+        editorChoose.target = self; editorChoose.action = #selector(chooseEditorTapped)
+        editorReset.target = self; editorReset.action = #selector(resetEditorTapped)
+        editorLabel.lineBreakMode = .byTruncatingMiddle
+        editorLabel.widthAnchor.constraint(equalToConstant: 160).isActive = true
+        let editorRow = NSStackView(views: [editorLabel, editorChoose, editorReset])
+        editorRow.orientation = .horizontal; editorRow.spacing = 8
+
+        hexEditorChoose.target = self; hexEditorChoose.action = #selector(chooseHexEditorTapped)
+        hexEditorReset.target = self; hexEditorReset.action = #selector(resetHexEditorTapped)
+        hexEditorLabel.lineBreakMode = .byTruncatingMiddle
+        hexEditorLabel.widthAnchor.constraint(equalToConstant: 160).isActive = true
+        let hexEditorRow = NSStackView(views: [hexEditorLabel, hexEditorChoose, hexEditorReset])
+        hexEditorRow.orientation = .horizontal; hexEditorRow.spacing = 8
+
         let tolRow = NSStackView(views: [tolerance, toleranceLabel])
         tolRow.orientation = .horizontal; tolRow.spacing = 8
 
@@ -114,6 +181,8 @@ final class PreferencesWindowController: NSWindowController {
             [label(S.prefsImageMode), imageMode],
             [label(S.prefsImageTolerance), tolRow],
             [NSGridCell.emptyContentView, highlight],
+            [label(S.prefsTextEditor), editorRow],
+            [label(S.prefsHexEditor), hexEditorRow],
         ])
         grid.rowSpacing = 12
         grid.columnSpacing = 12

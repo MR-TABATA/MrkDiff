@@ -1,7 +1,8 @@
 import AppKit
 import MrDiffCore
 
-/// 1 組（A と B）を見る窓。上に名前と要約、真ん中に表（種類で変わる）、右に違いの一覧。
+/// 1 つの窓。左にタブ（開いている比較の一覧）、真ん中より右がいつもの中身
+/// （名前と要約・表・違いの一覧）。タブ 1 つが「A と B の組」1 つぶん（`Session`）。
 ///
 /// 種類は**中身で決める**（CLI と同じ規則: UTF-8 で NUL が無ければテキスト）。
 /// 両方テキストなら 2 画面テキスト ── 両方が JSON として／YAML の部分集合として読めれば、
@@ -19,7 +20,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     private let headerBox = NSView()
     private let spots = SpotList()
     private let paneHost = NSView()
-    private var pane: DiffPane?
+    /// 左のタブ一覧（開いている比較）。
+    private let tabs = TabSidebar()
     /// 買っていない人向けの 1 行（試用中 ── ◯月◯日 ◯:◯◯ まで）。買っていれば空。
     private let accessNote = NSTextField(labelWithString: "")
     /// 試用が終わったときに表の代わりに出す板。
@@ -27,13 +29,54 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     private let access: () -> Access
     private let openLicense: () -> Void
     private let purchaseURL: URL?
-    /// いま比べている 2 つ。片方だけ差し替えるときに使う。
-    private var urlA: URL?
-    private var urlB: URL?
-    /// 1 つだけドロップされたとき、もう 1 つを待つ。
-    private var pendingA: URL?
-    /// フォルダの一覧の行から、その 2 本を新しい窓で開く（App が差す）。
-    var openInNewWindow: ((URL, URL) -> Void)?
+
+    /// 1 タブぶんの状態。表の View も持つ ── タブを切り替えても作り直さない
+    /// （スクロール位置や選んでいた違いがそのまま残る）。
+    private final class Session {
+        var urlA: URL?
+        var urlB: URL?
+        /// 1 つだけドロップされたとき、もう 1 つを待つ。
+        var pendingA: URL?
+        var pane: DiffPane?
+        var labelAText = S.left
+        var labelBText = S.right
+        var summaryText = ""
+        var windowTitle = "MrkDiff Hex"
+        var loadError: String?
+
+        /// タブに出す短い名前。
+        var tabTitle: String {
+            switch (urlA, urlB) {
+            case let (a?, b?): return "\(a.lastPathComponent) ↔ \(b.lastPathComponent)"
+            case let (a?, nil): return a.lastPathComponent
+            default: return S.newTabTitle
+            }
+        }
+    }
+
+    private var sessions: [Session] = [Session()]
+    private var activeIndex = 0
+    private var current: Session { sessions[activeIndex] }
+
+    // 既存のメソッドをタブ対応のために書き換えずに済むよう、"今のタブ" への読み書きにする。
+    private var pane: DiffPane? {
+        get { current.pane }
+        set { current.pane = newValue }
+    }
+    private var urlA: URL? {
+        get { current.urlA }
+        set { current.urlA = newValue }
+    }
+    private var urlB: URL? {
+        get { current.urlB }
+        set { current.urlB = newValue }
+    }
+    private var pendingA: URL? {
+        get { current.pendingA }
+        set { current.pendingA = newValue }
+    }
+    /// 今のタブの表が Hex（バイナリ）か。エディタで開く先を選ぶときに聞く。
+    private var isBinaryPane: Bool { pane is HexTable }
 
     init(access: @escaping () -> Access, openLicense: @escaping () -> Void, purchaseURL: URL?) {
         self.access = access
@@ -43,13 +86,16 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.title = "MrkDiff Hex"
-        window.minSize = NSSize(width: 1060, height: 400)
+        window.minSize = NSSize(width: 1220, height: 400)
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.center()
         buildLayout()
         buildToolbar()
         spots.onSelect = { [weak self] i in self?.pane?.reveal(spot: i) }
+        tabs.onSelect = { [weak self] i in self?.activate(i) }
+        tabs.onClose = { [weak self] i in self?.closeTab(at: i) }
+        reloadTabs()
         applyAccess()
         NotificationCenter.default.addObserver(forName: .accessChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.applyAccess() }
@@ -71,6 +117,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         summary.textColor = t.chromeSecondaryText
         accessNote.textColor = t.chromeSecondaryText
         spots.applyColors()
+        tabs.applyColors()
     }
 
     // MARK: - 試用・ライセンス
@@ -97,23 +144,60 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
 
     required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
 
+    // MARK: - タブ
+
+    /// 新しい比較をタブとして開く。**今のタブがまだ空なら、そこへ入れる**
+    /// （空タブを積み上げない）。フォルダ一覧の行を開いたときも、ここを通る。
+    func openNewComparison(a: URL, b: URL) {
+        guard mayUse else { NSSound.beep(); return }
+        if current.urlA != nil || current.urlB != nil || current.pendingA != nil {
+            sessions.append(Session())
+            activeIndex = sessions.count - 1
+        }
+        load(a: a, b: b)
+    }
+
+    private func activate(_ i: Int) {
+        guard sessions.indices.contains(i), i != activeIndex else { return }
+        activeIndex = i
+        reloadTabs()
+        renderActiveSession()
+    }
+
+    /// タブを閉じる（ファイル ▸ 比較を消す・⌘⌫・ツールバー「消す」もここ）。
+    /// 最後の 1 つを閉じても、窓は閉じない ── 代わりに空のタブへ戻る。
+    private func closeTab(at i: Int) {
+        guard sessions.indices.contains(i) else { return }
+        sessions.remove(at: i)
+        if sessions.isEmpty { sessions.append(Session()) }
+        activeIndex = min(i, sessions.count - 1)
+        reloadTabs()
+        renderActiveSession()
+    }
+
+    private func reloadTabs() {
+        tabs.reload(titles: sessions.map(\.tabTitle), active: activeIndex)
+    }
+
     // MARK: - 読み込み
 
     func load(a: URL, b: URL) {
         guard mayUse else { NSSound.beep(); return }
-        pendingA = nil
-        urlA = a
-        urlB = b
-        labelA.stringValue = S.left + "  " + a.lastPathComponent
-        labelB.stringValue = S.right + "  " + b.lastPathComponent
-        summary.stringValue = S.working
-        hint.isHidden = true
-        window?.title = "\(a.lastPathComponent) ↔ \(b.lastPathComponent) — MrkDiff Hex"
+        let session = current
+        session.pendingA = nil
+        session.urlA = a
+        session.urlB = b
+        session.labelAText = S.left + "  " + a.lastPathComponent
+        session.labelBText = S.right + "  " + b.lastPathComponent
+        session.summaryText = S.working
+        session.windowTitle = "\(a.lastPathComponent) ↔ \(b.lastPathComponent) — MrkDiff Hex"
+        reloadTabs()
+        renderActiveSession()
 
         // 読むのと比べるのは裏で。1 GB でも窓が固まらない。
         Task.detached(priority: .userInitiated) { [weak self] in
             let loaded: Result<Loaded, Error> = Result {
-                // フォルダ同士は一覧（どのファイルが違うか）。行を開けばその 2 本の窓になる。
+                // フォルダ同士は一覧（どのファイルが違うか）。行を開けばその 2 本が新しいタブになる。
                 if Self.isDirectory(a) && Self.isDirectory(b) {
                     let l = try RemoteTree.local(a), r = try RemoteTree.local(b)
                     let d = TreeDiff.compare(leftPaths: l.keys.sorted(), rightPaths: r.keys.sorted(),
@@ -130,14 +214,17 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                     // なって消え、行内ハイライトと文脈は今までどおり見える。
                     // 読めなければ CLI と同じく黙って素のテキストへ（`mrdiff` main.swift と同じ判断）。
                     let textA: TextSource, textB: TextSource
+                    let raw: Bool
                     if let (va, _) = parseStructured(da), let (vb, _) = parseStructured(db) {
                         textA = TextSource(text: prettyPrint(va))
                         textB = TextSource(text: prettyPrint(vb))
+                        raw = false // 整形し直した表示。書き戻すと無関係な書式まで変わるので merge は出さない。
                     } else {
                         textA = TextSource(data: da)
                         textB = TextSource(data: db)
+                        raw = true
                     }
-                    return .text(TextRows(diff: compareText(textA, textB)), da.count, db.count)
+                    return .text(TextRows(diff: compareText(textA, textB)), da.count, db.count, raw)
                 }
                 // 種類の順は CLI と同じ：PDF は画像より先（ImageIO が PDF を 1 ページ目の画像として読むため）。
                 if looksLikePDF(da) && looksLikePDF(db) {
@@ -171,8 +258,10 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 switch loaded {
-                case .success(let loaded): self.show(loaded)
-                case .failure(let error):  self.summary.stringValue = S.cannotOpen(a.path, error.localizedDescription)
+                case .success(let loaded): self.apply(loaded, to: session)
+                case .failure(let error):
+                    session.loadError = S.cannotOpen(a.path, error.localizedDescription)
+                    if session === self.current { self.renderActiveSession() }
                 }
             }
         }
@@ -180,7 +269,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
 
     private enum Loaded {
         case hex(HexRows)
-        case text(TextRows, Int, Int)
+        /// 最後の Bool は「表がファイルの生の中身か」（false なら JSON/YAML を整形し直した表示）。
+        case text(TextRows, Int, Int, Bool)
         case image(DecodedImage, DecodedImage, Int, Int)
         case pdf(Data, Data, PDFComparison, TextDiff?)
         case docx(TextRows, Int, Int, Int)
@@ -193,35 +283,44 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         return FileManager.default.fileExists(atPath: u.path, isDirectory: &d) && d.boolValue
     }
 
-    private func show(_ loaded: Loaded) {
+    /// 読み込み結果を `session` へ収める。**そのタブがまだ今のタブなら**画面へも映す
+    /// （読み込み中にタブを切り替えられても、よそのタブの結果を今の画面へ出さないため）。
+    private func apply(_ loaded: Loaded, to session: Session) {
         let pane: DiffPane
         let sizeA: Int, sizeB: Int
         switch loaded {
         case .hex(let rows):
             pane = HexTable(rows: rows)
             sizeA = rows.result.sizeA; sizeB = rows.result.sizeB
-        case .text(let rows, let a, let b):
-            pane = TextTable(rows: rows)
+        case .text(let rows, let a, let b, let raw):
+            let t = TextTable(rows: rows)
+            t.isMergeable = raw
+            pane = t
             sizeA = a; sizeB = b
         case .image(let ia, let ib, let a, let b):
             let image = ImagePane(a: ia, b: ib)
-            image.onChange = { [weak self, weak image] in
-                guard let self, let image else { return }
-                self.summary.stringValue = image.summary
-                self.spots.titles = image.spotTitles
+            image.onChange = { [weak self, weak image, weak session] in
+                guard let self, let image, let session else { return }
+                session.summaryText = image.summary
+                if session === self.current {
+                    self.summary.stringValue = image.summary
+                    self.spots.titles = image.spotTitles
+                }
             }
             pane = image
             sizeA = a; sizeB = b
         case .pdf(let da, let db, let comparison, let td):
             do {
                 let p = try PDFPane(a: da, b: db, comparison: comparison, textDiff: td)
-                p.onChange = { [weak self, weak p] in
-                    guard let self, let p else { return }
-                    self.summary.stringValue = p.summary
+                p.onChange = { [weak self, weak p, weak session] in
+                    guard let self, let p, let session else { return }
+                    session.summaryText = p.summary
+                    if session === self.current { self.summary.stringValue = p.summary }
                 }
                 pane = p
             } catch {
-                summary.stringValue = S.cannotOpen(urlA?.path ?? "", error.localizedDescription)
+                session.loadError = S.cannotOpen(session.urlA?.path ?? "", error.localizedDescription)
+                if session === current { renderActiveSession() }
                 return
             }
             sizeA = da.count; sizeB = db.count
@@ -232,52 +331,59 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             sizeA = a; sizeB = b
         case .list(let d, let roots, let kind, let a, let b):
             let l = ListPane(diff: d, roots: roots, kind: kind)
-            l.onOpenPair = { [weak self] x, y in self?.openInNewWindow?(x, y) }
+            l.onOpenPair = { [weak self] x, y in self?.openNewComparison(a: x, b: y) }
             pane = l
             sizeA = a; sizeB = b
         case .font(let da, let db, let comparison):
             pane = FontPane(a: da, b: db, comparison: comparison)
             sizeA = da.count; sizeB = db.count
         }
-        self.pane?.view.removeFromSuperview()
-        self.pane = pane
-        paneHost.addSubview(pane.view)
-        pane.view.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            pane.view.leadingAnchor.constraint(equalTo: paneHost.leadingAnchor),
-            pane.view.trailingAnchor.constraint(equalTo: paneHost.trailingAnchor),
-            pane.view.topAnchor.constraint(equalTo: paneHost.topAnchor),
-            pane.view.bottomAnchor.constraint(equalTo: paneHost.bottomAnchor),
-        ])
-        summary.stringValue = pane.summary
-        spots.titles = pane.spotTitles
+        session.pane = pane
+        session.loadError = nil
+        session.summaryText = pane.summary
         if sizeA > 0 || sizeB > 0 {
-            labelA.stringValue += "  (\(S.fmt(sizeA)) B)"
-            labelB.stringValue += "  (\(S.fmt(sizeB)) B)"
+            session.labelAText += "  (\(S.fmt(sizeA)) B)"
+            session.labelBText += "  (\(S.fmt(sizeB)) B)"
         }
+        reloadTabs()
+        guard session === current else { return }
+        renderActiveSession()
         if !pane.spotTitles.isEmpty {
             pane.reveal(spot: 0)
             spots.select(0)
         }
     }
 
-    /// いまの組を消して、空の窓に戻す（窓は閉じない）。ファイル ▸ 比較を消す（⌘⌫）。
-    @objc func clearComparison(_ sender: Any?) {
-        pane?.view.removeFromSuperview()
-        pane = nil
-        pendingA = nil
-        urlA = nil
-        urlB = nil
-        labelA.stringValue = S.left
-        labelB.stringValue = S.right
-        summary.stringValue = ""
-        spots.titles = []
-        hint.stringValue = S.dropHint
-        hint.isHidden = false
-        window?.title = "MrkDiff Hex"
+    /// 今のタブの状態を画面へ映す（タブ切り替え・読み込み完了・消す、共通の出口）。
+    private func renderActiveSession() {
+        paneHost.subviews.forEach { $0.removeFromSuperview() }
+        let session = current
+        if let pane = session.pane {
+            paneHost.addSubview(pane.view)
+            pane.view.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                pane.view.leadingAnchor.constraint(equalTo: paneHost.leadingAnchor),
+                pane.view.trailingAnchor.constraint(equalTo: paneHost.trailingAnchor),
+                pane.view.topAnchor.constraint(equalTo: paneHost.topAnchor),
+                pane.view.bottomAnchor.constraint(equalTo: paneHost.bottomAnchor),
+            ])
+            hint.isHidden = true
+            spots.titles = pane.spotTitles
+        } else {
+            hint.stringValue = session.pendingA != nil
+                ? S.t("もう 1 つをドロップ（右）", "Drop the other file (right)")
+                : S.dropHint
+            hint.isHidden = false
+            spots.titles = []
+        }
+        labelA.stringValue = session.labelAText
+        labelB.stringValue = session.labelBText
+        summary.stringValue = session.loadError ?? session.summaryText
+        window?.title = session.pane != nil ? session.windowTitle : "MrkDiff Hex"
     }
 
-    /// A だけ、B だけを選び直す（ファイル ▸ A を変更… / B を変更…）。
+    /// A だけ、B だけを選び直す（ファイル ▸ A を変更… / B を変更…）。今のタブの中身を差し替える
+    /// ── 新しいタブにはしない（別の候補を見せたいだけで、別の比較を始めたいわけではないので）。
     @objc func replaceA(_ sender: Any?) { chooseOne(forA: true) }
     @objc func replaceB(_ sender: Any?) { chooseOne(forA: false) }
 
@@ -307,17 +413,78 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     /// メニューの有効・無効。組が無ければ「消す」「次へ／前へ」は押せない。
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(clearComparison(_:)), #selector(nextSpot(_:)), #selector(previousSpot(_:)):
+        case #selector(clearComparison(_:)):
+            return mayUse && (sessions.count > 1 || pane != nil)
+        case #selector(nextSpot(_:)), #selector(previousSpot(_:)):
             return pane != nil && mayUse
         case #selector(replaceA(_:)), #selector(replaceB(_:)):
             return mayUse
+        case #selector(openLeftInEditor(_:)):
+            return mayUse && urlA != nil && canOpenInEditor
+        case #selector(openRightInEditor(_:)):
+            return mayUse && urlB != nil && canOpenInEditor
+        case #selector(applyLeftToRight(_:)), #selector(applyRightToLeft(_:)):
+            return mayUse && currentMergeHunk != nil
         default:
             return true
         }
     }
 
-    /// ドロップ。2 つなら比べる。1 つで、組がもうあるなら**落とした側だけ差し替える**
-    /// （左半分なら A、右半分なら B）。組が無ければ、もう 1 つを待つ。
+    // MARK: - エディタで開く（テキストは設定＋未設定ならそのファイルの既定アプリ。
+    // Hex／バイナリは設定でエディタを決めるまでボタンごと押せない ── 適当な既定アプリで
+    // 開いても文字化けして見えるだけなので、フォールバックはしない）
+
+    /// 今のタブの中身で、押せる状態か。
+    private var canOpenInEditor: Bool { isBinaryPane ? Settings.hexEditorURL != nil : true }
+
+    @objc func openLeftInEditor(_ sender: Any?) { openInEditor(urlA) }
+    @objc func openRightInEditor(_ sender: Any?) { openInEditor(urlB) }
+
+    private func openInEditor(_ url: URL?) {
+        guard mayUse, let url, canOpenInEditor else { NSSound.beep(); return }
+        let editor = isBinaryPane ? Settings.hexEditorURL : Settings.textEditorURL
+        if let editor {
+            NSWorkspace.shared.open([url], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration())
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    // MARK: - Merge（片方をもう片方へ適用。3-Way Merge とは別の単純な merge）
+
+    /// いま選ばれている違い。テキスト diff（生の中身のときだけ）でなければ nil。
+    private var currentMergeHunk: (rows: TextRows, index: Int)? {
+        guard let merge = pane as? TextMergeCapable, merge.isMergeable,
+              let index = merge.currentHunkIndex else { return nil }
+        return (merge.textRows, index)
+    }
+
+    @objc func applyLeftToRight(_ sender: Any?) { applyMerge(into: .right) }
+    @objc func applyRightToLeft(_ sender: Any?) { applyMerge(into: .left) }
+
+    private func applyMerge(into target: TextRows.MergeTarget) {
+        guard mayUse, let (rows, index) = currentMergeHunk,
+              let urlA, let urlB,
+              let data = rows.merged(hunk: index, into: target) else { NSSound.beep(); return }
+        let url = target == .left ? urlA : urlB
+        do {
+            try data.write(to: url, options: .atomic)
+            load(a: urlA, b: urlB)
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = S.mergeWriteFailedTitle
+            alert.informativeText = S.mergeWriteFailed(url.path, error.localizedDescription)
+            alert.runModal()
+        }
+    }
+
+    /// タブを消す（ファイル ▸ 比較を消す・⌘⌫・ツールバー「消す」）。最後の 1 つなら
+    /// 窓は閉じず、空のタブへ戻る。
+    @objc func clearComparison(_ sender: Any?) { closeTab(at: activeIndex) }
+
+    /// ドロップ。2 つなら**新しいタブ**として比べる（今のタブが空ならそこへ入れる）。
+    /// 1 つで、組がもうあるなら**落とした側だけ差し替える**（左半分なら A、右半分なら B）。
+    /// 組が無ければ、もう 1 つを待つ。
     func drop(urls: [URL], at point: NSPoint?) {
         guard mayUse else { NSSound.beep(); return }
         let files = urls.filter {
@@ -325,7 +492,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             return v?.isRegularFile == true || v?.isDirectory == true
         }
         if files.count >= 2 {
-            load(a: files[0], b: files[1])
+            openNewComparison(a: files[0], b: files[1])
         } else if let one = files.first {
             if let a = urlA, let b = urlB, let point, let width = window?.contentView?.bounds.width {
                 if point.x < width / 2 { load(a: one, b: b) } else { load(a: a, b: one) }
@@ -333,8 +500,9 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                 load(a: a, b: one)
             } else {
                 pendingA = one
-                labelA.stringValue = S.left + "  " + one.lastPathComponent
-                hint.stringValue = S.t("もう 1 つをドロップ（右）", "Drop the other file (right)")
+                current.labelAText = S.left + "  " + one.lastPathComponent
+                reloadTabs()
+                renderActiveSession()
             }
         }
     }
@@ -356,36 +524,48 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     /// 窓の上のボタン。メニューと同じ命令に絵を付けただけ（中身はメニューの action）。
     /// 初めて開いた人が、ドロップ以外の入口を見つけられるように。
     private enum Tool: String, CaseIterable {
-        case open, changeA, changeB, previous, next, clear
+        case open, changeA, changeB, editorA, editorB, applyToRight, applyToLeft, previous, next, clear
         var id: NSToolbarItem.Identifier { NSToolbarItem.Identifier(rawValue) }
         var label: String {
             switch self {
-            case .open:     return S.toolOpen
-            case .changeA:  return S.toolChangeA
-            case .changeB:  return S.toolChangeB
-            case .previous: return S.toolPrevious
-            case .next:     return S.toolNext
-            case .clear:    return S.toolClear
+            case .open:         return S.toolOpen
+            case .changeA:      return S.toolChangeA
+            case .changeB:      return S.toolChangeB
+            case .editorA:      return S.toolEditorA
+            case .editorB:      return S.toolEditorB
+            case .applyToRight: return S.toolApplyToRight
+            case .applyToLeft:  return S.toolApplyToLeft
+            case .previous:     return S.toolPrevious
+            case .next:         return S.toolNext
+            case .clear:        return S.toolClear
             }
         }
         var symbol: String {
             switch self {
-            case .open:     return "folder"
-            case .changeA:  return "rectangle.lefthalf.inset.filled"
-            case .changeB:  return "rectangle.righthalf.inset.filled"
-            case .previous: return "chevron.up"
-            case .next:     return "chevron.down"
-            case .clear:    return "xmark.circle"
+            case .open:         return "folder"
+            case .changeA:      return "rectangle.lefthalf.inset.filled"
+            case .changeB:      return "rectangle.righthalf.inset.filled"
+            case .editorA:      return "square.and.pencil"
+            case .editorB:      return "square.and.pencil"
+            case .applyToRight: return "arrow.right"
+            case .applyToLeft:  return "arrow.left"
+            case .previous:     return "chevron.up"
+            case .next:         return "chevron.down"
+            case .clear:        return "xmark.circle"
             }
         }
         var action: Selector {
             switch self {
-            case .open:     return #selector(AppDelegate.openTwoFiles(_:))
-            case .changeA:  return #selector(MainWindowController.replaceA(_:))
-            case .changeB:  return #selector(MainWindowController.replaceB(_:))
-            case .previous: return #selector(MainWindowController.previousSpot(_:))
-            case .next:     return #selector(MainWindowController.nextSpot(_:))
-            case .clear:    return #selector(MainWindowController.clearComparison(_:))
+            case .open:         return #selector(AppDelegate.openTwoFiles(_:))
+            case .changeA:      return #selector(MainWindowController.replaceA(_:))
+            case .changeB:      return #selector(MainWindowController.replaceB(_:))
+            case .editorA:      return #selector(MainWindowController.openLeftInEditor(_:))
+            case .editorB:      return #selector(MainWindowController.openRightInEditor(_:))
+            case .applyToRight: return #selector(MainWindowController.applyLeftToRight(_:))
+            case .applyToLeft:  return #selector(MainWindowController.applyRightToLeft(_:))
+            case .previous:     return #selector(MainWindowController.previousSpot(_:))
+            case .next:         return #selector(MainWindowController.nextSpot(_:))
+            case .clear:        return #selector(MainWindowController.clearComparison(_:))
             }
         }
     }
@@ -400,7 +580,10 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Tool.open.id, Tool.changeA.id, Tool.changeB.id, .space, Tool.previous.id, Tool.next.id, .flexibleSpace, Tool.clear.id]
+        [Tool.open.id, Tool.changeA.id, Tool.changeB.id, .space,
+         Tool.editorA.id, Tool.editorB.id, .space,
+         Tool.applyToRight.id, Tool.applyToLeft.id, .space,
+         Tool.previous.id, Tool.next.id, .flexibleSpace, Tool.clear.id]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -420,12 +603,17 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         return item
     }
 
-    /// 組が無いときは「A/B を変更」「前へ／次へ」「消す」を灰色に。「開く」だけは常に。
+    /// 組が無いときは「A/B を変更」「前へ／次へ」を灰色に。「開く」だけは常に。
+    /// 「消す」はタブが 2 つ以上あるか、今のタブに中身があるときだけ。
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
         switch Tool(rawValue: item.itemIdentifier.rawValue) {
         case .open, .none: return mayUse
         case .changeA, .changeB: return mayUse
-        case .previous, .next, .clear: return pane != nil && mayUse
+        case .editorA: return mayUse && urlA != nil && canOpenInEditor
+        case .editorB: return mayUse && urlB != nil && canOpenInEditor
+        case .applyToRight, .applyToLeft: return mayUse && currentMergeHunk != nil
+        case .previous, .next: return pane != nil && mayUse
+        case .clear: return mayUse && (sessions.count > 1 || pane != nil)
         }
     }
 
@@ -495,6 +683,16 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         content.addSubview(hint)
         hint.translatesAutoresizingMaskIntoConstraints = false
 
+        // 左のタブ一覧（開いている比較。MRDown / MrEditor と同じ、左サイドバーの形）。
+        tabs.scrollView.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(tabs.scrollView)
+        NSLayoutConstraint.activate([
+            tabs.scrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            tabs.scrollView.topAnchor.constraint(equalTo: content.topAnchor),
+            tabs.scrollView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            tabs.scrollView.widthAnchor.constraint(equalToConstant: 200),
+        ])
+
         // 試用切れの板。表の上に被せる（表そのものは残しておき、鍵を入れたら戻る）。
         lock.onLicense = { [weak self] in self?.openLicense() }
         lock.onBuy = { [weak self] in if let u = self?.purchaseURL { NSWorkspace.shared.open(u) } }
@@ -502,21 +700,21 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         lock.isHidden = true
         content.addSubview(lock)
         NSLayoutConstraint.activate([
-            lock.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            lock.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             lock.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             lock.topAnchor.constraint(equalTo: split.topAnchor),
             lock.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
 
         NSLayoutConstraint.activate([
-            root.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            root.leadingAnchor.constraint(equalTo: tabs.scrollView.trailingAnchor),
             root.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             root.topAnchor.constraint(equalTo: content.topAnchor),
             root.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             headerBox.widthAnchor.constraint(equalTo: root.widthAnchor),
             summaryRow.widthAnchor.constraint(equalTo: header.widthAnchor, constant: -32),
             split.widthAnchor.constraint(equalTo: root.widthAnchor),
-            hint.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            hint.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             hint.centerYAnchor.constraint(equalTo: content.centerYAnchor),
         ])
     }

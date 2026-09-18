@@ -13,6 +13,7 @@ enum Settings {
         static let imageTolerance = "imageTolerance"
         static let imageHighlight = "imageHighlight"
         static let textEditorBookmark = "textEditorBookmark"
+        static let hexEditorBookmark = "hexEditorBookmark"
     }
 
     // 色は Theme（プリセット ＋ カスタム 2 色）。ここは読み口だけ。
@@ -64,21 +65,41 @@ enum Settings {
         set { d.set(newValue, forKey: Key.imageHighlight); changed() }
     }
 
-    /// 「左を変更…」「エディタで開く」で使うエディタ。未設定なら nil（そのファイルの既定アプリ）。
+    /// 「エディタで開く」（テキスト側）で使うエディタ。未設定なら nil（そのファイルの既定アプリ）。
     static var textEditorURL: URL? {
-        get {
-            guard let data = d.data(forKey: Key.textEditorBookmark) else { return nil }
-            var stale = false
-            let url = try? URL(resolvingBookmarkData: data, options: .withoutUI, relativeTo: nil, bookmarkDataIsStale: &stale)
-            return url.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+        get { bookmarkedURL(Key.textEditorBookmark) }
+        set { setBookmarkedURL(newValue, Key.textEditorBookmark) }
+    }
+
+    /// 「エディタで開く」（Hex／バイナリ側）で使うエディタ。**未設定なら開かない**
+    /// （システムの既定アプリでバイナリを開いても文字化けして見えるだけなので、
+    /// テキスト側と違ってフォールバックしない ── ボタンごとグレーアウトする）。
+    static var hexEditorURL: URL? {
+        get { bookmarkedURL(Key.hexEditorBookmark) }
+        set { setBookmarkedURL(newValue, Key.hexEditorBookmark) }
+    }
+
+    /// `textEditorURL` の表示名（アプリ名。拡張子は落とす）。未設定なら nil。
+    static var textEditorDisplayName: String? { displayName(textEditorURL) }
+    static var hexEditorDisplayName: String? { displayName(hexEditorURL) }
+
+    private static func displayName(_ url: URL?) -> String? {
+        url.map { FileManager.default.displayName(atPath: $0.path) }
+    }
+
+    private static func bookmarkedURL(_ key: String) -> URL? {
+        guard let data = d.data(forKey: key) else { return nil }
+        var stale = false
+        let url = try? URL(resolvingBookmarkData: data, options: .withoutUI, relativeTo: nil, bookmarkDataIsStale: &stale)
+        return url.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+    }
+
+    private static func setBookmarkedURL(_ url: URL?, _ key: String) {
+        guard let url, let data = try? url.bookmarkData() else {
+            d.removeObject(forKey: key); changed(); return
         }
-        set {
-            guard let newValue, let data = try? newValue.bookmarkData() else {
-                d.removeObject(forKey: Key.textEditorBookmark); changed(); return
-            }
-            d.set(data, forKey: Key.textEditorBookmark)
-            changed()
-        }
+        d.set(data, forKey: key)
+        changed()
     }
 
     private static func changed() {

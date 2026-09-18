@@ -58,11 +58,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let w = MainWindowController(access: { [weak self] in self?.license.access ?? .licensed },
                                      openLicense: { [weak self] in self?.license.openWindow() },
                                      purchaseURL: LicenseConfig.shipping.purchaseURL)
-        w.openInNewWindow = { [weak self] a, b in
-            guard let self else { return }
-            let n = self.newWindow()
-            n.load(a: a, b: b)
-        }
         windows.append(w)
         w.showWindow(nil)
         return w
@@ -75,19 +70,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
 
     private func openPair(_ a: URL, _ b: URL) {
         let w = frontOrNewWindow()
-        w.load(a: a, b: b)
+        w.openNewComparison(a: a, b: b)
     }
 
     // MARK: - メニュー
 
     @objc func openTwoFiles(_ sender: Any?) {
+        // どのタブへ入れるかは、パネルを出す前に決めておく。パネルを閉じた直後は
+        // 一瞬 NSApp.keyWindow がずれることがあり、あとで決めると別の新しい窓を
+        // 作ってしまう（タブに入らず、窓が増える不具合の原因だった）。
+        let target = frontOrNewWindow()
         let panel = NSOpenPanel()
         panel.title = S.openTitle
         panel.message = S.openTitle
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
-        panel.begin { [weak self] response in
-            guard response == .OK, let self else { return }
+        panel.begin { response in
+            guard response == .OK else { return }
             let urls = panel.urls
             guard urls.count == 2 else {
                 let alert = NSAlert()
@@ -95,7 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
                 alert.runModal()
                 return
             }
-            self.openPair(urls[0], urls[1])
+            target.openNewComparison(a: urls[0], b: urls[1])
         }
     }
 
@@ -150,6 +149,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         rb.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(rb)
         fileMenu.addItem(.separator())
+        fileMenu.addItem(NSMenuItem(title: S.menuOpenEditorA, action: #selector(MainWindowController.openLeftInEditor(_:)), keyEquivalent: ""))
+        fileMenu.addItem(NSMenuItem(title: S.menuOpenEditorB, action: #selector(MainWindowController.openRightInEditor(_:)), keyEquivalent: ""))
+        fileMenu.addItem(.separator())
         // ⌘⌫ で組を消す（窓はそのまま）。⌘W は窓ごと閉じる。
         let clear = NSMenuItem(title: S.menuClear, action: #selector(MainWindowController.clearComparison(_:)), keyEquivalent: "\u{8}")
         clear.keyEquivalentModifierMask = [.command]
@@ -169,6 +171,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         viewMenu.addItem(prev)
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
+
+        let mergeItem = NSMenuItem()
+        let mergeMenu = NSMenu(title: S.menuMerge)
+        let applyRight = NSMenuItem(title: S.menuApplyToRight, action: #selector(MainWindowController.applyLeftToRight(_:)), keyEquivalent: String(UnicodeScalar(NSRightArrowFunctionKey)!))
+        applyRight.keyEquivalentModifierMask = [.command, .option]
+        mergeMenu.addItem(applyRight)
+        let applyLeft = NSMenuItem(title: S.menuApplyToLeft, action: #selector(MainWindowController.applyRightToLeft(_:)), keyEquivalent: String(UnicodeScalar(NSLeftArrowFunctionKey)!))
+        applyLeft.keyEquivalentModifierMask = [.command, .option]
+        mergeMenu.addItem(applyLeft)
+        mergeItem.submenu = mergeMenu
+        main.addItem(mergeItem)
 
         let windowItem = NSMenuItem()
         let windowMenu = NSMenu(title: S.menuWindow)

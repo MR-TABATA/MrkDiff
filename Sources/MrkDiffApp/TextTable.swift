@@ -7,7 +7,7 @@ import AppKit
 /// 置き換えの行は、行内で変わった範囲だけを濃く塗る ── 行ごと赤く塗るだけでは、
 /// `status=200 → 500` の 1 文字が探せない（CLI と同じ考え）。
 @MainActor
-final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, DiffPane {
+final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, DiffPane, TextMergeCapable {
 
     let tableView = NSTableView()
     let scrollView = NSScrollView()
@@ -16,6 +16,10 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     let rows: TextRows
     /// 要約に添える 1 句（Word の「本文以外の部品が N 個違う」）。
     var extraSummary: String?
+    /// merge を出してよいか（`MainWindowController` が生のテキスト diff のときだけ立てる）。
+    var isMergeable = false
+    var textRows: TextRows { rows }
+    var currentHunkIndex: Int? { currentSpot }
     private var currentSpot: Int?
     private var selectingProgrammatically = false
 

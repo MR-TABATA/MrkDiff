@@ -29,6 +29,13 @@ enum S {
     static let prefsBytesPerRow = t("Hex の 1 行のバイト数:", "Hex bytes per row:")
     static let prefsImageMode   = t("画像を開いたときの見方:", "Image view on open:")
     static let prefsImageTolerance = t("画像のしきい値の初期値:", "Image tolerance on open:")
+    static let prefsTextEditor     = t("テキストエディタ:", "Text editor:")
+    static let prefsHexEditor      = t("バイナリエディタ:", "Binary editor:")
+    static let prefsChooseEditor   = t("選ぶ…", "Choose…")
+    static let prefsResetEditor    = t("既定に戻す", "Use Default")
+    static let prefsSystemDefault  = t("システムの既定", "System Default")
+    static let prefsNotSet         = t("未設定", "Not Set")
+    static let chooseEditorTitle   = t("エディタを選ぶ", "Choose an Editor")
     static let menuQuit         = t("MrkDiff Hex を終了", "Quit MrkDiff Hex")
     static let menuFile         = t("ファイル", "File")
     static let menuOpen         = t("2 つのファイルを開く…", "Open Two Files…")
@@ -38,11 +45,20 @@ enum S {
     static let chooseB          = t("右に置くファイルを選ぶ", "Choose the file for the right")
     static let replaceAHint     = t("左を差し替え", "Replace left")
     static let replaceBHint     = t("右を差し替え", "Replace right")
+    static let menuOpenEditorA  = t("左をエディタで開く", "Open Left in Editor")
+    static let menuOpenEditorB  = t("右をエディタで開く", "Open Right in Editor")
     static let menuClear        = t("比較を消す", "Clear Comparison")
     static let menuClose        = t("閉じる", "Close")
     static let menuView         = t("表示", "View")
     static let menuNextSpot     = t("次の違い", "Next Difference")
     static let menuPrevSpot     = t("前の違い", "Previous Difference")
+    static let menuMerge        = t("マージ", "Merge")
+    static let menuApplyToRight = t("左の内容を右へ適用", "Apply Left to Right")
+    static let menuApplyToLeft  = t("右の内容を左へ適用", "Apply Right to Left")
+    static let mergeWriteFailedTitle = t("書き込めませんでした", "Could Not Write File")
+    static func mergeWriteFailed(_ path: String, _ why: String) -> String {
+        t("\(path)\n\(why)", "\(path)\n\(why)")
+    }
     static let menuWindow       = t("ウインドウ", "Window")
 
     // MARK: - ツールバー
@@ -53,10 +69,16 @@ enum S {
     static let toolPrevious     = t("前の違い", "Previous")
     static let toolNext         = t("次の違い", "Next")
     static let toolClear        = t("消す", "Clear")
+    static let toolEditorA      = t("左をエディタ", "Left in Editor")
+    static let toolEditorB      = t("右をエディタ", "Right in Editor")
+    static let toolApplyToRight = t("右へ適用", "Apply to Right")
+    static let toolApplyToLeft  = t("左へ適用", "Apply to Left")
 
     // MARK: - 窓
 
     static let dropHint         = t("ここに 2 つのファイルをドロップ", "Drop two files here")
+    static let closeTab         = t("このタブを閉じる", "Close Tab")
+    static let newTabTitle      = t("新規", "New")
     static let openTitle        = t("比べる 2 つのファイルを選ぶ", "Choose the two files to compare")
     static let openTwo          = t("ファイルは 2 つ選んでください", "Please choose exactly two files")
     static let identical        = t("違いはありません", "No differences")
