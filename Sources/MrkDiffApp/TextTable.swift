@@ -16,6 +16,10 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     let rows: TextRows
     /// 要約に添える 1 句（Word の「本文以外の部品が N 個違う」）。
     var extraSummary: String?
+    /// JSON/YAML のとき、`rows.hunks` と同じ添字で「どのパスがどう変わったか」を持つ。
+    /// `MainWindowController` が正規化テキストを作ったときだけ渡す（`StructuredHunkLabels.swift`）。
+    /// 一致するパスが無い hunk は nil のまま ── その添字は既定のラベルに戻る。
+    var structuredLabels: [String?]?
     /// merge を出してよいか（`MainWindowController` が生のテキスト diff のときだけ立てる）。
     var isMergeable = false
     var textRows: TextRows { rows }
@@ -101,7 +105,8 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     }
 
     var spotTitles: [String] {
-        rows.hunks.map { h in
+        rows.hunks.enumerated().map { i, h in
+            if let labels = structuredLabels, labels.indices.contains(i), let label = labels[i] { return label }
             let r = rows.rows[h.row]
             // 見出しの行番号は、その側にある行のもの（消えた塊なら左、足された塊なら右）。
             let line = (r.left ?? r.right ?? 0) + 1

@@ -88,6 +88,7 @@ enum S {
     static let openTwo          = t("ファイルは 2 つ選んでください", "Please choose exactly two files")
     static let identical        = t("違いはありません", "No differences")
     static let spotsHeader      = t("違い", "Differences")
+    static let structuredRoot   = t("（ルート）", "(root)")
     static let onlyA            = t("左のみ", "left only")
     static let onlyB            = t("右のみ", "right only")
 

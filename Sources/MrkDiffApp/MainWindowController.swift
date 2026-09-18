@@ -241,19 +241,29 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                     // ── 一覧だけの画面は「パスと状態だけでは何が変わったか分からない」で
                     // 突き返した（2026-09-15）。正規化すれば「キーの順だけ違う」は同じ文字列に
                     // なって消え、行内ハイライトと文脈は今までどおり見える。
-                    // 読めなければ CLI と同じく黙って素のテキストへ（`mrdiff` main.swift と同じ判断）。
-                    let textA: TextSource, textB: TextSource
-                    let raw: Bool
                     if let (va, _) = parseStructured(da), let (vb, _) = parseStructured(db) {
-                        textA = TextSource(text: prettyPrint(va), ignoreWhitespace: ignoreWS)
-                        textB = TextSource(text: prettyPrint(vb), ignoreWhitespace: ignoreWS)
-                        raw = false // 整形し直した表示。書き戻すと無関係な書式まで変わるので merge は出さない。
-                    } else {
-                        textA = TextSource(data: da, ignoreWhitespace: ignoreWS)
-                        textB = TextSource(data: db, ignoreWhitespace: ignoreWS)
-                        raw = true
+                        // 整形し直した表示。書き戻すと無関係な書式まで変わるので merge は出さない。
+                        let pa = prettyPrintWithPaths(va), pb = prettyPrintWithPaths(vb)
+                        let textA = TextSource(text: pa.text, ignoreWhitespace: ignoreWS)
+                        let textB = TextSource(text: pb.text, ignoreWhitespace: ignoreWS)
+                        let textRows = TextRows(diff: compareText(textA, textB))
+
+                        // 「JSON 正規化を GUI に繋ぐ」── パス単位の構造差分（公開コアの
+                        // `StructuredDiff`）を、行 diff の hunk のラベルに変える。hunk の境界
+                        // （reveal の対象）はいつもどおり行 diff のまま、ラベルだけ差し替える。
+                        let changesByPath = Dictionary(compareStructured(va, vb).changes.map { ($0.path, $0) },
+                                                       uniquingKeysWith: { a, _ in a })
+                        let structuredLabels = textRows.hunks.map {
+                            structuredHunkLabel(hunk: $0, rows: textRows.rows,
+                                                linePathsA: pa.linePaths, linePathsB: pb.linePaths,
+                                                changesByPath: changesByPath)
+                        }
+                        return .text(textRows, da.count, db.count, false, structuredLabels)
                     }
-                    return .text(TextRows(diff: compareText(textA, textB)), da.count, db.count, raw)
+                    // 読めなければ CLI と同じく黙って素のテキストへ（`mrdiff` main.swift と同じ判断）。
+                    let textA = TextSource(data: da, ignoreWhitespace: ignoreWS)
+                    let textB = TextSource(data: db, ignoreWhitespace: ignoreWS)
+                    return .text(TextRows(diff: compareText(textA, textB)), da.count, db.count, true, nil)
                 }
                 // 種類の順は CLI と同じ：PDF は画像より先（ImageIO が PDF を 1 ページ目の画像として読むため）。
                 if looksLikePDF(da) && looksLikePDF(db) {
@@ -300,8 +310,10 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
 
     private enum Loaded {
         case hex(HexRows)
-        /// 最後の Bool は「表がファイルの生の中身か」（false なら JSON/YAML を整形し直した表示）。
-        case text(TextRows, Int, Int, Bool)
+        /// Bool は「表がファイルの生の中身か」（false なら JSON/YAML を整形し直した表示）。
+        /// 最後の `[String?]?` は JSON/YAML のときだけ ── hunk ごとの構造差分ラベル
+        /// （`structuredHunkLabel`。`rows.hunks` と同じ添字、無ければ nil）。
+        case text(TextRows, Int, Int, Bool, [String?]?)
         case image(DecodedImage, DecodedImage, Int, Int)
         case pdf(Data, Data, PDFComparison, TextDiff?)
         case docx(TextRows, Int, Int, Int)
@@ -323,9 +335,10 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         case .hex(let rows):
             pane = HexTable(rows: rows)
             sizeA = rows.result.sizeA; sizeB = rows.result.sizeB
-        case .text(let rows, let a, let b, let raw):
+        case .text(let rows, let a, let b, let raw, let structuredLabels):
             let t = TextTable(rows: rows)
             t.isMergeable = raw
+            t.structuredLabels = structuredLabels
             pane = t
             sizeA = a; sizeB = b
         case .image(let ia, let ib, let a, let b):
