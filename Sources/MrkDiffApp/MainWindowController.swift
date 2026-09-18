@@ -104,6 +104,18 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.applyColors() }
         }
+        NotificationCenter.default.addObserver(forName: .textOptionsChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reloadTextOptions() }
+        }
+    }
+
+    /// 空白無視・強制テキストの拡張子が変わった。塗り直しでは済まない（比較そのものが
+    /// 変わる）ので、URL の揃っているタブだけ読み直す ── フォルダ一覧や空タブはそのまま。
+    private func reloadTextOptions() {
+        for session in sessions {
+            guard let a = session.urlA, let b = session.urlB else { continue }
+            reload(a: a, b: b, target: session)
+        }
     }
 
     /// 配色（ヘッダー・一覧・窓の明暗）。表と画像は各ペインが自分で見る。
@@ -182,8 +194,14 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     // MARK: - 読み込み
 
     func load(a: URL, b: URL) {
+        reload(a: a, b: b, target: current)
+    }
+
+    /// `load(a:b:)` の中身。設定変更で開いている複数のタブを読み直すときは、
+    /// `target` に今のタブ以外も渡す（`Session` は private なので、この口も private）。
+    private func reload(a: URL, b: URL, target: Session) {
         guard mayUse else { NSSound.beep(); return }
-        let session = current
+        let session = target
         session.pendingA = nil
         session.urlA = a
         session.urlB = b
@@ -193,6 +211,17 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         session.windowTitle = "\(a.lastPathComponent) ↔ \(b.lastPathComponent) — MrkDiff Hex"
         reloadTabs()
         renderActiveSession()
+
+        // Settings は @MainActor。裏へ渡す前に、ここで読んでおく。
+        let ignoreWS = Settings.ignoreWhitespace
+        let forceText = Settings.forceTextExtensions
+        // 拡張子での強制テキスト扱い。**中身の判定（`detectKind`）への手動上書き**
+        // ── 中身がどう判定されても、登録した拡張子なら通す。
+        // ローカル関数だと MainActor 隔離を引き継いで裏（Task.detached）から呼べないので、
+        // 隔離を持たない `@Sendable` の値として渡す。
+        let isText: @Sendable (URL, Data) -> Bool = { url, data in
+            detectKind(data) == .text || forceText.contains(url.pathExtension.lowercased())
+        }
 
         // 読むのと比べるのは裏で。1 GB でも窓が固まらない。
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -206,7 +235,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                 }
                 let da = try Data(contentsOf: a, options: .mappedIfSafe)
                 let db = try Data(contentsOf: b, options: .mappedIfSafe)
-                if detectKind(da) == .text && detectKind(db) == .text {
+                if isText(a, da) && isText(b, db) {
                     // JSON/YAML として両方読めたら、キーをソートして整形した正規化テキストへ
                     // 直してから、いつもの 2 画面テキスト diff に掛ける。**表は増やさない**
                     // ── 一覧だけの画面は「パスと状態だけでは何が変わったか分からない」で
@@ -216,12 +245,12 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                     let textA: TextSource, textB: TextSource
                     let raw: Bool
                     if let (va, _) = parseStructured(da), let (vb, _) = parseStructured(db) {
-                        textA = TextSource(text: prettyPrint(va))
-                        textB = TextSource(text: prettyPrint(vb))
+                        textA = TextSource(text: prettyPrint(va), ignoreWhitespace: ignoreWS)
+                        textB = TextSource(text: prettyPrint(vb), ignoreWhitespace: ignoreWS)
                         raw = false // 整形し直した表示。書き戻すと無関係な書式まで変わるので merge は出さない。
                     } else {
-                        textA = TextSource(data: da)
-                        textB = TextSource(data: db)
+                        textA = TextSource(data: da, ignoreWhitespace: ignoreWS)
+                        textB = TextSource(data: db, ignoreWhitespace: ignoreWS)
                         raw = true
                     }
                     return .text(TextRows(diff: compareText(textA, textB)), da.count, db.count, raw)
@@ -230,7 +259,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                 if looksLikePDF(da) && looksLikePDF(db) {
                     let td: TextDiff? = {
                         guard let ta = PDFText.text(in: da), let tb = PDFText.text(in: db) else { return nil }
-                        return compareText(TextSource(data: Data(ta.utf8)), TextSource(data: Data(tb.utf8)))
+                        return compareText(TextSource(data: Data(ta.utf8), ignoreWhitespace: ignoreWS),
+                                           TextSource(data: Data(tb.utf8), ignoreWhitespace: ignoreWS))
                     }()
                     return .pdf(da, db, try comparePDFs(da, db), td)
                 }
@@ -241,7 +271,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                                                  leftHash: { fa[$0] }, rightHash: { fb[$0] })
                     if let ta = DocxText.text(in: za), let tb = DocxText.text(in: zb) {
                         let others = parts.rows.filter { $0.status != .identical && $0.path != DocxText.bodyPath }.count
-                        let d = compareText(TextSource(data: Data(ta.utf8)), TextSource(data: Data(tb.utf8)))
+                        let d = compareText(TextSource(data: Data(ta.utf8), ignoreWhitespace: ignoreWS),
+                                            TextSource(data: Data(tb.utf8), ignoreWhitespace: ignoreWS))
                         return .docx(TextRows(diff: d), others, da.count, db.count)
                     }
                     return .list(parts, roots: nil, kind: .archive, da.count, db.count)

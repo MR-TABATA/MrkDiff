@@ -15,6 +15,9 @@ enum Settings {
         static let imageHighlight = "imageHighlight"
         static let textEditorBookmark = "textEditorBookmark"
         static let hexEditorBookmark = "hexEditorBookmark"
+        static let ignoreWhitespace = "ignoreWhitespace"
+        static let showInvisibles = "showInvisibles"
+        static let forceTextExtensions = "forceTextExtensions"
     }
 
     // 色は Theme（プリセット ＋ カスタム 2 色）。ここは読み口だけ。
@@ -103,6 +106,39 @@ enum Settings {
         set { setBookmarkedURL(newValue, Key.hexEditorBookmark) }
     }
 
+    /// テキスト差分で、スペース・タブの違いだけの行を「同じ行」として扱うか。
+    ///
+    /// 効くのは行の同一判定（ハッシュ）だけ ── 表示は常に元のバイトのまま
+    /// （`MrDiffCore.TextSource` の注記のとおり）。**diff を取り直す必要がある**ので、
+    /// 表の塗り直しだけで済む他の設定と違い `.textOptionsChanged` を投げる。
+    static var ignoreWhitespace: Bool {
+        get { d.bool(forKey: Key.ignoreWhitespace) }
+        set { d.set(newValue, forKey: Key.ignoreWhitespace); textOptionsChanged() }
+    }
+
+    /// テキストの表で、スペース・タブを記号にして見せるか（行の見た目だけ）。
+    static var showInvisibles: Bool {
+        get { d.bool(forKey: Key.showInvisibles) }
+        set { d.set(newValue, forKey: Key.showInvisibles); changed() }
+    }
+
+    /// 拡張子ごとの「強制テキスト扱い」。**中身での判定（`detectKind`）への手動上書き**
+    /// ── 誤ってバイナリ扱いされるテキスト（UTF-16 など）を、拡張子で救う。
+    /// カンマ区切りの生の文字列（設定の窓の入力欄の値そのもの）。
+    static var forceTextExtensionsRaw: String {
+        get { d.string(forKey: Key.forceTextExtensions) ?? "" }
+        set { d.set(newValue, forKey: Key.forceTextExtensions); textOptionsChanged() }
+    }
+
+    /// `forceTextExtensionsRaw` を、拡張子（先頭の `.` は落とし小文字化）の集合にしたもの。
+    static var forceTextExtensions: Set<String> {
+        Set(forceTextExtensionsRaw
+            .split(whereSeparator: { $0 == "," || $0 == " " })
+            .map { $0.hasPrefix(".") ? String($0.dropFirst()) : String($0) }
+            .map { $0.lowercased() }
+            .filter { !$0.isEmpty })
+    }
+
     /// `textEditorURL` の表示名（アプリ名。拡張子は落とす）。未設定なら nil。
     static var textEditorDisplayName: String? { displayName(textEditorURL) }
     static var hexEditorDisplayName: String? { displayName(hexEditorURL) }
@@ -129,8 +165,14 @@ enum Settings {
     private static func changed() {
         NotificationCenter.default.post(name: .settingsChanged, object: nil)
     }
+
+    /// 塗り直しでは済まない設定（比較そのものが変わる）。開いているタブを読み直す。
+    private static func textOptionsChanged() {
+        NotificationCenter.default.post(name: .textOptionsChanged, object: nil)
+    }
 }
 
 extension Notification.Name {
     static let settingsChanged = Notification.Name("MrkDiff.settingsChanged")
+    static let textOptionsChanged = Notification.Name("MrkDiff.textOptionsChanged")
 }

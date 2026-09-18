@@ -229,9 +229,11 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     }
 
     /// タブは 4 桁に開く（NSTextField はタブ幅を持たないので、開かないと詰まって見える）。
+    /// `Settings.showInvisibles` が立っていれば、開いたタブの頭を `→`、スペースを `·` にする
+    /// ── どちらも幅は変えない（1 文字 → 1 文字）ので、下の行内ハイライトの位置計算に影響しない。
     private func line(_ text: String?, ranges: [Range<Int>]) -> NSAttributedString {
         guard let text else { return NSAttributedString(string: "") }
-        let out = NSMutableAttributedString(string: text.replacingOccurrences(of: "\t", with: "    "),
+        let out = NSMutableAttributedString(string: Self.displayText(text),
                                             attributes: [.font: font, .foregroundColor: Settings.text])
         guard !ranges.isEmpty, !text.contains("\t") else { return out }
         // 範囲は Character 単位（CharDiff の約束）。NSString の UTF-16 の位置へ写す。
@@ -244,6 +246,14 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             out.addAttribute(.backgroundColor, value: Tint.inline, range: NSRange(location: start, length: len))
         }
         return out
+    }
+
+    /// タブを 4 桁に開く。不可視文字表示が立っていれば、開いたタブの頭を `→`、
+    /// スペースを `·` に置き換える（見た目だけ ── ハイライトの位置計算より前に呼ぶ）。
+    private static func displayText(_ text: String) -> String {
+        guard Settings.showInvisibles else { return text.replacingOccurrences(of: "\t", with: "    ") }
+        return text.replacingOccurrences(of: "\t", with: "→   ")
+                   .replacingOccurrences(of: " ", with: "·")
     }
 }
 

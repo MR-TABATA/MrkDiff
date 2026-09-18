@@ -12,6 +12,9 @@ final class PreferencesWindowController: NSWindowController {
     private let tolerance = NSSlider(value: 0, minValue: 0, maxValue: 64, target: nil, action: nil)
     private let toleranceLabel = NSTextField(labelWithString: "")
     private let highlight = NSButton(checkboxWithTitle: S.highlightDifferences, target: nil, action: nil)
+    private let ignoreWhitespace = NSButton(checkboxWithTitle: S.prefsIgnoreWhitespace, target: nil, action: nil)
+    private let showInvisibles = NSButton(checkboxWithTitle: S.prefsShowInvisibles, target: nil, action: nil)
+    private let forceTextField = NSTextField()
     private let themePopup = NSPopUpButton()
     private let sample = NSTextField(labelWithString: "AaBbYy 0123 ()=>{} 日本語ログ")
     private let customText = NSColorWell()
@@ -25,7 +28,7 @@ final class PreferencesWindowController: NSWindowController {
     private let hexEditorReset = NSButton(title: S.prefsResetEditor, target: nil, action: nil)
 
     init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 470),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 580),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = S.prefsTitle
         window.isReleasedWhenClosed = false
@@ -54,6 +57,9 @@ final class PreferencesWindowController: NSWindowController {
         tolerance.integerValue = Settings.imageTolerance
         toleranceLabel.stringValue = Settings.imageTolerance == 0 ? S.toleranceExact : "±\(Settings.imageTolerance)"
         highlight.state = Settings.imageHighlight ? .on : .off
+        ignoreWhitespace.state = Settings.ignoreWhitespace ? .on : .off
+        showInvisibles.state = Settings.showInvisibles ? .on : .off
+        forceTextField.stringValue = Settings.forceTextExtensionsRaw
         themePopup.selectItem(at: ThemePreset.allCases.firstIndex(of: Theme.preset) ?? 0)
         let t = Theme.current()
         sample.textColor = t.text
@@ -92,6 +98,9 @@ final class PreferencesWindowController: NSWindowController {
         toleranceLabel.stringValue = Settings.imageTolerance == 0 ? S.toleranceExact : "±\(Settings.imageTolerance)"
     }
     @objc private func highlightChanged(_ s: NSButton) { Settings.imageHighlight = s.state == .on }
+    @objc private func ignoreWhitespaceChanged(_ s: NSButton) { Settings.ignoreWhitespace = s.state == .on }
+    @objc private func showInvisiblesChanged(_ s: NSButton) { Settings.showInvisibles = s.state == .on }
+    @objc private func forceTextChanged(_ s: NSTextField) { Settings.forceTextExtensionsRaw = s.stringValue }
 
     @objc private func chooseEditorTapped() {
         guard let window else { return }
@@ -169,6 +178,11 @@ final class PreferencesWindowController: NSWindowController {
         toleranceLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         toleranceLabel.widthAnchor.constraint(equalToConstant: 64).isActive = true
         highlight.target = self; highlight.action = #selector(highlightChanged(_:))
+        ignoreWhitespace.target = self; ignoreWhitespace.action = #selector(ignoreWhitespaceChanged(_:))
+        showInvisibles.target = self; showInvisibles.action = #selector(showInvisiblesChanged(_:))
+        forceTextField.placeholderString = S.prefsForceTextPlaceholder
+        forceTextField.target = self; forceTextField.action = #selector(forceTextChanged(_:))
+        forceTextField.widthAnchor.constraint(equalToConstant: 220).isActive = true
 
         editorChoose.target = self; editorChoose.action = #selector(chooseEditorTapped)
         editorReset.target = self; editorReset.action = #selector(resetEditorTapped)
@@ -199,6 +213,9 @@ final class PreferencesWindowController: NSWindowController {
             [NSGridCell.emptyContentView, highlight],
             [label(S.prefsTextEditor), editorRow],
             [label(S.prefsHexEditor), hexEditorRow],
+            [NSGridCell.emptyContentView, ignoreWhitespace],
+            [NSGridCell.emptyContentView, showInvisibles],
+            [label(S.prefsForceText), forceTextField],
         ])
         grid.rowSpacing = 12
         grid.columnSpacing = 12
