@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 final class PreferencesWindowController: NSWindowController {
 
     private let fontSize = NSPopUpButton()
+    private let fontName = NSPopUpButton()
     private let bytesPerRow = NSPopUpButton()
     private let imageMode = NSPopUpButton()
     private let tolerance = NSSlider(value: 0, minValue: 0, maxValue: 64, target: nil, action: nil)
@@ -24,7 +25,7 @@ final class PreferencesWindowController: NSWindowController {
     private let hexEditorReset = NSButton(title: S.prefsResetEditor, target: nil, action: nil)
 
     init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 440),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 470),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = S.prefsTitle
         window.isReleasedWhenClosed = false
@@ -43,6 +44,9 @@ final class PreferencesWindowController: NSWindowController {
 
     private func load() {
         fontSize.selectItem(withTitle: "\(Int(Settings.fontSize))")
+        fontName.selectItem(withTitle: Settings.fontName ?? S.prefsSystemDefault)
+        if fontName.indexOfSelectedItem < 0 { fontName.selectItem(at: 0) }
+        sample.font = Settings.font(weight: .regular)
         bytesPerRow.selectItem(withTitle: "\(Settings.bytesPerRow)")
         let modeIndex: Int
         switch Settings.imageMode { case .sideBySide: modeIndex = 0; case .onion: modeIndex = 1; case .swipe: modeIndex = 2 }
@@ -70,7 +74,15 @@ final class PreferencesWindowController: NSWindowController {
     @objc private func customTextPicked(_ w: NSColorWell) { Theme.setCustom(text: w.color); load() }
     @objc private func customBackgroundPicked(_ w: NSColorWell) { Theme.setCustom(background: w.color); load() }
 
-    @objc private func fontSizeChanged(_ s: NSPopUpButton) { Settings.fontSize = CGFloat(Int(s.titleOfSelectedItem ?? "11") ?? 11) }
+    @objc private func fontSizeChanged(_ s: NSPopUpButton) {
+        Settings.fontSize = CGFloat(Int(s.titleOfSelectedItem ?? "11") ?? 11)
+        sample.font = Settings.font(weight: .regular)
+    }
+    @objc private func fontNameChanged(_ s: NSPopUpButton) {
+        let title = s.titleOfSelectedItem
+        Settings.fontName = (title == nil || title == S.prefsSystemDefault) ? nil : title
+        sample.font = Settings.font(weight: .regular)
+    }
     @objc private func bytesPerRowChanged(_ s: NSPopUpButton) { Settings.bytesPerRow = Int(s.titleOfSelectedItem ?? "16") ?? 16 }
     @objc private func imageModeChanged(_ s: NSPopUpButton) {
         Settings.imageMode = [ImageCanvas.Mode.sideBySide, .onion, .swipe][max(0, s.indexOfSelectedItem)]
@@ -144,6 +156,9 @@ final class PreferencesWindowController: NSWindowController {
         customRow.orientation = .horizontal; customRow.spacing = 6
         for size in Settings.fontSizes { fontSize.addItem(withTitle: "\(Int(size))") }
         fontSize.target = self; fontSize.action = #selector(fontSizeChanged(_:))
+        fontName.addItem(withTitle: S.prefsSystemDefault)
+        for name in Settings.fontNames { fontName.addItem(withTitle: name) }
+        fontName.target = self; fontName.action = #selector(fontNameChanged(_:))
         for n in Settings.bytesPerRowChoices { bytesPerRow.addItem(withTitle: "\(n)") }
         bytesPerRow.target = self; bytesPerRow.action = #selector(bytesPerRowChanged(_:))
         for t in [S.modeSideBySide, S.modeOnion, S.modeSwipe] { imageMode.addItem(withTitle: t) }
@@ -176,6 +191,7 @@ final class PreferencesWindowController: NSWindowController {
             [label(S.prefsTheme), themePopup],
             [NSGridCell.emptyContentView, sample],
             [NSGridCell.emptyContentView, customRow],
+            [label(S.prefsFontName), fontName],
             [label(S.prefsFontSize), fontSize],
             [label(S.prefsBytesPerRow), bytesPerRow],
             [label(S.prefsImageMode), imageMode],

@@ -8,6 +8,7 @@ enum Settings {
 
     enum Key {
         static let fontSize = "fontSize"
+        static let fontName = "fontName"
         static let bytesPerRow = "bytesPerRow"
         static let imageMode = "imageMode"
         static let imageTolerance = "imageTolerance"
@@ -29,6 +30,29 @@ enum Settings {
         set { d.set(Double(newValue), forKey: Key.fontSize); changed() }
     }
     static let fontSizes: [CGFloat] = [10, 11, 12, 13, 14, 16]
+
+    /// 表のフォント（ファミリ名）。nil ＝ システムの既定の等幅フォント。
+    static var fontName: String? {
+        get { d.string(forKey: Key.fontName) }
+        set {
+            if let newValue { d.set(newValue, forKey: Key.fontName) } else { d.removeObject(forKey: Key.fontName) }
+            changed()
+        }
+    }
+
+    /// インストール済みの等幅フォント名。設定の窓の一覧に出す。
+    static var fontNames: [String] {
+        Array(Set(NSFontManager.shared.availableFontNames(with: .fixedPitchFontMask) ?? [])).sorted()
+    }
+
+    /// 表に使うフォント。`fontName` が未設定・消えたフォントならシステムの既定（等幅）に戻る。
+    static func font(weight: NSFont.Weight = .regular) -> NSFont {
+        if let name = fontName, let base = NSFont(name: name, size: fontSize) {
+            guard weight == .bold else { return base }
+            return NSFontManager.shared.convert(base, toHaveTrait: .boldFontMask)
+        }
+        return .monospacedSystemFont(ofSize: fontSize, weight: weight)
+    }
 
     /// Hex の 1 行のバイト数。
     static var bytesPerRow: Int {

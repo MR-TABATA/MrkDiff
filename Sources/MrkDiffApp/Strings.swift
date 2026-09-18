@@ -26,6 +26,7 @@ enum S {
     static let prefsCustomText  = t("文字", "Text")
     static let prefsCustomBackground = t("背景", "Background")
     static let prefsFontSize    = t("表の文字の大きさ:", "Table font size:")
+    static let prefsFontName    = t("表のフォント:", "Table font:")
     static let prefsBytesPerRow = t("Hex の 1 行のバイト数:", "Hex bytes per row:")
     static let prefsImageMode   = t("画像を開いたときの見方:", "Image view on open:")
     static let prefsImageTolerance = t("画像のしきい値の初期値:", "Image tolerance on open:")

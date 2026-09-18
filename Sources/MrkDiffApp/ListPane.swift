@@ -32,7 +32,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     private var currentSpot: Int?
     private var selectingProgrammatically = false
 
-    private var font = NSFont.monospacedSystemFont(ofSize: Settings.fontSize, weight: .regular)
+    private var font = Settings.font(weight: .regular)
 
     enum Column: String, CaseIterable { case status, path }
 
@@ -75,7 +75,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     }
 
     private func applySettings() {
-        font = .monospacedSystemFont(ofSize: Settings.fontSize, weight: .regular)
+        font = Settings.font(weight: .regular)
         tableView.rowHeight = (Settings.fontSize * 1.6).rounded()
         tableView.backgroundColor = Settings.background ?? .controlBackgroundColor
         tableView.usesAlternatingRowBackgroundColors = false

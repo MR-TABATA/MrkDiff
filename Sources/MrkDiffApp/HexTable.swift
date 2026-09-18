@@ -19,8 +19,8 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     /// 自分で選択を動かしているあいだ true（利用者のクリックと区別する）。
     private var selectingProgrammatically = false
 
-    private var font = NSFont.monospacedSystemFont(ofSize: Settings.fontSize, weight: .regular)
-    private var boldFont = NSFont.monospacedSystemFont(ofSize: Settings.fontSize, weight: .bold)
+    private var font = Settings.font(weight: .regular)
+    private var boldFont = Settings.font(weight: .bold)
     /// 違うバイトの地。赤ではなく金 ── アイコンと同じ色で「ここ」を指す。
     private static let differsBackground = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.35)
     private static let missingColor = NSColor.tertiaryLabelColor
@@ -74,11 +74,11 @@ final class HexTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         scrollView.borderType = .noBorder
     }
 
-    /// 設定（文字の大きさ・1 行のバイト数）を表に反映する。比べ直さない。
+    /// 設定（フォント・文字の大きさ・1 行のバイト数）を表に反映する。比べ直さない。
     private func applySettings() {
         let size = Settings.fontSize
-        font = .monospacedSystemFont(ofSize: size, weight: .regular)
-        boldFont = .monospacedSystemFont(ofSize: size, weight: .bold)
+        font = Settings.font(weight: .regular)
+        boldFont = Settings.font(weight: .bold)
         if rows.bytesPerRow != Settings.bytesPerRow { rows = rows.with(bytesPerRow: Settings.bytesPerRow) }
         let charWidth = ("0" as NSString).size(withAttributes: [.font: font]).width
         for col in tableView.tableColumns {

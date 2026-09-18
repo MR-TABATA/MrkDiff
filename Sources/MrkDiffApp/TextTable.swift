@@ -23,7 +23,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     private var currentSpot: Int?
     private var selectingProgrammatically = false
 
-    private var font = NSFont.monospacedSystemFont(ofSize: Settings.fontSize, weight: .regular)
+    private var font = Settings.font(weight: .regular)
     private static let numberWidth: CGFloat = 56
 
     /// 色。地は薄く、行内の変わった範囲だけ濃く。
@@ -79,7 +79,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     }
 
     private func applySettings() {
-        font = .monospacedSystemFont(ofSize: Settings.fontSize, weight: .regular)
+        font = Settings.font(weight: .regular)
         tableView.rowHeight = (Settings.fontSize * 1.6).rounded()
         // 背景色。指定があれば縞をやめて一色に（縞は色を持たない前提の飾り）。
         if let bg = Settings.background {
