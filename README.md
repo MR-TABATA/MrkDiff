@@ -37,6 +37,7 @@ MrLicense  (private,      ../MrLicense) ──┴─→ MrkDiffApp (library) ─
 | `Sources/MrkDiffApp/LicenseWindowController.swift` | キー入力 UI（MrkEditor の写し） |
 | `scripts/make_app.sh` | `MrkDiff Hex.app` を包む（`debug` / `release`） |
 | `scripts/make_dmg.sh` | release ビルド → `.app` → 配布用 `.dmg`。既定は ad-hoc 署名 |
+| `scripts/release.sh` | テスト・署名・公証・GitHub/Polar・LP/README・tag/push をまとめたリリース |
 | `CHANGELOG.md` | 版ごとの記録（非公開・自分たち用） |
 
 ## 動かす
@@ -51,6 +52,27 @@ swift test
 Developer ID 証明書を SHA-1 ハッシュで指定し、`NOTARY_PROFILE=mrkdiff` で公証する。
 公開先は `MR-TABATA/MrkAppRelease`、タグは `mrkdiff-hex-v<version>`、成果物名は
 `MrkDiff-Hex-<version>.dmg`。1.0.0 は app・DMG とも公証・staple・Gatekeeper 検証済み。
+
+### リリース
+
+版番号は `VERSION` が唯一の正本。新しい版の節を `CHANGELOG.md` に書き、アプリ側・公開
+LP側・配布側の3 repoをcleanな`main`にしてから、まず事前検査する。
+
+```sh
+sh scripts/release.sh 1.0.1
+```
+
+これは何も変更しない。表示された問題を直した後、PolarのOrganization Access Tokenを
+環境変数に入れて公開する（`products:read`、`benefits:read/write`、`files:write` が必要）。
+
+```sh
+POLAR_ACCESS_TOKEN=... sh scripts/release.sh 1.0.1 --publish
+```
+
+上の1回でテスト、universal build、Developer ID署名、公証、DMG公開、Polarの購入者用
+ファイル差し替え、日英LP・各README更新、コミット、source tag、3 repoのpush、公開URL検証
+まで行う。Polar側を意図的に触らない版だけは末尾に`--skip-polar`を付ける。外へ公開せず
+URL等の変更内容だけ先に確認する場合は`--prepare`を使う。
 
 バンドル ID は `com.aaedit.MrkDiff`。Keychain のサービス名は `com.aaedit.MrkDiff.license`。
 
