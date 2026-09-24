@@ -16,6 +16,13 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     private let labelB = NSTextField(labelWithString: S.right)
     private let summary = NSTextField(labelWithString: "")
     private let hint = NSTextField(labelWithString: S.dropHint)
+    private let hintAlt = NSTextField(labelWithString: S.dropHintAlt)
+    private let hintStack = NSStackView()
+    /// 直近に比べた組。空の窓を実用で埋める（Beyond Compare の Home View と同じ考え方）。
+    private let recentHeader = NSTextField(labelWithString: S.recentHeader)
+    private let recentList = NSStackView()
+    /// hintStack の下敷き。
+    private let hintCard = NSVisualEffectView()
     /// 見出しの地（設定で色を変えられる）。
     private let headerBox = NSView()
     private let spots = SpotList()
@@ -96,6 +103,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         tabs.onSelect = { [weak self] i in self?.activate(i) }
         tabs.onClose = { [weak self] i in self?.closeTab(at: i) }
         reloadTabs()
+        refreshRecents(showing: true)
         applyAccess()
         NotificationCenter.default.addObserver(forName: .accessChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.applyAccess() }
@@ -167,6 +175,32 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             activeIndex = sessions.count - 1
         }
         load(a: a, b: b)
+    }
+
+    /// 一覧を今のディスクの状態に合わせて組み直す。片方だけ待っている（`showing == false`）
+    /// ときは出さない ── いま欲しいのは「もう 1 つ」であって、別の組の再選択ではない。
+    private func refreshRecents(showing: Bool) {
+        recentList.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let entries = showing ? RecentComparisons.all() : []
+        recentHeader.isHidden = entries.isEmpty
+        recentList.isHidden = entries.isEmpty
+        for entry in entries {
+            let a = URL(fileURLWithPath: entry.pathA)
+            let b = URL(fileURLWithPath: entry.pathB)
+            let row = RecentRow(title: "\(a.lastPathComponent)  ↔  \(b.lastPathComponent)")
+            row.onClick = { [weak self] in self?.openRecent(entry, a: a, b: b) }
+            recentList.addArrangedSubview(row)
+        }
+    }
+
+    private func openRecent(_ entry: RecentComparisons.Entry, a: URL, b: URL) {
+        guard FileManager.default.fileExists(atPath: a.path), FileManager.default.fileExists(atPath: b.path) else {
+            NSSound.beep()
+            RecentComparisons.remove(entry)
+            refreshRecents(showing: true)
+            return
+        }
+        openNewComparison(a: a, b: b)
     }
 
     private func activate(_ i: Int) {
@@ -385,6 +419,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         session.pane = pane
         session.loadError = nil
         session.summaryText = pane.summary
+        if let a = session.urlA, let b = session.urlB { RecentComparisons.record(a, b) }
         if sizeA > 0 || sizeB > 0 {
             session.labelAText += "  (\(S.fmt(sizeA)) B)"
             session.labelBText += "  (\(S.fmt(sizeB)) B)"
@@ -411,13 +446,18 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                 pane.view.topAnchor.constraint(equalTo: paneHost.topAnchor),
                 pane.view.bottomAnchor.constraint(equalTo: paneHost.bottomAnchor),
             ])
-            hint.isHidden = true
+            hintStack.isHidden = true
+            hintCard.isHidden = true
             spots.titles = pane.spotTitles
         } else {
-            hint.stringValue = session.pendingA != nil
+            let waitingForSecond = session.pendingA != nil
+            hint.stringValue = waitingForSecond
                 ? S.t("もう 1 つをドロップ（右）", "Drop the other file (right)")
                 : S.dropHint
-            hint.isHidden = false
+            hintAlt.isHidden = waitingForSecond
+            hintStack.isHidden = false
+            hintCard.isHidden = false
+            refreshRecents(showing: !waitingForSecond)
             spots.titles = []
         }
         labelA.stringValue = session.labelAText
@@ -677,8 +717,28 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         summary.font = .systemFont(ofSize: 12)
         summary.textColor = .secondaryLabelColor
         hint.font = .systemFont(ofSize: 13)
-        hint.textColor = .tertiaryLabelColor
+        hint.textColor = .secondaryLabelColor
         hint.alignment = .center
+        hintAlt.font = .systemFont(ofSize: 11)
+        hintAlt.textColor = .tertiaryLabelColor
+        hintAlt.alignment = .center
+        recentHeader.font = .systemFont(ofSize: 11, weight: .semibold)
+        recentHeader.textColor = .tertiaryLabelColor
+        recentHeader.alignment = .center
+        recentList.orientation = .vertical
+        recentList.alignment = .centerX
+        recentList.spacing = 3
+        let recentBlock = NSStackView(views: [recentHeader, recentList])
+        recentBlock.orientation = .vertical
+        recentBlock.alignment = .centerX
+        recentBlock.spacing = 8
+        recentBlock.edgeInsets = NSEdgeInsets(top: 18, left: 0, bottom: 0, right: 0)
+        hintStack.orientation = .vertical
+        hintStack.alignment = .centerX
+        hintStack.spacing = 6
+        hintStack.addArrangedSubview(hint)
+        hintStack.addArrangedSubview(hintAlt)
+        hintStack.addArrangedSubview(recentBlock)
 
         let names = NSStackView(views: [labelA, labelB])
         names.orientation = .horizontal
@@ -724,8 +784,15 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         root.spacing = 0
         root.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(root)
-        content.addSubview(hint)
-        hint.translatesAutoresizingMaskIntoConstraints = false
+        hintCard.material = .popover
+        hintCard.blendingMode = .withinWindow
+        hintCard.state = .active
+        hintCard.wantsLayer = true
+        hintCard.layer?.cornerRadius = 16
+        hintCard.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(hintCard)
+        content.addSubview(hintStack)
+        hintStack.translatesAutoresizingMaskIntoConstraints = false
 
         // 左のタブ一覧（開いている比較。MRDown / MrEditor と同じ、左サイドバーの形）。
         tabs.scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -758,8 +825,12 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             headerBox.widthAnchor.constraint(equalTo: root.widthAnchor),
             summaryRow.widthAnchor.constraint(equalTo: header.widthAnchor, constant: -32),
             split.widthAnchor.constraint(equalTo: root.widthAnchor),
-            hint.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            hint.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            hintStack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            hintStack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            hintCard.leadingAnchor.constraint(equalTo: hintStack.leadingAnchor, constant: -28),
+            hintCard.trailingAnchor.constraint(equalTo: hintStack.trailingAnchor, constant: 28),
+            hintCard.topAnchor.constraint(equalTo: hintStack.topAnchor, constant: -18),
+            hintCard.bottomAnchor.constraint(equalTo: hintStack.bottomAnchor, constant: 18),
         ])
     }
 }
@@ -817,6 +888,43 @@ final class SpotList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         guard !suppress, tableView.selectedRow >= 0 else { return }
         onSelect?(tableView.selectedRow)
     }
+}
+
+/// 最近の比較、1 行分。押すとその組を開き直す。
+final class RecentRow: NSButton {
+    var onClick: (() -> Void)?
+
+    init(title: String) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 0, height: 0))
+        isBordered = false
+        setButtonType(.momentaryChange)
+        font = .systemFont(ofSize: 12)
+        cell?.lineBreakMode = .byTruncatingMiddle
+        setAttributed(title, hovering: false)
+        target = self
+        action = #selector(tapped)
+        let trackingOptions: NSTrackingArea.Options = [.mouseEnteredAndExited, .inVisibleRect, .activeInKeyWindow]
+        addTrackingArea(NSTrackingArea(rect: NSRect.zero, options: trackingOptions, owner: self, userInfo: nil))
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
+
+    private func setAttributed(_ title: String, hovering: Bool) {
+        attributedTitle = NSAttributedString(string: title, attributes: [
+            .font: NSFont.systemFont(ofSize: 12),
+            .foregroundColor: hovering ? NSColor.labelColor : NSColor.secondaryLabelColor,
+            .underlineStyle: hovering ? NSUnderlineStyle.single.rawValue : 0,
+        ])
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        setAttributed(attributedTitle.string, hovering: true)
+        NSCursor.pointingHand.set()
+    }
+    override func mouseExited(with event: NSEvent) {
+        setAttributed(attributedTitle.string, hovering: false)
+    }
+
+    @objc private func tapped() { onClick?() }
 }
 
 /// ファイルのドロップを受ける地。組がもうあるときは、左右どちらの半分に落とすかを示す。

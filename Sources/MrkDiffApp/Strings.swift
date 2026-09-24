@@ -82,6 +82,8 @@ enum S {
     // MARK: - 窓
 
     static let dropHint         = t("ここに 2 つのファイルをドロップ", "Drop two files here")
+    static let dropHintAlt      = t("または ⌘O で選ぶ", "or press ⌘O to choose")
+    static let recentHeader     = t("最近の比較", "Recent comparisons")
     static let closeTab         = t("このタブを閉じる", "Close Tab")
     static let newTabTitle      = t("新規", "New")
     static let openTitle        = t("比べる 2 つのファイルを選ぶ", "Choose the two files to compare")
