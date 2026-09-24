@@ -47,8 +47,10 @@ open -n ".build/MrkDiff Hex.app" --args a.bin b.bin
 swift test
 ```
 
-配布用（universal・.dmg）は `sh scripts/make_dmg.sh`。既定は ad-hoc 署名で、
-正式配布（Developer ID 署名＋公証）はスクリプト冒頭の注記どおり `SIGN_IDENTITY` / `NOTARY_PROFILE` を渡す。
+配布用（universal・.dmg）は `sh scripts/make_dmg.sh`。正式配布は有効期限が長い方の
+Developer ID 証明書を SHA-1 ハッシュで指定し、`NOTARY_PROFILE=mrkdiff` で公証する。
+公開先は `MR-TABATA/MrkAppRelease`、タグは `mrkdiff-hex-v<version>`、成果物名は
+`MrkDiff-Hex-<version>.dmg`。1.0.0 は app・DMG とも公証・staple・Gatekeeper 検証済み。
 
 バンドル ID は `com.aaedit.MrkDiff`。Keychain のサービス名は `com.aaedit.MrkDiff.license`。
 
@@ -96,8 +98,10 @@ LP（`../MrDiff` の `docs/index.*.html` の `#hex` 節）と `LicenseConfig.shi
 （アプリ内の「購入」ボタン）から同じリンクを指す。2026-09-24、¥0 で通ってしまう不具合が
 直っていることを実チェックアウトで確認した上で LP の Hex 節を main へ統合済み。
 
+14 日間無料で試す DMG:
+https://github.com/MR-TABATA/MrkAppRelease/releases/download/mrkdiff-hex-v1.0.0/MrkDiff-Hex-1.0.0.dmg
+
 ## 未決
 
 - 大容量（1 GB 級）。NSTableView の行数の限界を越えるので、行を自前で描く段が要る
 - 画像の「違いの塊」の一覧（いまは最初の 1 点だけ。塊にまとめるのは判定側の仕事で、まだ無い）
-- Developer ID 署名＋公証（いまは ad-hoc のみ。初回は右クリック →「開く」が要る）

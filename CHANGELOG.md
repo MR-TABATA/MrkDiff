@@ -17,5 +17,5 @@
   Hex／バイナリは設定必須（未設定ならボタンごとグレーアウト）
 - **左のタブ** — 開いている比較をタブで切り替え（1 ウインドウに複数）。⌘N は新ウインドウ
 - 14 日の試用。ライセンスは Polar.sh・買い切り $39・Mac 2 台・更新無期限
-- 配布は universal（arm64 + x86_64）。**ad-hoc 署名のみ**（Developer ID 署名＋公証はまだ。
-  `scripts/make_dmg.sh` の注記を参照）
+- 配布は universal（arm64 + x86_64）。Developer ID 署名＋Apple 公証済み。app と DMG の
+  両方に公証チケットを staple し、Gatekeeper で `Notarized Developer ID` を確認
