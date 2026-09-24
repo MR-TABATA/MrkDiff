@@ -36,6 +36,12 @@ clean_repo() {
         echo "not on main: $repo" >&2; exit 1
     }
 }
+main_repo() {
+    repo="$1"
+    [ "$(git -C "$repo" branch --show-current)" = "main" ] || {
+        echo "not on main: $repo" >&2; exit 1
+    }
+}
 release_notes() {
     awk -v version="$VERSION" '
         $0 ~ "^## v" version "([[:space:]]|$)" { found=1; next }
@@ -43,13 +49,37 @@ release_notes() {
         found { print }
     ' "$ROOT/CHANGELOG.md"
 }
+generated_notes() {
+    previous_tag="$(git -C "$ROOT" tag --list 'v[0-9]*' --sort=-version:refname | head -1)"
+    if [ -n "$previous_tag" ]; then
+        git -C "$ROOT" log "$previous_tag..HEAD" --format='- %s' -- Sources \
+            | awk '!seen[$0]++'
+    else
+        git -C "$ROOT" log --format='- %s' -- Sources | awk '!seen[$0]++'
+    fi
+}
+create_changelog_entry() {
+    notes="$1"
+    output="$(mktemp)"
+    today="$(date '+%Y-%m-%d')"
+    awk -v version="$VERSION" -v today="$today" -v notes="$notes" '
+        BEGIN {
+            while ((getline line < notes) > 0) body = body line ORS
+            close(notes)
+        }
+        !inserted && /^## / {
+            printf "## v%s — %s\n\n%s\n", version, today, body
+            inserted=1
+        }
+        { print }
+    ' "$ROOT/CHANGELOG.md" > "$output"
+    mv "$output" "$ROOT/CHANGELOG.md"
+}
 
 for tool in git gh jq curl openssl swift xcrun codesign spctl; do need "$tool"; done
-for repo in "$ROOT" "$PUBLIC_ROOT" "$RELEASE_ROOT"; do clean_repo "$repo"; done
-grep -Eq "^## v$VERSION([[:space:]]|$)" "$ROOT/CHANGELOG.md" || {
-    echo "Add release notes headed '## v$VERSION — YYYY-MM-DD' to CHANGELOG.md first." >&2
-    exit 1
-}
+for repo in "$ROOT" "$PUBLIC_ROOT" "$RELEASE_ROOT"; do main_repo "$repo"; done
+clean_repo "$PUBLIC_ROOT"
+clean_repo "$RELEASE_ROOT"
 security find-identity -v -p codesigning | grep -Fq "$SIGN_IDENTITY" || {
     echo "Developer ID certificate not found: $SIGN_IDENTITY" >&2; exit 1
 }
@@ -57,6 +87,8 @@ xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null
 
 if [ "$MODE" = "--check" ]; then
     echo "Preflight OK for $PRODUCT_NAME $VERSION"
+    echo "Release notes will be generated from source commits since the previous version:"
+    generated_notes
     echo "No files changed. Run '$0 $VERSION --publish' to release."
     exit 0
 fi
@@ -67,7 +99,10 @@ if [ "$MODE" = "--prepare" ]; then
     exit 0
 fi
 
-gh auth status -h github.com >/dev/null
+if ! gh auth status -h github.com >/dev/null 2>&1; then
+    echo ">> GitHub login"
+    gh auth login --hostname github.com --git-protocol https --web
+fi
 [ -n "${POLAR_ACCESS_TOKEN:-}" ] || POLAR_ACCESS_TOKEN="$(security find-generic-password -w -a "$USER" -s "$POLAR_KEYCHAIN_SERVICE" 2>/dev/null || true)"
 export POLAR_ACCESS_TOKEN
 [ "$SKIP_POLAR" -eq 1 ] || [ -n "${POLAR_ACCESS_TOKEN:-}" ] || {
@@ -84,16 +119,32 @@ gh release view "$TAG" --repo "$RELEASE_REPOSITORY" >/dev/null 2>&1 && {
 
 echo ">> Tests"
 swift test --package-path "$ROOT"
+
+if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
+    echo ">> Commit application changes"
+    git -C "$ROOT" add -A
+    git -C "$ROOT" commit -m "$PRODUCT_NAME $VERSION の変更"
+fi
+
+notes_file="$(mktemp)"
+trap 'rm -f "$notes_file"' EXIT HUP INT TERM
+if grep -Eq "^## v$VERSION([[:space:]]|$)" "$ROOT/CHANGELOG.md"; then
+    release_notes > "$notes_file"
+else
+    generated_notes > "$notes_file"
+    [ -s "$notes_file" ] || printf '%s\n' '- Maintenance update' > "$notes_file"
+    create_changelog_entry "$notes_file"
+fi
+[ -s "$notes_file" ] || { echo "release notes are empty" >&2; exit 1; }
+
+echo ">> Release notes"
+cat "$notes_file"
+
 echo ">> Signed and notarized DMG"
 SIGN_IDENTITY="$SIGN_IDENTITY" NOTARY_PROFILE="$NOTARY_PROFILE" VERSION="$VERSION" \
     sh "$ROOT/scripts/make_dmg.sh"
 [ -f "$DMG" ] || { echo "DMG was not created: $DMG" >&2; exit 1; }
 cp "$DMG" "$PUBLISH_DMG"
-
-notes_file="$(mktemp)"
-trap 'rm -f "$notes_file"' EXIT HUP INT TERM
-release_notes > "$notes_file"
-[ -s "$notes_file" ] || { echo "release notes are empty" >&2; exit 1; }
 
 echo ">> Update version references"
 sh "$ROOT/scripts/update_release_refs.sh" "$VERSION"

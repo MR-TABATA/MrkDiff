@@ -55,14 +55,15 @@ Developer ID 証明書を SHA-1 ハッシュで指定し、`NOTARY_PROFILE=mrkdi
 
 ### リリース
 
-版番号は `VERSION` が唯一の正本。新しい版の節を `CHANGELOG.md` に書き、アプリ側・公開
-LP側・配布側の3 repoをcleanな`main`にしてから、まず事前検査する。
+版番号は `VERSION` が唯一の正本。公開LP側・配布側をcleanな`main`にして実行する。
+アプリ側の未コミット変更はテスト成功後に自動コミットし、前回tag以降のソース変更から
+CHANGELOGとGitHub Release notesを自動生成する。GitHubの認証が切れていればブラウザ認証も開く。
 
 ```sh
 sh scripts/release.sh 1.0.1
 ```
 
-これは何も変更しない。表示された問題を直した後、PolarのOrganization Access Tokenを
+事前検査は任意で、何も変更しない。本番実行の中でも同じ検査を行う。最初の一度だけPolarのOrganization Access Tokenを
 一度だけKeychainへ保存する（`products:read`、`benefits:read/write`、`files:write` が必要）。
 
 ```sh
