@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
     private var windows: [MainWindowController] = []
     private let license = LicenseController()
     private var preferences: PreferencesWindowController?
+    private var about: AboutWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
@@ -108,6 +109,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
 
     @objc private func openLicense(_ sender: Any?) { license.openWindow() }
 
+    @objc private func openAbout(_ sender: Any?) {
+        let controller = about ?? AboutWindowController()
+        about = controller
+        controller.show()
+    }
+
     @objc private func openPreferences(_ sender: Any?) {
         let p = preferences ?? PreferencesWindowController()
         preferences = p
@@ -119,7 +126,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
 
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: S.menuAbout, action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let about = NSMenuItem(title: S.menuAbout, action: #selector(openAbout(_:)), keyEquivalent: "")
+        about.target = self
+        appMenu.addItem(about)
         appMenu.addItem(.separator())
         let prefs = NSMenuItem(title: S.menuPreferences, action: #selector(openPreferences(_:)), keyEquivalent: ",")
         prefs.target = self
