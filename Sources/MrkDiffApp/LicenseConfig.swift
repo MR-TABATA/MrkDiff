@@ -30,7 +30,7 @@ public struct LicenseConfig: Sendable {
         return LicenseConfig(
             polarOrganizationId: env["MRKDIFF_POLAR_ORG"] ?? "a9b883b2-ed88-4734-adf2-71e02acb99d6",
             polarEnvironment: env["MRKDIFF_POLAR_ENV"] == "sandbox" ? .sandbox : .production,
-            purchaseURL: URL(string: "https://buy.polar.sh/polar_cl_vrDLOzK0OkerLsPwzobzx3YM5AwjKWV1fdpU80VIwgd"),
+            purchaseURL: URL(string: "https://buy.polar.sh/polar_cl_d6KBxOv3nFDqlc4iAShXcvyKOuoYhbFmG0kqY18zYj3"),
             keychainService: "com.aaedit.MrkDiff.license",
             recordSecret: SymmetricKey(data: Data(base64Encoded: Self.secretBase64)!)
         )

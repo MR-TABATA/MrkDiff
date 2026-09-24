@@ -87,10 +87,17 @@ Hex の 1 行のバイト数（8 / 16 / 32）、画像を開いたときの見�
 鍵を入れれば戻る。始まりの時刻は Keychain に署名付きで置く（`Trial.swift`）。
 試用切れの画面は `MRKDIFF_TRIAL_DAYS_AGO=20 open -a "MrkDiff Hex"`（debug ビルドのみ）。
 
+## 購入
+
+$39、買い切り、Mac 2 台、アップデート無期限。Checkout Link:
+https://buy.polar.sh/polar_cl_d6KBxOv3nFDqlc4iAShXcvyKOuoYhbFmG0kqY18zYj3
+
+LP（`../MrDiff` の `docs/index.*.html` の `#hex` 節）と `LicenseConfig.shipping.purchaseURL`
+（アプリ内の「購入」ボタン）から同じリンクを指す。2026-09-24、¥0 で通ってしまう不具合が
+直っていることを実チェックアウトで確認した上で LP の Hex 節を main へ統合済み。
+
 ## 未決
 
 - 大容量（1 GB 級）。NSTableView の行数の限界を越えるので、行を自前で描く段が要る
 - 画像の「違いの塊」の一覧（いまは最初の 1 点だけ。塊にまとめるのは判定側の仕事で、まだ無い）
 - Developer ID 署名＋公証（いまは ad-hoc のみ。初回は右クリック →「開く」が要る）
-- LP の Hex 節は `hex-lp-pending-price-fix` ブランチ（`../MrDiff`）に退避中。
-  Polar の checkout link が ¥0 で通ってしまう不具合が直ったら main へ戻す
