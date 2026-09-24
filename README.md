@@ -37,7 +37,7 @@ MrLicense  (private,      ../MrLicense) ──┴─→ MrkDiffApp (library) ─
 | `Sources/MrkDiffApp/LicenseWindowController.swift` | キー入力 UI（MrkEditor の写し） |
 | `scripts/make_app.sh` | `MrkDiff Hex.app` を包む（`debug` / `release`） |
 | `scripts/make_dmg.sh` | release ビルド → `.app` → 配布用 `.dmg`。既定は ad-hoc 署名 |
-| `scripts/release.sh` | テスト・署名・公証・GitHub/Polar・LP/README・tag/push をまとめたリリース |
+| `scripts/release.sh` | `../MrkAppRelease` の全製品共通リリースエンジンを呼ぶ入口 |
 | `CHANGELOG.md` | 版ごとの記録（非公開・自分たち用） |
 
 ## 動かす
