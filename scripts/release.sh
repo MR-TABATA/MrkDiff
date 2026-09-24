@@ -68,8 +68,12 @@ if [ "$MODE" = "--prepare" ]; then
 fi
 
 gh auth status -h github.com >/dev/null
+[ -n "${POLAR_ACCESS_TOKEN:-}" ] || POLAR_ACCESS_TOKEN="$(security find-generic-password -w -a "$USER" -s "$POLAR_KEYCHAIN_SERVICE" 2>/dev/null || true)"
+export POLAR_ACCESS_TOKEN
 [ "$SKIP_POLAR" -eq 1 ] || [ -n "${POLAR_ACCESS_TOKEN:-}" ] || {
-    echo "POLAR_ACCESS_TOKEN is required (or pass --skip-polar)." >&2; exit 1
+    echo "Polar token not found in the environment or Keychain service $POLAR_KEYCHAIN_SERVICE." >&2
+    echo "Store it once with: security add-generic-password -U -a \"\$USER\" -s \"$POLAR_KEYCHAIN_SERVICE\" -w" >&2
+    exit 1
 }
 git -C "$ROOT" rev-parse -q --verify "refs/tags/$SOURCE_TAG" >/dev/null 2>&1 && {
     echo "source tag already exists: $SOURCE_TAG" >&2; exit 1

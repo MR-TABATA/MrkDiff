@@ -63,10 +63,11 @@ sh scripts/release.sh 1.0.1
 ```
 
 これは何も変更しない。表示された問題を直した後、PolarのOrganization Access Tokenを
-環境変数に入れて公開する（`products:read`、`benefits:read/write`、`files:write` が必要）。
+一度だけKeychainへ保存する（`products:read`、`benefits:read/write`、`files:write` が必要）。
 
 ```sh
-POLAR_ACCESS_TOKEN=... sh scripts/release.sh 1.0.1 --publish
+security add-generic-password -U -a "$USER" -s "com.aaedit.MrkDiff.polar-access-token" -w
+sh scripts/release.sh 1.0.1 --publish
 ```
 
 上の1回でテスト、universal build、Developer ID署名、公証、DMG公開、Polarの購入者用
