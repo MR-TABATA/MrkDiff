@@ -1,0 +1,77 @@
+import Foundation
+
+/// `git config --global` への difftool 登録。**設定ファイルを自分でパース/編集しない**──
+/// git のコマンドに全部やらせるので、書式が変わっても壊れない。
+/// コマンドライン git 本体・Gitfox・GitKraken（いずれも `diff.tool` を見に行く）が対象。
+enum GitConfigTool {
+    static let toolName = "mrkdiff"
+
+    /// 実行ファイルのパスから、`difftool.<name>.cmd` に入れるコマンド文字列を作る。
+    /// スペースを含むパス（`.app` は大抵ある）に対応するため二重引用符で囲む。
+    static func commandString(executablePath: String) -> String {
+        "\"\(executablePath)\" \"$LOCAL\" \"$REMOTE\""
+    }
+
+    /// 見つかった git バイナリのパス。無ければ nil（呼び出し側は書き込みを諦める）。
+    static var gitPath: String? {
+        GitClientDetector.gitCandidatePaths.first { FileManager.default.fileExists(atPath: $0) }
+    }
+
+    /// 今のグローバル設定にある `diff.tool`。未設定なら nil。
+    static func currentDiffTool() -> String? {
+        guard let output = run(["config", "--global", "--get", "diff.tool"]) else { return nil }
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// 自分を `diff.tool` として登録する。git が見つからない・コマンドが失敗したら false。
+    @discardableResult
+    static func register(executablePath: String) -> Bool {
+        guard runChecked(["config", "--global", "diff.tool", toolName]) else { return false }
+        return runChecked(["config", "--global", "difftool.\(toolName).cmd", commandString(executablePath: executablePath)])
+    }
+
+    /// 自分の登録を外す。**自分が登録していたときだけ** `diff.tool` を消す
+    /// （他のツールが後から設定し直していたら、それを消さない）。
+    static func unregister() {
+        if currentDiffTool() == toolName {
+            _ = run(["config", "--global", "--unset", "diff.tool"])
+        }
+        _ = run(["config", "--global", "--remove-section", "difftool.\(toolName)"])
+    }
+
+    // MARK: - 実行
+
+    private static func runChecked(_ args: [String]) -> Bool {
+        guard let git = gitPath else { return false }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: git)
+        p.arguments = args
+        do {
+            try p.run()
+            p.waitUntilExit()
+            return p.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
+    /// 標準出力を返す（失敗や git 未検出なら nil。空文字と未設定を区別しない＝呼び出し側で trim して見る）。
+    private static func run(_ args: [String]) -> String? {
+        guard let git = gitPath else { return nil }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: git)
+        p.arguments = args
+        let stdout = Pipe()
+        p.standardOutput = stdout
+        p.standardError = Pipe()
+        do {
+            try p.run()
+            let data = stdout.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            return String(data: data, encoding: .utf8)
+        } catch {
+            return nil
+        }
+    }
+}

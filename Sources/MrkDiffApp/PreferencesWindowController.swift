@@ -26,9 +26,10 @@ final class PreferencesWindowController: NSWindowController {
     private let hexEditorLabel = NSTextField(labelWithString: "")
     private let hexEditorChoose = NSButton(title: S.prefsChooseEditor, target: nil, action: nil)
     private let hexEditorReset = NSButton(title: S.prefsResetEditor, target: nil, action: nil)
+    private let gitIntegration = GitIntegrationPane()
 
     init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 580),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 620),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = S.prefsTitle
         window.isReleasedWhenClosed = false
@@ -216,6 +217,7 @@ final class PreferencesWindowController: NSWindowController {
             [NSGridCell.emptyContentView, ignoreWhitespace],
             [NSGridCell.emptyContentView, showInvisibles],
             [label(S.prefsForceText), forceTextField],
+            [label(S.prefsGitIntegration), gitIntegration.view],
         ])
         grid.rowSpacing = 12
         grid.columnSpacing = 12

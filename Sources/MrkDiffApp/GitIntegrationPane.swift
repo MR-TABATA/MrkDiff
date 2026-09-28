@@ -1,0 +1,159 @@
+import AppKit
+
+/// 設定画面に埋め込む「Git連携」セクション。検出できたクライアントを 1 行ずつ並べる。
+/// **`PreferencesWindowController` の 1 グリッド行として差し込む**（既存の作りに合わせる）。
+@MainActor
+final class GitIntegrationPane {
+    let view: NSStackView
+    private var rows: [GitClientRow] = []
+
+    init() {
+        let installed = Set(GitClientDetector.installedClients())
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+
+        let clients = GitClient.allCases.filter { installed.contains($0) }
+        for client in clients {
+            let row = GitClientRow(client: client)
+            rows.append(row)
+            stack.addArrangedSubview(row.view)
+        }
+        if clients.isEmpty {
+            stack.addArrangedSubview(NSTextField(labelWithString: S.gitNoClientsFound))
+        }
+        view = stack
+    }
+}
+
+/// 1 クライアント分の行。表示と操作をここに閉じる。
+@MainActor
+private final class GitClientRow: NSObject {
+    let client: GitClient
+    let view: NSStackView
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let actionButton = NSButton(title: "", target: nil, action: nil)
+
+    private var executablePath: String { Bundle.main.executableURL?.path ?? "" }
+    private var bundleIdentifier: String { Bundle.main.bundleIdentifier ?? "com.mr-tabata.MrkDiffHex" }
+    private var towerRegistrar: TowerRegistrar {
+        TowerRegistrar.standard(executablePath: executablePath, bundleIdentifier: bundleIdentifier)
+    }
+
+    init(client: GitClient) {
+        self.client = client
+        let nameLabel = NSTextField(labelWithString: client.displayName)
+        nameLabel.widthAnchor.constraint(equalToConstant: 130).isActive = true
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.widthAnchor.constraint(equalToConstant: 90).isActive = true
+        view = NSStackView(views: [nameLabel, statusLabel, actionButton])
+        view.orientation = .horizontal
+        view.spacing = 8
+        super.init()
+        actionButton.target = self
+        actionButton.action = #selector(tapped)
+        refresh()
+    }
+
+    private func refresh() {
+        switch client.supportLevel {
+        case .unsupported:
+            statusLabel.stringValue = S.gitUnsupported
+            actionButton.isHidden = true
+
+        case .autoGitConfig, .gitConfigPlusManualToggle:
+            let registered = GitConfigTool.currentDiffTool() == GitConfigTool.toolName
+            statusLabel.stringValue = registered ? S.gitRegistered : S.gitNotRegistered
+            actionButton.title = registered ? S.gitUnregisterButton : S.gitRegisterButton
+            actionButton.isHidden = false
+
+        case .autoProprietary:
+            let registered = towerRegistrar.isRegistered
+            statusLabel.stringValue = registered ? S.gitRegistered : S.gitNotRegistered
+            actionButton.title = S.gitRegisterButton
+            actionButton.isHidden = false
+
+        case .instructionsOnly:
+            statusLabel.stringValue = ""
+            actionButton.title = S.gitShowInstructions
+            actionButton.isHidden = false
+        }
+    }
+
+    @objc private func tapped() {
+        switch client.supportLevel {
+        case .autoGitConfig, .gitConfigPlusManualToggle:
+            if GitConfigTool.currentDiffTool() == GitConfigTool.toolName {
+                GitConfigTool.unregister()
+            } else {
+                registerViaGitConfig()
+            }
+            refresh()
+
+        case .autoProprietary:
+            do {
+                try towerRegistrar.register()
+            } catch {
+                alert(S.gitTowerWriteFailed(error))
+            }
+            refresh()
+
+        case .instructionsOnly:
+            showInstructions()
+
+        case .unsupported:
+            break
+        }
+    }
+
+    private func registerViaGitConfig() {
+        if let existing = GitConfigTool.currentDiffTool(), existing != GitConfigTool.toolName {
+            let confirm = NSAlert()
+            confirm.messageText = S.gitOverwriteConfirmTitle
+            confirm.informativeText = S.gitOverwriteConfirmMessage(existing)
+            confirm.addButton(withTitle: S.gitOverwriteConfirmOK)
+            confirm.addButton(withTitle: S.cancel)
+            guard confirm.runModal() == .alertFirstButtonReturn else { return }
+        }
+        guard GitConfigTool.register(executablePath: executablePath) else {
+            alert(S.gitConfigWriteFailed)
+            return
+        }
+        if let note = client.postRegisterNote {
+            let done = NSAlert()
+            done.messageText = S.gitRegisteredTitle
+            done.informativeText = note
+            done.runModal()
+        }
+    }
+
+    private func showInstructions() {
+        // Fork / Sourcetree はコマンドをシェル経由で組み立てて実行しており、
+        // パスにスペースがあると単語分割されて起動に失敗する（実機で確認済み）。
+        // 配布版のアプリ名自体が "MrkDiff Hex"（スペース入り）なので、
+        // スペースを含まない安定したシンボリックリンクを作ってそちらを案内する。
+        let path: String
+        do {
+            path = try StableExecutableLink.ensureStandard(target: executablePath)
+        } catch {
+            path = executablePath
+        }
+        let sheet = NSAlert()
+        sheet.messageText = S.gitInstructionsTitle(client.displayName)
+        sheet.informativeText = GitClientInstructions.text(for: client, executablePath: path)
+        sheet.addButton(withTitle: S.gitCopyCommand)
+        sheet.addButton(withTitle: S.menuClose)
+        if sheet.runModal() == .alertFirstButtonReturn {
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(GitClientInstructions.copyText(for: client, executablePath: path), forType: .string)
+        }
+    }
+
+    private func alert(_ message: String) {
+        let a = NSAlert()
+        a.messageText = message
+        a.runModal()
+    }
+}

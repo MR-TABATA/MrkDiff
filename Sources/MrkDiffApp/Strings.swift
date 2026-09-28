@@ -252,4 +252,33 @@ enum S {
     static func keySuffix(_ suffix: String) -> String {
         t("キー ····\(suffix)", "Key ····\(suffix)")
     }
+
+    // MARK: - Git 連携
+
+    static let prefsGitIntegration   = t("Git連携:", "Git integration:")
+    static let gitNoClientsFound     = t("gitクライアントが見つかりませんでした", "No git clients were found")
+    static let gitUnsupported        = t("非対応", "Unsupported")
+    static let gitRegistered         = t("登録済み", "Registered")
+    static let gitNotRegistered      = t("未登録", "Not registered")
+    static let gitRegisterButton     = t("登録", "Register")
+    static let gitUnregisterButton   = t("解除", "Unregister")
+    static let gitShowInstructions   = t("手順を見る…", "Show instructions…")
+    static let gitCopyCommand        = t("コピー", "Copy")
+    static let cancel                = t("キャンセル", "Cancel")
+    static let gitOverwriteConfirmTitle = t("上書きしますか？", "Overwrite existing setting?")
+    static func gitOverwriteConfirmMessage(_ existing: String) -> String {
+        t("現在 diff.tool には「\(existing)」が設定されています。MrkDiff Hex に置き換えますか？",
+          "diff.tool is currently set to “\(existing)”. Replace it with MrkDiff Hex?")
+    }
+    static let gitOverwriteConfirmOK  = t("置き換える", "Replace")
+    static let gitRegisteredTitle     = t("登録しました", "Registered")
+    static let gitConfigWriteFailed   = t("git の設定を書き込めませんでした（git が見つからないか、コマンドが失敗しました）",
+                                          "Could not write the git configuration (git was not found, or the command failed)")
+    static func gitTowerWriteFailed(_ error: Error) -> String {
+        t("Tower の設定を書き込めませんでした: \(error.localizedDescription)",
+          "Could not write Tower's configuration: \(error.localizedDescription)")
+    }
+    static func gitInstructionsTitle(_ client: String) -> String {
+        t("\(client) への設定方法", "How to set this up in \(client)")
+    }
 }
