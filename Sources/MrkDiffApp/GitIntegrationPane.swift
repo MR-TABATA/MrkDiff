@@ -7,6 +7,12 @@ final class GitIntegrationPane {
     let view: NSStackView
     private var rows: [GitClientRow] = []
 
+    /// Tower は plist の構造こそ公式docと複数の独立ソースで裏取り済みだが、
+    /// **この機に Tower 自体が無く実機で最後まで確認できていない**（2026-09-28）。
+    /// 検証済みの他クライアントと一緒に出すと「確認済み」の顔で並んでしまうので、
+    /// 実機確認が取れるまで一覧から外す。コード（`GitClient`/`TowerCompareTools`）は残す。
+    private static let unverifiedOnRealHardware: Set<GitClient> = [.tower]
+
     init() {
         let installed = Set(GitClientDetector.installedClients())
         let stack = NSStackView()
@@ -14,7 +20,7 @@ final class GitIntegrationPane {
         stack.alignment = .leading
         stack.spacing = 4
 
-        let clients = GitClient.allCases.filter { installed.contains($0) }
+        let clients = GitClient.allCases.filter { installed.contains($0) && !Self.unverifiedOnRealHardware.contains($0) }
         for client in clients {
             let row = GitClientRow(client: client)
             rows.append(row)
