@@ -99,12 +99,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         }
     }
 
+    /// パスを貼り付けて開く。左・右の 2 欄。空の側は「指定なし」。入力が読めなければ、
+    /// 理由を出してダイアログを開いたまま直させる（貼り付けた文字を消さない）。
+    @objc func openByPath(_ sender: Any?) {
+        let target = frontOrNewWindow()   // ダイアログを出す前に決める（openTwoFiles と同じ理由）
+        func row(_ title: String) -> (NSStackView, NSTextField) {
+            let label = NSTextField(labelWithString: title)
+            label.alignment = .right
+            label.widthAnchor.constraint(equalToConstant: 28).isActive = true
+            // 検索欄の形にして、右端の「×」で空にできるようにする（虫眼鏡は要らないので外す）。
+            // 1 行で、はみ出したぶんは横に流れる。
+            let field = NSSearchField()
+            (field.cell as? NSSearchFieldCell)?.searchButtonCell = nil
+            field.placeholderString = S.pathPlaceholder
+            field.widthAnchor.constraint(equalToConstant: 420).isActive = true
+            let stack = NSStackView(views: [label, field])
+            stack.orientation = .horizontal
+            stack.spacing = 8
+            return (stack, field)
+        }
+        let (leftRow, left) = row(S.left)
+        let (rightRow, right) = row(S.right)
+        let form = NSStackView(views: [leftRow, rightRow])
+        form.orientation = .vertical
+        form.alignment = .leading
+        form.spacing = 8
+        form.frame = NSRect(x: 0, y: 0, width: 456, height: 56)
+
+        let alert = NSAlert()
+        alert.messageText = S.pathDialogTitle
+        alert.informativeText = S.pathDialogMessage
+        alert.accessoryView = form
+        alert.addButton(withTitle: S.pathOpen)
+        alert.addButton(withTitle: S.pathCancel)
+        alert.layout()
+        alert.window.initialFirstResponder = left
+        let escape = PathFieldDelegate()   // runModal の間、この関数が持つ
+        left.delegate = escape
+        right.delegate = escape
+
+        withExtendedLifetime(escape) {
+            while alert.runModal() == .alertFirstButtonReturn {
+                do {
+                    let a = try PathInput.resolve(left.stringValue)
+                    let b = try PathInput.resolve(right.stringValue)
+                    guard a != nil || b != nil else { alert.informativeText = S.pathNeedOne; continue }
+                    target.openPaths(left: a, right: b)
+                    return
+                } catch PathInput.Failure.notFound(let p) {
+                    alert.informativeText = S.pathNotFound(p)
+                } catch PathInput.Failure.notAbsolute(let p) {
+                    alert.informativeText = S.pathNotAbsolute(p)
+                } catch {
+                    alert.informativeText = error.localizedDescription
+                }
+            }
+        }
+    }
+
     @objc private func newDocument(_ sender: Any?) { newWindow() }
 
     /// 「開く」は AppDelegate が受けるので、試用切れの灰色もここで。
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool { license.access.allowsUse }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.action == #selector(openTwoFiles(_:)) ? license.access.allowsUse : true
+        item.action == #selector(openTwoFiles(_:)) || item.action == #selector(openByPath(_:))
+            ? license.access.allowsUse : true
     }
 
     @objc private func openLicense(_ sender: Any?) { license.openWindow() }
@@ -149,6 +208,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let open = NSMenuItem(title: S.menuOpen, action: #selector(openTwoFiles(_:)), keyEquivalent: "o")
         open.target = self
         fileMenu.addItem(open)
+        let openPath = NSMenuItem(title: S.menuOpenByPath, action: #selector(openByPath(_:)), keyEquivalent: "o")
+        openPath.keyEquivalentModifierMask = [.command, .shift]
+        openPath.target = self
+        fileMenu.addItem(openPath)
         // 片方だけ選び直す。ドロップなら左半分が A、右半分が B。
         fileMenu.addItem(.separator())
         let ra = NSMenuItem(title: S.menuReplaceA, action: #selector(MainWindowController.replaceA(_:)), keyEquivalent: "1")
@@ -168,6 +231,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         fileMenu.addItem(withTitle: S.menuClose, action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
+
+        // 編集メニュー。無いと、入力欄（パスを指定して開く・設定）で ⌘V ⌘C ⌘X ⌘A が効かない。
+        // 元に戻す（⌘Z）は入れない ── ⌘Z は「マージ ▸ 適用を元に戻す」が使っている。
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: S.menuEdit)
+        editMenu.addItem(withTitle: S.menuCut, action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: S.menuCopy, action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: S.menuPaste, action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: S.menuSelectAll, action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        main.addItem(editItem)
 
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: S.menuView)
@@ -291,4 +365,22 @@ final class LicenseController {
 extension Notification.Name {
     /// ライセンスの状態が変わった（鍵を入れた・外した）。窓が表示を引き直す。
     static let accessChanged = Notification.Name("MrkDiff.accessChanged")
+}
+
+
+/// 「パスを指定して開く」の入力欄が Esc を受けたときの動き。文字があれば欄を空にし、
+/// 空ならダイアログを閉じる（キャンセル）。検索欄は Esc を自分で受けるので、ダイアログの
+/// キャンセルへは届かない ── ここで決める。
+@MainActor
+final class PathFieldDelegate: NSObject, NSSearchFieldDelegate {
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard commandSelector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        if control.stringValue.isEmpty {
+            NSApp.stopModal(withCode: .alertSecondButtonReturn)
+        } else {
+            control.stringValue = ""
+            textView.string = ""
+        }
+        return true
+    }
 }

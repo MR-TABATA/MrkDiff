@@ -198,6 +198,18 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         load(a: a, b: b)
     }
 
+    /// 「パスを指定して開く」。両方あれば新しいタブで比べる。片方だけなら、その側だけ差し替える
+    /// （「左を選び直す」と同じ扱い）。
+    func openPaths(left: URL?, right: URL?) {
+        guard mayUse else { NSSound.beep(); return }
+        switch (left, right) {
+        case let (a?, b?): openNewComparison(a: a, b: b)
+        case let (a?, nil): replace(a, forA: true)
+        case let (nil, b?): replace(b, forA: false)
+        case (nil, nil): break
+        }
+    }
+
     /// 一覧を今のディスクの状態に合わせて組み直す。片方だけ待っている（`showing == false`）
     /// ときは出さない ── いま欲しいのは「もう 1 つ」であって、別の組の再選択ではない。
     private func refreshRecents(showing: Bool) {

@@ -55,6 +55,11 @@ enum S {
     static let menuOpenEditorB  = t("右をエディタで開く", "Open Right in Editor")
     static let menuClear        = t("比較を消す", "Clear Comparison")
     static let menuClose        = t("閉じる", "Close")
+    static let menuEdit         = t("編集", "Edit")
+    static let menuCut          = t("切り取り", "Cut")
+    static let menuCopy         = t("コピー", "Copy")
+    static let menuPaste        = t("ペースト", "Paste")
+    static let menuSelectAll    = t("すべてを選択", "Select All")
     static let menuView         = t("表示", "View")
     static let menuScrollTop    = t("先頭へ", "Scroll to Top")
     static let menuScrollBottom = t("末尾へ", "Scroll to Bottom")
@@ -98,6 +103,18 @@ enum S {
     static let recentHeader     = t("最近の比較", "Recent comparisons")
     static let closeTab         = t("このタブを閉じる", "Close Tab")
     static let newTabTitle      = t("新規", "New")
+    static let menuOpenByPath   = t("パスを指定して開く…", "Open by Path…")
+    static let pathDialogTitle  = t("パスを指定して開く", "Open by Path")
+    static let pathDialogMessage = t("コピーしたパスを貼り付けます。片方だけなら、もう片方は今のままです。",
+                                     "Paste copied paths. If you fill only one, the other stays as it is.")
+    static let pathPlaceholder  = t("空のままなら今のまま（~/ も使えます）", "Leave empty to keep the current one (~/ works)")
+    static let pathOpen         = t("開く", "Open")
+    static let pathCancel       = t("キャンセル", "Cancel")
+    static let pathNeedOne      = t("パスを 1 つ以上入れてください。", "Enter at least one path.")
+    static func pathNotFound(_ p: String) -> String { t("見つかりません: \(p)", "Not found: \(p)") }
+    static func pathNotAbsolute(_ p: String) -> String {
+        t("絶対パスか ~/ で始めてください: \(p)", "Start with an absolute path or ~/ : \(p)")
+    }
     static let openTitle        = t("比べる 2 つのファイルを選ぶ", "Choose the two files to compare")
     static let openTwo          = t("ファイルは 2 つ選んでください", "Please choose exactly two files")
     static let identical        = t("違いはありません", "No differences")
