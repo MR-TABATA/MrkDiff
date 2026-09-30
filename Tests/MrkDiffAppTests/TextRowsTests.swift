@@ -78,4 +78,23 @@ final class TextRowsTests: XCTestCase {
         XCTAssertEqual(removed.kind, .removed)
         XCTAssertEqual(r.inlineRanges(removed).left, [])
     }
+
+    /// 統合表示: 置き換えは「左 → 右」の 2 行に開き、それ以外は 1 行のまま。
+    func testUnifiedOpensChangedIntoTwoLines() {
+        let r = rows("one\ntwo\n", "one\nthree\nfour\n")   // equal, changed, added
+        let u = r.unified
+        XCTAssertEqual(u.lines, [
+            TextRows.UnifiedLine(row: 0, side: .both),
+            TextRows.UnifiedLine(row: 1, side: .left),
+            TextRows.UnifiedLine(row: 1, side: .right),
+            TextRows.UnifiedLine(row: 2, side: .right),
+        ])
+        XCTAssertEqual(u.firstLine, [0, 1, 3])
+    }
+
+    func testUnifiedKeepsRemovedAndAddedAsSingleLines() {
+        let r = rows("a\nb\nc\n", "a\nc\nd\n")   // equal, removed, equal, added
+        XCTAssertEqual(r.unified.lines.map(\.side), [.both, .left, .both, .right])
+        XCTAssertEqual(r.unified.firstLine, [0, 1, 2, 3])
+    }
 }

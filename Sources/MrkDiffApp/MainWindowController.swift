@@ -110,7 +110,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         }
         applyColors()
         NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.applyColors() }
+            MainActor.assumeIsolated { self?.applyColors(); self?.refreshNameLabels() }
         }
         NotificationCenter.default.addObserver(forName: .textOptionsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.reloadTextOptions() }
@@ -460,13 +460,30 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             refreshRecents(showing: !waitingForSecond)
             spots.titles = []
         }
-        labelA.stringValue = session.labelAText
-        labelB.stringValue = session.labelBText
+        refreshNameLabels()
         summary.stringValue = session.loadError ?? session.summaryText
         window?.title = session.pane != nil ? session.windowTitle : "MrkDiff Hex"
     }
 
-    /// A だけ、B だけを選び直す（ファイル ▸ A を変更… / B を変更…）。今のタブの中身を差し替える
+    /// 左右のファイル名。テキストを 1 列（統合表示）で見ているときだけ、行の色と同じ印を頭に付ける
+    /// （左 ＝ 赤の −、右 ＝ 緑の +）。言葉の「左／右」は残す ── ツールバーの「左を選び直す」と対応が切れない。
+    private func refreshNameLabels() {
+        let session = current
+        let t = Theme.current()
+        let unified = Settings.unifiedText && session.pane is TextTable
+        for (label, text, mark, color) in [(labelA, session.labelAText, "−", NSColor.systemRed),
+                                           (labelB, session.labelBText, "+", NSColor.systemGreen)] {
+            label.textColor = t.chromeText
+            guard unified else { label.stringValue = text; continue }
+            let s = NSMutableAttributedString(string: mark + "  ", attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .bold), .foregroundColor: color])
+            s.append(NSAttributedString(string: text, attributes: [
+                .font: label.font ?? NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: t.chromeText]))
+            label.attributedStringValue = s
+        }
+    }
+
+    /// A だけ、B だけを選び直す（ファイル ▸ 左を選び直す… / 右を選び直す…）。今のタブの中身を差し替える
     /// ── 新しいタブにはしない（別の候補を見せたいだけで、別の比較を始めたいわけではないので）。
     @objc func replaceA(_ sender: Any?) { chooseOne(forA: true) }
     @objc func replaceB(_ sender: Any?) { chooseOne(forA: false) }
@@ -687,14 +704,24 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         return item
     }
 
-    /// 組が無いときは「A/B を変更」「前へ／次へ」を灰色に。「開く」だけは常に。
+    /// ボタンのヒント。どのファイルを指すかを添える（左右のどちらか迷わないように）。
+    private static func tip(_ label: String, _ url: URL?) -> String {
+        url.map { label + " — " + $0.lastPathComponent } ?? label
+    }
+
+    /// 組が無いときは「左右を選び直す」「前へ／次へ」を灰色に。「開く」だけは常に。
     /// 「消す」はタブが 2 つ以上あるか、今のタブに中身があるときだけ。
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
         switch Tool(rawValue: item.itemIdentifier.rawValue) {
         case .open, .none: return mayUse
-        case .changeA, .changeB: return mayUse
-        case .editorA: return mayUse && urlA != nil && canOpenInEditor
-        case .editorB: return mayUse && urlB != nil && canOpenInEditor
+        case .changeA: item.toolTip = Self.tip(S.toolChangeA, urlA); return mayUse
+        case .changeB: item.toolTip = Self.tip(S.toolChangeB, urlB); return mayUse
+        case .editorA:
+            item.toolTip = Self.tip(S.toolEditorA, urlA)
+            return mayUse && urlA != nil && canOpenInEditor
+        case .editorB:
+            item.toolTip = Self.tip(S.toolEditorB, urlB)
+            return mayUse && urlB != nil && canOpenInEditor
         case .applyToRight, .applyToLeft: return mayUse && currentMergeHunk != nil
         case .previous, .next: return pane != nil && mayUse
         case .clear: return mayUse && (sessions.count > 1 || pane != nil)

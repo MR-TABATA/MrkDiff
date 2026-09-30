@@ -17,6 +17,7 @@ enum Settings {
         static let hexEditorBookmark = "hexEditorBookmark"
         static let ignoreWhitespace = "ignoreWhitespace"
         static let showInvisibles = "showInvisibles"
+        static let unifiedText = "unifiedText"
         static let forceTextExtensions = "forceTextExtensions"
     }
 
@@ -120,6 +121,13 @@ enum Settings {
     static var showInvisibles: Bool {
         get { d.bool(forKey: Key.showInvisibles) }
         set { d.set(newValue, forKey: Key.showInvisibles); changed() }
+    }
+
+    /// テキストの表を 1 列の統合表示（VS Code の Inline View）にするか。既定は左右に並べる。
+    /// 表の並べ方だけ ── diff は取り直さない。
+    static var unifiedText: Bool {
+        get { d.bool(forKey: Key.unifiedText) }
+        set { d.set(newValue, forKey: Key.unifiedText); changed() }
     }
 
     /// 拡張子ごとの「強制テキスト扱い」。**中身での判定（`detectKind`）への手動上書き**

@@ -27,6 +27,12 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     private var currentSpot: Int?
     private var selectingProgrammatically = false
 
+    /// 統合表示（1 列）のとき、表の 1 行ごとの中身と、`rows` の各行が最初に現れる表の行。
+    /// 左右表示のときは空（表の行 ＝ `rows` の添字）。
+    private var isUnified = false
+    private var unifiedLines: [TextRows.UnifiedLine] = []
+    private var unifiedFirstLine: [Int] = []
+
     private var font = Settings.font(weight: .regular)
     private static let numberWidth: CGFloat = 56
 
@@ -36,6 +42,9 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         static let added = NSColor.systemGreen.withAlphaComponent(0.12)
         static let changed = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.12)
         static let inline = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.45)
+        /// 統合表示の行内の変わった範囲。左（消えた）は赤、右（足された）は緑。
+        static let inlineRemoved = NSColor.systemRed.withAlphaComponent(0.40)
+        static let inlineAdded = NSColor.systemGreen.withAlphaComponent(0.42)
         static let collapsed = NSColor(calibratedWhite: 0.5, alpha: 0.08)
     }
 
@@ -74,8 +83,6 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         tableView.intercellSpacing = NSSize(width: 6, height: 0)
         tableView.allowsMultipleSelection = false
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        tableView.headerView = NSTableHeaderView()
-
         scrollView.documentView = tableView
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
@@ -84,6 +91,16 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
 
     private func applySettings() {
         font = Settings.font(weight: .regular)
+        isUnified = Settings.unifiedText
+        if isUnified {
+            (unifiedLines, unifiedFirstLine) = rows.unified
+        } else {
+            unifiedLines = []; unifiedFirstLine = []
+        }
+        // 統合表示は 行番号（左）| 行番号（右）| 文字。文字の列は右の列を使い、左の文字の列は隠す。
+        tableView.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(Column.textA.rawValue))?.isHidden = isUnified
+        // 統合表示は列の見出し（左／右）が要らない ── 左右はヘッダの「− 左」「+ 右」が言う。
+        tableView.headerView = isUnified ? nil : NSTableHeaderView()
         tableView.rowHeight = (Settings.fontSize * 1.6).rounded()
         // 背景色。指定があれば縞をやめて一色に（縞は色を持たない前提の飾り）。
         if let bg = Settings.background {
@@ -155,9 +172,10 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     private func reveal(row: Int) {
         guard rows.rowCount > 0 else { return }
         let row = min(row, rows.rowCount - 1)
-        tableView.scrollRowToCenter(row)
+        let visual = isUnified ? unifiedFirstLine[row] : row
+        tableView.scrollRowToCenter(visual)
         selectingProgrammatically = true
-        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        tableView.selectRowIndexes(IndexSet(integer: visual), byExtendingSelection: false)
         selectingProgrammatically = false
     }
 
@@ -166,15 +184,35 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     }
 
     private var currentRow: Int {
-        tableView.selectedRow >= 0 ? tableView.selectedRow : tableView.topVisibleRow
+        let visual = tableView.selectedRow >= 0 ? tableView.selectedRow : tableView.topVisibleRow
+        return isUnified && unifiedLines.indices.contains(visual) ? unifiedLines[visual].row : visual
     }
 
     // MARK: - NSTableViewDataSource
 
-    func numberOfRows(in tableView: NSTableView) -> Int { rows.rowCount }
+    func numberOfRows(in tableView: NSTableView) -> Int { isUnified ? unifiedLines.count : rows.rowCount }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let v = tableView.makeRowView("textRow") { TextRowView() }
+        v.table = tableView
+        v.fullTint = nil
+        if isUnified {
+            let u = unifiedLines[row]
+            let r = rows.rows[u.row]
+            v.leftTint = nil
+            v.rightTint = nil
+            if r.collapsedCount != nil {
+                v.fullTint = Self.Tint.collapsed
+            } else {
+                switch u.side {
+                case .both:  v.fullTint = nil
+                // 左は赤、右は緑（置き換えの 2 行も）。ヘッダの「− 左」「+ 右」の色と合わせる。
+                case .left:  v.fullTint = Self.Tint.removed
+                case .right: v.fullTint = Self.Tint.added
+                }
+            }
+            return v
+        }
         let r = rows.rows[row]
         if r.collapsedCount != nil {
             v.leftTint = Self.Tint.collapsed
@@ -183,7 +221,6 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             v.leftTint = Self.tint(for: r.kind, side: .left)
             v.rightTint = Self.tint(for: r.kind, side: .right)
         }
-        v.table = tableView
         return v
     }
 
@@ -191,6 +228,27 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         guard let tableColumn, let column = Column(rawValue: tableColumn.identifier.rawValue) else { return nil }
         let cell = tableView.makeLabelCell(tableColumn.identifier, font: font)
         cell.font = font
+        if isUnified {
+            let u = unifiedLines[row]
+            let r = rows.rows[u.row]
+            if let hidden = r.collapsedCount {
+                cell.attributedStringValue = column == .textB ? collapsedLabel(hidden) : NSAttributedString(string: "")
+                return cell
+            }
+            // 変わった行は 2 行に開いてある。行番号は文字を取る側のものだけ。
+            let hasLeft = u.side != .right, hasRight = u.side != .left
+            let (l, rr) = rows.inlineRanges(r)
+            switch column {
+            case .numA: cell.attributedStringValue = number(hasLeft ? r.left : nil)
+            case .numB: cell.attributedStringValue = number(hasRight ? r.right : nil)
+            case .textA: cell.attributedStringValue = NSAttributedString(string: "")
+            case .textB:
+                cell.attributedStringValue = u.side == .left
+                    ? line(rows.leftText(r), ranges: l, mark: Tint.inlineRemoved)
+                    : line(rows.rightText(r), ranges: rr, mark: Tint.inlineAdded)
+            }
+            return cell
+        }
         let r = rows.rows[row]
         if let hidden = r.collapsedCount {
             // 畳んだ行の中身は要らない（どれも同じ）。文言は左の列だけに出す。
@@ -236,7 +294,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     /// タブは 4 桁に開く（NSTextField はタブ幅を持たないので、開かないと詰まって見える）。
     /// `Settings.showInvisibles` が立っていれば、開いたタブの頭を `→`、スペースを `·` にする
     /// ── どちらも幅は変えない（1 文字 → 1 文字）ので、下の行内ハイライトの位置計算に影響しない。
-    private func line(_ text: String?, ranges: [Range<Int>]) -> NSAttributedString {
+    private func line(_ text: String?, ranges: [Range<Int>], mark: NSColor = Tint.inline) -> NSAttributedString {
         guard let text else { return NSAttributedString(string: "") }
         let out = NSMutableAttributedString(string: Self.displayText(text),
                                             attributes: [.font: font, .foregroundColor: Settings.text])
@@ -248,7 +306,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             guard hi > lo else { continue }
             let start = String(chars[0..<lo]).utf16.count
             let len = String(chars[lo..<hi]).utf16.count
-            out.addAttribute(.backgroundColor, value: Tint.inline, range: NSRange(location: start, length: len))
+            out.addAttribute(.backgroundColor, value: mark, range: NSRange(location: start, length: len))
         }
         return out
     }
@@ -267,10 +325,17 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
 final class TextRowView: OutlineRowView {
     var leftTint: NSColor?
     var rightTint: NSColor?
+    /// 統合表示（1 列）のとき、行ぜんぶを塗る色。
+    var fullTint: NSColor?
     weak var table: NSTableView?
 
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
+        if let fullTint {
+            fullTint.setFill()
+            bounds.fill()
+            return
+        }
         guard let table else { return }
         // 列の境目は表に聞く（列幅は利用者が変えられる）。
         let leftEnd = table.rect(ofColumn: 1).maxX + table.intercellSpacing.width / 2

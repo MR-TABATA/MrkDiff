@@ -109,4 +109,34 @@ public struct TextRows {
     /// `row` より後ろにある最初の塊。無ければ nil（末尾で止まる。回り込まない）。
     public func hunk(after row: Int) -> Hunk? { hunks.first { $0.row > row } }
     public func hunk(before row: Int) -> Hunk? { hunks.last { $0.row < row } }
+
+    /// 統合表示（1 列）の 1 行。`row` は `rows` の添字、`side` は文字をどちらから取るか。
+    public struct UnifiedLine: Equatable {
+        public enum Side: Equatable { case both, left, right }
+        public let row: Int
+        public let side: Side
+    }
+
+    /// 統合表示の行の並び。左右表示の `rows` を組み替えるだけで、比較はしない。
+    /// 置き換え（`.changed`）の 1 行は「左（消えた）→ 右（足された）」の 2 行に開き、
+    /// それ以外は 1 行のまま（同じ行・畳んだ行は右の文字、消えた行は左、足された行は右）。
+    /// `firstLine[i]` は `rows[i]` が最初に現れる統合表示の行（塊へ飛ぶときに使う）。
+    public var unified: (lines: [UnifiedLine], firstLine: [Int]) {
+        var lines: [UnifiedLine] = []
+        var first: [Int] = []
+        lines.reserveCapacity(rows.count)
+        first.reserveCapacity(rows.count)
+        for (i, r) in rows.enumerated() {
+            first.append(lines.count)
+            switch r.kind {
+            case .changed:
+                lines.append(UnifiedLine(row: i, side: .left))
+                lines.append(UnifiedLine(row: i, side: .right))
+            case .removed: lines.append(UnifiedLine(row: i, side: .left))
+            case .added:   lines.append(UnifiedLine(row: i, side: .right))
+            case .equal:   lines.append(UnifiedLine(row: i, side: .both))
+            }
+        }
+        return (lines, first)
+    }
 }
