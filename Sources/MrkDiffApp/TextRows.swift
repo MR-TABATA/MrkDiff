@@ -34,7 +34,7 @@ public struct TextRows {
         }
     }
 
-    /// 違いの塊（⌘↓ / ⌘↑ で飛ぶ単位）。
+    /// 違いの塊（⌥↓ / ⌥↑ で飛ぶ単位）。
     public struct Hunk: Equatable {
         /// 最初の行（rows の添字）。
         public let row: Int
@@ -54,8 +54,25 @@ public struct TextRows {
     /// 「差分行だけを抜いて見せる」という約束（roadmap の「巨大テキストの diff ビュー」節）に反する。
     static let context = 3
 
-    public init(diff: TextDiff) {
+    /// 2 つが完全に同じとき、この行数までは畳まずに並べる。超えたぶんは今までどおり 1 行に畳む
+    /// （巨大ファイルで `Row` を何百万も組まないための上限）。
+    static let showAllWhenIdentical = 5000
+
+    /// マージで持ってきた行の目印（1 回の適用ぶん）。`onLeft` 側のファイルの `lines`（0 始まりの行番号）。
+    /// 適用のあと、その行はもう同じ行なので畳まれて消えやすい ── 畳まずに文脈つきで見せ、
+    /// 表が塗る（`TextTable`）ための印。
+    public struct Mark: Equatable {
+        public let onLeft: Bool
+        public let lines: Range<Int>
+        public init(onLeft: Bool, lines: Range<Int>) { self.onLeft = onLeft; self.lines = lines }
+    }
+
+    /// 適用した行の目印（同じ 2 つのファイルを開いている間、適用のたびに増える）。
+    public let marks: [Mark]
+
+    public init(diff: TextDiff, marks: [Mark] = []) {
         self.diff = diff
+        self.marks = marks
         var rows: [Row] = []
         var hunks: [Hunk] = []
         let ops = diff.ops
@@ -64,16 +81,37 @@ public struct TextRows {
             case let .equal(l, r, n):
                 // 畳むかどうかは「文脈の 2 倍を超えるか」で決める。小さな塊（全体が
                 // 完全一致の短いファイルを含む）はそのまま並べる ── 畳んでも得が無い。
-                if n <= 2 * Self.context {
+                // 全体が同じ（op が 1 つだけ）で、表に積める大きさなら畳まずに全部見せる。
+                // 畳むと「N 行 同じ」の 1 行しか残らず、マージで違いが無くなった画面が空に見える。
+                let wholeFileIdentical = ops.count == 1 && n <= Self.showAllWhenIdentical
+                if n <= 2 * Self.context || wholeFileIdentical {
                     for k in 0..<n { rows.append(Row(kind: .equal, left: l + k, right: r + k)) }
                 } else {
                     // 先頭の塊には「前の変更からの続き」が無く、末尾の塊には「次の変更への
                     // つなぎ」が無いので、そちら側の文脈は要らない。
                     let lead = i == 0 ? 0 : Self.context
                     let trail = i == ops.count - 1 ? 0 : Self.context
-                    for k in 0..<lead { rows.append(Row(kind: .equal, left: l + k, right: r + k)) }
-                    rows.append(Row(kind: .equal, left: nil, right: nil, collapsedCount: n - lead - trail))
-                    for k in (n - trail)..<n { rows.append(Row(kind: .equal, left: l + k, right: r + k)) }
+                    // 見せる範囲（この塊の中の 0 始まりの位置）。前後の文脈と、マージした行（と、その文脈）。
+                    var shown: [Range<Int>] = [0..<lead, (n - trail)..<n]
+                    for mark in marks {
+                        let base = mark.onLeft ? l : r
+                        let lo = max(mark.lines.lowerBound, base) - base
+                        let hi = min(mark.lines.upperBound, base + n) - base
+                        if lo < hi { shown.append(max(0, lo - Self.context)..<min(n, hi + Self.context)) }
+                    }
+                    var cursor = 0
+                    for range in shown.filter({ !$0.isEmpty }).sorted(by: { $0.lowerBound < $1.lowerBound }) {
+                        if range.lowerBound > cursor {
+                            rows.append(Row(kind: .equal, left: nil, right: nil, collapsedCount: range.lowerBound - cursor))
+                        }
+                        for k in max(range.lowerBound, cursor)..<max(range.upperBound, cursor) {
+                            rows.append(Row(kind: .equal, left: l + k, right: r + k))
+                        }
+                        cursor = max(cursor, range.upperBound)
+                    }
+                    if cursor < n {
+                        rows.append(Row(kind: .equal, left: nil, right: nil, collapsedCount: n - cursor))
+                    }
                 }
             case let .delete(l, n):
                 hunks.append(Hunk(row: rows.count, rows: n, kind: .removed))

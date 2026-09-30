@@ -171,12 +171,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
 
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: S.menuView)
-        // ⌘↓ / ⌘↑ で次・前の違いへ。MrEditor の diff（hunk 移動）と同じ手。
+        // ⌘↑ / ⌘↓ は Mac 標準の「先頭／末尾へ」。fn+↑↓（PageUp／PageDown）は表が受ける標準のページ送り。
+        let top = NSMenuItem(title: S.menuScrollTop, action: #selector(MainWindowController.scrollToTop(_:)), keyEquivalent: String(UnicodeScalar(NSUpArrowFunctionKey)!))
+        top.keyEquivalentModifierMask = [.command]
+        viewMenu.addItem(top)
+        let bottom = NSMenuItem(title: S.menuScrollBottom, action: #selector(MainWindowController.scrollToBottom(_:)), keyEquivalent: String(UnicodeScalar(NSDownArrowFunctionKey)!))
+        bottom.keyEquivalentModifierMask = [.command]
+        viewMenu.addItem(bottom)
+        viewMenu.addItem(.separator())
+        // ⌥↓ / ⌥↑ で次・前の違いへ（以前は ⌘↓ / ⌘↑ だった）。
         let next = NSMenuItem(title: S.menuNextSpot, action: #selector(MainWindowController.nextSpot(_:)), keyEquivalent: String(UnicodeScalar(NSDownArrowFunctionKey)!))
-        next.keyEquivalentModifierMask = [.command]
+        next.keyEquivalentModifierMask = [.option]
         viewMenu.addItem(next)
         let prev = NSMenuItem(title: S.menuPrevSpot, action: #selector(MainWindowController.previousSpot(_:)), keyEquivalent: String(UnicodeScalar(NSUpArrowFunctionKey)!))
-        prev.keyEquivalentModifierMask = [.command]
+        prev.keyEquivalentModifierMask = [.option]
         viewMenu.addItem(prev)
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
@@ -189,6 +197,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let applyLeft = NSMenuItem(title: S.menuApplyToLeft, action: #selector(MainWindowController.applyRightToLeft(_:)), keyEquivalent: String(UnicodeScalar(NSLeftArrowFunctionKey)!))
         applyLeft.keyEquivalentModifierMask = [.command, .option]
         mergeMenu.addItem(applyLeft)
+        mergeMenu.addItem(.separator())
+        // 編集メニューが無いので ⌘Z は空いている。書いたファイルを、適用の直前の中身へ戻す。
+        let undoMerge = NSMenuItem(title: S.menuUndoMerge, action: #selector(MainWindowController.undoMerge(_:)), keyEquivalent: "z")
+        undoMerge.keyEquivalentModifierMask = [.command]
+        mergeMenu.addItem(undoMerge)
+        let redoMerge = NSMenuItem(title: S.menuRedoMerge, action: #selector(MainWindowController.redoMerge(_:)), keyEquivalent: "z")
+        redoMerge.keyEquivalentModifierMask = [.command, .shift]
+        mergeMenu.addItem(redoMerge)
         mergeItem.submenu = mergeMenu
         main.addItem(mergeItem)
 

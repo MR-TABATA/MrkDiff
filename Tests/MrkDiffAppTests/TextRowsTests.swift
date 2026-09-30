@@ -97,4 +97,79 @@ final class TextRowsTests: XCTestCase {
         XCTAssertEqual(r.unified.lines.map(\.side), [.both, .left, .both, .right])
         XCTAssertEqual(r.unified.firstLine, [0, 1, 2, 3])
     }
+
+    /// マージで違いが無くなった画面が空に見えないよう、完全に同じなら（上限までは）全部並べる。
+    func testIdenticalFileShowsAllLines() {
+        let text = (0..<50).map { "line \($0)" }.joined(separator: "\n") + "\n"
+        let r = rows(text, text)
+        XCTAssertEqual(r.rowCount, 50)
+        XCTAssertTrue(r.rows.allSatisfy { $0.collapsedCount == nil })
+        XCTAssertTrue(r.hunks.isEmpty)
+    }
+
+    func testHugeIdenticalFileStillCollapses() {
+        let text = (0..<(TextRows.showAllWhenIdentical + 1)).map { "l\($0)" }.joined(separator: "\n") + "\n"
+        let r = rows(text, text)
+        XCTAssertEqual(r.rows.map(\.collapsedCount), [TextRows.showAllWhenIdentical + 1])
+    }
+
+    private func numbered(_ changed: Set<Int> = []) -> String {
+        (1...100).map { changed.contains($0) ? "line \($0) X" : "line \($0)" }.joined(separator: "\n") + "\n"
+    }
+
+    /// マージで持ってきた行は、もう同じ行になって畳まれやすい。目印があれば文脈つきで残す。
+    func testMarkedLinesStayVisibleInsideEqualRun() {
+        // 1 行目だけ違う（＝全体が同じではない）ので、残りは長い「同じ」の塊になる。
+        let mark = TextRows.Mark(onLeft: false, lines: 49..<51)   // 右の 50・51 行目
+        let r = TextRows(diff: compareText(numbered(), numbered([1])), marks: [mark])
+        let shown = r.rows.compactMap(\.right)
+        XCTAssertTrue(shown.contains(49) && shown.contains(50))
+        XCTAssertTrue(r.rows.contains { $0.collapsedCount != nil })   // 他は畳んだまま
+        XCTAssertLessThan(r.rowCount, 100)
+    }
+
+    func testWithoutMarkEqualRunStillCollapses() {
+        let a = numbered(), b = numbered([1])
+        let r = TextRows(diff: compareText(a, b))
+        XCTAssertEqual(r.rows.filter { $0.collapsedCount != nil }.count, 1)
+    }
+
+    /// 適用の結果から、持ってきた行の範囲（書き換えたあとの行番号）が分かる。
+    func testMergeResultReportsInsertedLines() throws {
+        let r = TextRows(diff: compareText("a\nb\nc\n", "a\nX\nY\nc\n"))   // b → X,Y
+        let right = try XCTUnwrap(r.mergeResult(hunk: 0, into: .right))
+        XCTAssertEqual(right.mark, TextRows.Mark(onLeft: false, lines: 1..<2))       // 右へ b
+        let left = try XCTUnwrap(r.mergeResult(hunk: 0, into: .left))
+        XCTAssertEqual(left.mark, TextRows.Mark(onLeft: true, lines: 1..<3))         // 左へ X,Y
+        let del = TextRows(diff: compareText("a\nb\n", "a\n"))
+        XCTAssertNil(try XCTUnwrap(del.mergeResult(hunk: 0, into: .left)).mark)      // 左から b を消す ＝ 持ってきた行なし
+        XCTAssertEqual(try XCTUnwrap(del.mergeResult(hunk: 0, into: .right)).mark,
+                       TextRows.Mark(onLeft: false, lines: 1..<2))                    // 右へ b を足す
+    }
+
+    /// 同じファイルに続けて適用すると行が増減する。前の目印は、その後ろにあるものだけずらす。
+    func testMarksShiftOnlyAfterTheEditOnTheSameSide() {
+        let before = [TextRows.Mark(onLeft: false, lines: 2..<4),    // 右の 3・4 行目（編集より前）
+                      TextRows.Mark(onLeft: false, lines: 10..<11),  // 右の 11 行目（編集より後ろ）
+                      TextRows.Mark(onLeft: true, lines: 10..<11)]   // 左（別のファイル）
+        // 右の 6〜7 行目（2 行）を 5 行に置き換えた → 後ろは +3
+        let edit = TextRows.Edit(onLeft: false, replaced: 5..<7, newCount: 5)
+        XCTAssertEqual(TextRows.shifting(before, by: edit), [
+            TextRows.Mark(onLeft: false, lines: 2..<4),
+            TextRows.Mark(onLeft: false, lines: 13..<14),
+            TextRows.Mark(onLeft: true, lines: 10..<11),
+        ])
+        // 行を消しただけ（0 行に）なら後ろは詰まる。
+        let del = TextRows.Edit(onLeft: false, replaced: 5..<7, newCount: 0)
+        XCTAssertEqual(TextRows.shifting(before, by: del)[1], TextRows.Mark(onLeft: false, lines: 8..<9))
+    }
+
+    /// 目印が複数あっても、それぞれの周りが畳まれずに残る。
+    func testSeveralMarksStayVisible() {
+        let marks = [TextRows.Mark(onLeft: false, lines: 29..<30), TextRows.Mark(onLeft: false, lines: 69..<70)]
+        let r = TextRows(diff: compareText(numbered(), numbered([1])), marks: marks)
+        let shown = Set(r.rows.compactMap(\.right))
+        XCTAssertTrue(shown.contains(29) && shown.contains(69))
+        XCTAssertEqual(r.rows.filter { $0.collapsedCount != nil }.count, 3)   // 1 行目のあと・2 つの目印の間・末尾まで
+    }
 }

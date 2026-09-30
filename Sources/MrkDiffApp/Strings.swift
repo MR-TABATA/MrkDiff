@@ -56,11 +56,21 @@ enum S {
     static let menuClear        = t("比較を消す", "Clear Comparison")
     static let menuClose        = t("閉じる", "Close")
     static let menuView         = t("表示", "View")
+    static let menuScrollTop    = t("先頭へ", "Scroll to Top")
+    static let menuScrollBottom = t("末尾へ", "Scroll to Bottom")
     static let menuNextSpot     = t("次の違い", "Next Difference")
     static let menuPrevSpot     = t("前の違い", "Previous Difference")
     static let menuMerge        = t("マージ", "Merge")
     static let menuApplyToRight = t("左の内容を右へ適用", "Apply Left to Right")
     static let menuApplyToLeft  = t("右の内容を左へ適用", "Apply Right to Left")
+    static let menuUndoMerge    = t("適用を元に戻す", "Undo Apply")
+    static let menuRedoMerge    = t("適用をやり直す", "Redo Apply")
+    static let mergeRedoFailedTitle = t("やり直せませんでした", "Could Not Redo")
+    static let mergeUndoFailedTitle = t("元に戻せませんでした", "Could Not Undo")
+    static func mergeUndoChanged(_ path: String) -> String {
+        t("\(path)\n\nこのファイルは、適用のあとに別の場所で書き換えられています。上書きしないよう、戻すのをやめました。",
+          "\(path)\n\nThis file was changed elsewhere after the apply. Undo was cancelled so nothing is overwritten.")
+    }
     static let mergeWriteFailedTitle = t("書き込めませんでした", "Could Not Write File")
     static func mergeWriteFailed(_ path: String, _ why: String) -> String {
         t("\(path)\n\(why)", "\(path)\n\(why)")
@@ -79,6 +89,7 @@ enum S {
     static let toolEditorB      = t("右をエディタ", "Right in Editor")
     static let toolApplyToRight = t("右へ適用", "Apply to Right")
     static let toolApplyToLeft  = t("左へ適用", "Apply to Left")
+    static let toolUndoMerge    = t("適用を戻す", "Undo Apply")
 
     // MARK: - 窓
 

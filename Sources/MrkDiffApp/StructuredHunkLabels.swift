@@ -1,6 +1,6 @@
 import MrDiffCore
 
-/// JSON / YAML の 2 画面テキスト表示で、各 hunk（⌘↓ / ⌘↑ で飛ぶ塊）に「どのパスが
+/// JSON / YAML の 2 画面テキスト表示で、各 hunk（⌥↓ / ⌥↑ で飛ぶ塊）に「どのパスが
 /// どう変わったか」のラベルを付ける。行 diff の hunk 境界（reveal の対象）はそのまま
 /// ── `compareStructured`（`StructuredDiff`）と `prettyPrintWithPaths` の行→パス対応を
 /// 突き合わせて、ラベルだけ差し替える。一致するパスが 1 つも無い hunk は nil

@@ -39,6 +39,17 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
 
     /// 1 タブぶんの状態。表の View も持つ ── タブを切り替えても作り直さない
     /// （スクロール位置や選んでいた違いがそのまま残る）。
+    private struct MergeRecord {
+        let url: URL
+        let before: Data
+        let after: Data
+        /// この適用の前後の、適用した行の目印の全部（戻す・やり直すで、そのまま差し替える）。
+        let marksBefore: [TextRows.Mark]
+        let marksAfter: [TextRows.Mark]
+        /// 適用した違いの添字（戻す・やり直すあとに選んでおく違い）。
+        let spot: Int
+    }
+
     private final class Session {
         var urlA: URL?
         var urlB: URL?
@@ -50,6 +61,16 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         var summaryText = ""
         var windowTitle = "MrkDiff Hex"
         var loadError: String?
+        /// 「適用」で書いたファイルの、書く前と書いた後の中身（新しい順に積む。⌘Z で 1 つずつ戻す）。
+        var mergeHistory: [MergeRecord] = []
+        /// 戻したぶん（⌘⇧Z でやり直す）。新しく適用したら捨てる。
+        var mergeRedo: [MergeRecord] = []
+        /// 適用・戻す・やり直しのあと、読み直した表を先頭の違いへ飛ばさず、この位置に戻す。
+        /// `onLeft` は、行番号がどちらのファイルのものか（書き換えなかったほうのファイル）。
+        var keepPosition: (line: Int, onLeft: Bool, spot: Int)?
+        /// 適用で持ってきた行の目印。同じ 2 つのファイルを開いている間は残して、表を読み直すたびに
+        /// 塗る（別の組み合わせを開いたら捨てる）。
+        var mergeMarks: [TextRows.Mark] = []
 
         /// タブに出す短い名前。
         var tabTitle: String {
@@ -237,6 +258,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         guard mayUse else { NSSound.beep(); return }
         let session = target
         session.pendingA = nil
+        if session.urlA != a || session.urlB != b { session.mergeMarks = [] }
         session.urlA = a
         session.urlB = b
         session.labelAText = S.left + "  " + a.lastPathComponent
@@ -249,6 +271,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         // Settings は @MainActor。裏へ渡す前に、ここで読んでおく。
         let ignoreWS = Settings.ignoreWhitespace
         let forceText = Settings.forceTextExtensions
+        let mergeMarks = session.mergeMarks
         // 拡張子での強制テキスト扱い。**中身の判定（`detectKind`）への手動上書き**
         // ── 中身がどう判定されても、登録した拡張子なら通す。
         // ローカル関数だと MainActor 隔離を引き継いで裏（Task.detached）から呼べないので、
@@ -297,7 +320,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                     // 読めなければ CLI と同じく黙って素のテキストへ（`mrdiff` main.swift と同じ判断）。
                     let textA = TextSource(data: da, ignoreWhitespace: ignoreWS)
                     let textB = TextSource(data: db, ignoreWhitespace: ignoreWS)
-                    return .text(TextRows(diff: compareText(textA, textB)), da.count, db.count, true, nil)
+                    return .text(TextRows(diff: compareText(textA, textB), marks: mergeMarks), da.count, db.count, true, nil)
                 }
                 // 種類の順は CLI と同じ：PDF は画像より先（ImageIO が PDF を 1 ページ目の画像として読むため）。
                 if looksLikePDF(da) && looksLikePDF(db) {
@@ -336,6 +359,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                 case .success(let loaded): self.apply(loaded, to: session)
                 case .failure(let error):
                     session.loadError = S.cannotOpen(a.path, error.localizedDescription)
+                    session.keepPosition = nil
                     if session === self.current { self.renderActiveSession() }
                 }
             }
@@ -373,6 +397,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             let t = TextTable(rows: rows)
             t.isMergeable = raw
             t.structuredLabels = structuredLabels
+            t.onSpotSelected = { [weak self] i in if let i { self?.spots.select(i) } }
             pane = t
             sizeA = a; sizeB = b
         case .image(let ia, let ib, let a, let b):
@@ -427,10 +452,24 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         reloadTabs()
         guard session === current else { return }
         renderActiveSession()
-        if !pane.spotTitles.isEmpty {
+        let keep = session.keepPosition
+        session.keepPosition = nil
+        if let keep, let table = pane as? TextTable {
+            // 適用のあとは、画面をいまの場所にとどめる。
+            table.restore(line: keep.line, onLeft: keep.onLeft)
+            // 選んでおくのは、適用した違いの「次」（同じ添字 ── 適用した違いは消えている）。
+            // 戻すときは、戻った違い自身（同じ添字）。画面は動かさない。
+            if let spot = table.selectSpot(keep.spot) { spots.select(spot) }
+        } else if !pane.spotTitles.isEmpty {
             pane.reveal(spot: 0)
             spots.select(0)
         }
+    }
+
+    /// 適用・戻す・やり直しの前に、いまの位置を控える（`target` ＝ 書き換える側は行番号がずれるので、反対側で）。
+    private func rememberPosition(modifyingLeft: Bool, spot: Int) {
+        guard let table = pane as? TextTable, let line = table.topLine(onLeft: !modifyingLeft) else { return }
+        current.keepPosition = (line, !modifyingLeft, spot)
     }
 
     /// 今のタブの状態を画面へ映す（タブ切り替え・読み込み完了・消す、共通の出口）。
@@ -449,6 +488,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             hintStack.isHidden = true
             hintCard.isHidden = true
             spots.titles = pane.spotTitles
+            focusPaneTable()
         } else {
             let waitingForSecond = session.pendingA != nil
             hint.stringValue = waitingForSecond
@@ -518,6 +558,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             return mayUse && (sessions.count > 1 || pane != nil)
         case #selector(nextSpot(_:)), #selector(previousSpot(_:)):
             return pane != nil && mayUse
+        case #selector(scrollToTop(_:)), #selector(scrollToBottom(_:)):
+            return mayUse && paneScrollView != nil
         case #selector(replaceA(_:)), #selector(replaceB(_:)):
             return mayUse
         case #selector(openLeftInEditor(_:)):
@@ -526,6 +568,10 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             return mayUse && urlB != nil && canOpenInEditor
         case #selector(applyLeftToRight(_:)), #selector(applyRightToLeft(_:)):
             return mayUse && currentMergeHunk != nil
+        case #selector(undoMerge(_:)):
+            return canUndoMerge
+        case #selector(redoMerge(_:)):
+            return canRedoMerge
         default:
             return true
         }
@@ -566,17 +612,100 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     private func applyMerge(into target: TextRows.MergeTarget) {
         guard mayUse, let (rows, index) = currentMergeHunk,
               let urlA, let urlB,
-              let data = rows.merged(hunk: index, into: target) else { NSSound.beep(); return }
+              let result = rows.mergeResult(hunk: index, into: target) else { NSSound.beep(); return }
+        let data = result.data
         let url = target == .left ? urlA : urlB
+        // 書き換える前の中身（いま表に出ているもの）。⌘Z で戻すために取っておく。
+        let before = (target == .left ? rows.diff.left : rows.diff.right).data
+        rememberPosition(modifyingLeft: target == .left, spot: index)
         do {
             try data.write(to: url, options: .atomic)
+            // 前の目印は、行が増減したぶんだけずらして残し、今回の行を足す。
+            let marksBefore = current.mergeMarks
+            var marksAfter = TextRows.shifting(marksBefore, by: result.edit)
+            if let m = result.mark { marksAfter.append(m) }
+            current.mergeHistory.append(MergeRecord(url: url, before: before, after: data,
+                                                    marksBefore: marksBefore, marksAfter: marksAfter, spot: index))
+            current.mergeMarks = marksAfter
+            current.mergeRedo.removeAll()
             load(a: urlA, b: urlB)
         } catch {
-            let alert = NSAlert()
-            alert.messageText = S.mergeWriteFailedTitle
-            alert.informativeText = S.mergeWriteFailed(url.path, error.localizedDescription)
-            alert.runModal()
+            showWriteError(title: S.mergeWriteFailedTitle, url: url, why: error.localizedDescription)
         }
+    }
+
+    /// 直前の「適用」を戻す。開いている 2 つのどちらかのファイルの記録だけ（別のファイルに
+    /// 切り替えたあとの記録は捨てる）。**書いた後に別の場所で変えられていたら戻さない** ──
+    /// 戻すと、その変更を黙って消してしまう。
+    @objc func undoMerge(_ sender: Any?) {
+        guard mayUse, let urlA, let urlB else { NSSound.beep(); return }
+        let session = current
+        while let last = session.mergeHistory.last, last.url != urlA, last.url != urlB {
+            session.mergeHistory.removeLast()
+        }
+        guard let record = session.mergeHistory.last else { NSSound.beep(); return }
+        guard let onDisk = try? Data(contentsOf: record.url), onDisk == record.after else {
+            let alert = NSAlert()
+            alert.messageText = S.mergeUndoFailedTitle
+            alert.informativeText = S.mergeUndoChanged(record.url.path)
+            alert.runModal()
+            return
+        }
+        rememberPosition(modifyingLeft: record.url == urlA, spot: record.spot)
+        do {
+            try record.before.write(to: record.url, options: .atomic)
+            session.mergeHistory.removeLast()
+            session.mergeRedo.append(record)
+            session.mergeMarks = record.marksBefore
+            load(a: urlA, b: urlB)
+        } catch {
+            showWriteError(title: S.mergeUndoFailedTitle, url: record.url, why: error.localizedDescription)
+        }
+    }
+
+    /// 戻した適用をやり直す（⌘⇧Z）。戻した直後の中身のままのときだけ ── 戻したあとに
+    /// 別の場所で変えられていたら、その変更を消さない。
+    @objc func redoMerge(_ sender: Any?) {
+        guard mayUse, let urlA, let urlB else { NSSound.beep(); return }
+        let session = current
+        while let last = session.mergeRedo.last, last.url != urlA, last.url != urlB {
+            session.mergeRedo.removeLast()
+        }
+        guard let record = session.mergeRedo.last else { NSSound.beep(); return }
+        guard let onDisk = try? Data(contentsOf: record.url), onDisk == record.before else {
+            let alert = NSAlert()
+            alert.messageText = S.mergeRedoFailedTitle
+            alert.informativeText = S.mergeUndoChanged(record.url.path)
+            alert.runModal()
+            return
+        }
+        rememberPosition(modifyingLeft: record.url == urlA, spot: record.spot)
+        do {
+            try record.after.write(to: record.url, options: .atomic)
+            session.mergeRedo.removeLast()
+            session.mergeHistory.append(record)
+            session.mergeMarks = record.marksAfter
+            load(a: urlA, b: urlB)
+        } catch {
+            showWriteError(title: S.mergeRedoFailedTitle, url: record.url, why: error.localizedDescription)
+        }
+    }
+
+    private var canUndoMerge: Bool {
+        guard mayUse, let urlA, let urlB else { return false }
+        return current.mergeHistory.contains { $0.url == urlA || $0.url == urlB }
+    }
+
+    private var canRedoMerge: Bool {
+        guard mayUse, let urlA, let urlB else { return false }
+        return current.mergeRedo.contains { $0.url == urlA || $0.url == urlB }
+    }
+
+    private func showWriteError(title: String, url: URL, why: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = S.mergeWriteFailed(url.path, why)
+        alert.runModal()
     }
 
     /// タブを消す（ファイル ▸ 比較を消す・⌘⌫・ツールバー「消す」）。最後の 1 つなら
@@ -608,7 +737,30 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         }
     }
 
-    // MARK: - 次へ／前へ（View メニュー・⌘↓ ⌘↑）
+    // MARK: - 先頭／末尾へ（⌘↑ ⌘↓）
+
+    /// 表が入っているスクロールビュー（Hex・テキスト・一覧・フォント）。画像・PDF は自前の見方なので nil。
+    private var paneScrollView: NSScrollView? { pane?.view as? NSScrollView }
+
+    @objc func scrollToTop(_ sender: Any?) { scrollPane(toBottom: false) }
+    @objc func scrollToBottom(_ sender: Any?) { scrollPane(toBottom: true) }
+
+    private func scrollPane(toBottom: Bool) {
+        guard mayUse, let scroll = paneScrollView, let doc = scroll.documentView else { NSSound.beep(); return }
+        let clip = scroll.contentView
+        let y = toBottom ? max(0, doc.frame.height - clip.bounds.height) : 0
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    /// 表にキー入力を渡す（fn+↑↓ の PageUp／PageDown、↑↓ の 1 行移動が効くように）。
+    /// 渡さないと、ファイルを開いた直後はどのキーも受け手がいない。
+    private func focusPaneTable() {
+        guard mayUse, let table = paneScrollView?.documentView as? NSTableView else { return }
+        window?.makeFirstResponder(table)
+    }
+
+    // MARK: - 次へ／前へ（View メニュー・⌥↓ ⌥↑）
 
     @objc func nextSpot(_ sender: Any?) {
         guard let i = pane?.revealNextSpot() else { NSSound.beep(); return }
@@ -625,7 +777,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     /// 窓の上のボタン。メニューと同じ命令に絵を付けただけ（中身はメニューの action）。
     /// 初めて開いた人が、ドロップ以外の入口を見つけられるように。
     private enum Tool: String, CaseIterable {
-        case open, changeA, changeB, editorA, editorB, applyToRight, applyToLeft, previous, next, clear
+        case open, changeA, changeB, editorA, editorB, applyToRight, applyToLeft, undoMerge, previous, next, clear
         var id: NSToolbarItem.Identifier { NSToolbarItem.Identifier(rawValue) }
         var label: String {
             switch self {
@@ -636,6 +788,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             case .editorB:      return S.toolEditorB
             case .applyToRight: return S.toolApplyToRight
             case .applyToLeft:  return S.toolApplyToLeft
+            case .undoMerge:    return S.toolUndoMerge
             case .previous:     return S.toolPrevious
             case .next:         return S.toolNext
             case .clear:        return S.toolClear
@@ -650,6 +803,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             case .editorB:      return "square.and.pencil"
             case .applyToRight: return "arrow.right"
             case .applyToLeft:  return "arrow.left"
+            case .undoMerge:    return "arrow.uturn.backward"
             case .previous:     return "chevron.up"
             case .next:         return "chevron.down"
             case .clear:        return "xmark.circle"
@@ -664,6 +818,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             case .editorB:      return #selector(MainWindowController.openRightInEditor(_:))
             case .applyToRight: return #selector(MainWindowController.applyLeftToRight(_:))
             case .applyToLeft:  return #selector(MainWindowController.applyRightToLeft(_:))
+            case .undoMerge:    return #selector(MainWindowController.undoMerge(_:))
             case .previous:     return #selector(MainWindowController.previousSpot(_:))
             case .next:         return #selector(MainWindowController.nextSpot(_:))
             case .clear:        return #selector(MainWindowController.clearComparison(_:))
@@ -683,7 +838,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [Tool.open.id, Tool.changeA.id, Tool.changeB.id, .space,
          Tool.editorA.id, Tool.editorB.id, .space,
-         Tool.applyToRight.id, Tool.applyToLeft.id, .space,
+         Tool.applyToRight.id, Tool.applyToLeft.id, Tool.undoMerge.id, .space,
          Tool.previous.id, Tool.next.id, .flexibleSpace, Tool.clear.id]
     }
 
@@ -723,6 +878,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             item.toolTip = Self.tip(S.toolEditorB, urlB)
             return mayUse && urlB != nil && canOpenInEditor
         case .applyToRight, .applyToLeft: return mayUse && currentMergeHunk != nil
+        case .undoMerge: return canUndoMerge
         case .previous, .next: return pane != nil && mayUse
         case .clear: return mayUse && (sessions.count > 1 || pane != nil)
         }

@@ -6,7 +6,7 @@ import MrDiffCore
 @MainActor
 protocol TextMergeCapable: AnyObject {
     var textRows: TextRows { get }
-    /// いま選ばれている違い（右の一覧で選択中、または ⌘↓/⌘↑ で止まっている場所）。無ければ nil。
+    /// いま選ばれている違い（右の一覧で選択中、または ⌥↓/⌥↑ で止まっている場所）。無ければ nil。
     var currentHunkIndex: Int? { get }
     /// 表に出ている文字列が、そのファイルの生の中身そのものか。
     ///
@@ -24,6 +24,20 @@ protocol TextMergeCapable: AnyObject {
 /// バイト範囲を割り出して、対象側のファイルの中身をまるごと組み直すだけ。
 extension TextRows {
 
+    /// 前の適用の目印を、`edit` で行が増減したぶんだけずらす。書き換えた側の、書き換えた範囲より後ろだけ動く。
+    /// （目印は「もう同じ行」＝書き換えた範囲とは重ならない。重なるものは持たない。）
+    public static func shifting(_ marks: [Mark], by edit: Edit) -> [Mark] {
+        let delta = edit.newCount - edit.replaced.count
+        return marks.compactMap { m in
+            guard m.onLeft == edit.onLeft else { return m }
+            if m.lines.upperBound <= edit.replaced.lowerBound { return m }
+            if m.lines.lowerBound >= edit.replaced.upperBound {
+                return Mark(onLeft: m.onLeft, lines: (m.lines.lowerBound + delta)..<(m.lines.upperBound + delta))
+            }
+            return nil
+        }
+    }
+
     /// どちら側を書き換えるか。
     public enum MergeTarget { case left, right }
 
@@ -33,6 +47,24 @@ extension TextRows {
     /// **改行は対象ファイル自身の流儀（LF / CRLF）に合わせる。**末尾に改行が無いファイルは、
     /// 末尾を触ったときだけそのまま無しを保つ（他は触らない）。
     public func merged(hunk index: Int, into target: MergeTarget) -> Data? {
+        mergeResult(hunk: index, into: target)?.data
+    }
+
+    /// 1 回の適用で書き換えた範囲（書き換える前の行番号）と、置き換えた後の行数。
+    public struct Edit: Equatable {
+        public let onLeft: Bool
+        public let replaced: Range<Int>
+        public let newCount: Int
+    }
+
+    /// `merged` に加えて、書き換えたあとの `target` の中で、もう片方から持ってきた行の範囲
+    /// （0 始まりの行番号）。持ってきた行が無い（消しただけの）ときは nil。
+    /// 開き直した表で「いま何を適用したか」を塗るための目印（`TextRows.Mark`）。
+    ///
+    /// `edit` は、その適用で `target` の何行目から何行を何行に置き換えたか。前の適用の目印
+    /// （同じファイルの行番号）を、行が増減したぶんだけずらすのに使う（`Mark.shifting`）。
+    public func mergeResult(hunk index: Int, into target: MergeTarget)
+        -> (data: Data, mark: Mark?, edit: Edit)? {
         guard hunks.indices.contains(index) else { return nil }
         let spans = Self.spans(for: diff.ops)
         let nonEqual = spans.enumerated().filter { !diff.ops[$0.offset].isEqual }.map(\.element)
@@ -41,10 +73,16 @@ extension TextRows {
         switch target {
         case .left:
             let lines = rightRange.map { diff.right.line($0) }
-            return Self.splice(lines, into: diff.left, range: leftRange)
+            let start = leftRange.lowerBound
+            return (Self.splice(lines, into: diff.left, range: leftRange),
+                    lines.isEmpty ? nil : Mark(onLeft: true, lines: start..<start + lines.count),
+                    Edit(onLeft: true, replaced: leftRange, newCount: lines.count))
         case .right:
             let lines = leftRange.map { diff.left.line($0) }
-            return Self.splice(lines, into: diff.right, range: rightRange)
+            let start = rightRange.lowerBound
+            return (Self.splice(lines, into: diff.right, range: rightRange),
+                    lines.isEmpty ? nil : Mark(onLeft: false, lines: start..<start + lines.count),
+                    Edit(onLeft: false, replaced: rightRange, newCount: lines.count))
         }
     }
 

@@ -25,6 +25,8 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     var textRows: TextRows { rows }
     var currentHunkIndex: Int? { currentSpot }
     private var currentSpot: Int?
+    /// 表の行をクリックして違いが選ばれたとき（右の一覧の選択を合わせるため）。違いの外なら nil。
+    var onSpotSelected: ((Int?) -> Void)?
     private var selectingProgrammatically = false
 
     /// 統合表示（1 列）のとき、表の 1 行ごとの中身と、`rows` の各行が最初に現れる表の行。
@@ -45,6 +47,8 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         /// 統合表示の行内の変わった範囲。左（消えた）は赤、右（足された）は緑。
         static let inlineRemoved = NSColor.systemRed.withAlphaComponent(0.40)
         static let inlineAdded = NSColor.systemGreen.withAlphaComponent(0.42)
+        /// 直前のマージで持ってきた行（青。差分の赤・緑・橙と混ざらない色）。
+        static let merged = NSColor.systemBlue.withAlphaComponent(0.20)
         static let collapsed = NSColor(calibratedWhite: 0.5, alpha: 0.08)
     }
 
@@ -169,6 +173,50 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         return prev
     }
 
+    // MARK: - マージのあとに「いまの場所」へ戻る
+
+    /// 画面の一番上にある行の、片側（`onLeft`）の行番号。その側に行が無い行（畳んだ行・
+    /// 反対側だけの行）なら、下へ、それでも無ければ上へ探す。
+    /// マージで書き換わるのは片方のファイルだけなので、呼び出し側は書き換わらない側で聞く
+    /// （書き換わる側の行番号は、適用のたびにずれる）。
+    func topLine(onLeft: Bool) -> Int? {
+        guard rows.rowCount > 0 else { return nil }
+        let visual = tableView.topVisibleRow
+        let start = isUnified && unifiedLines.indices.contains(visual) ? unifiedLines[visual].row : min(visual, rows.rowCount - 1)
+        func line(_ i: Int) -> Int? { onLeft ? rows.rows[i].left : rows.rows[i].right }
+        for i in start..<rows.rowCount { if let l = line(i) { return l } }
+        for i in stride(from: start - 1, through: 0, by: -1) { if let l = line(i) { return l } }
+        return nil
+    }
+
+    /// `topLine` で控えた行（`onLeft` 側の `line` 行目）が一番上に来るよう戻す。
+    /// **違いは選ばない**（自動で次の違いへ進めない）。次へ進むのは ⌥↓ を押したときだけ。
+    func restore(line: Int, onLeft: Bool) {
+        guard rows.rowCount > 0 else { return }
+        let index = rows.rows.firstIndex { r in
+            guard let l = onLeft ? r.left : r.right else { return false }
+            return l >= line
+        } ?? rows.rowCount - 1
+        let visual = isUnified ? unifiedFirstLine[index] : index
+        let clip = scrollView.contentView
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: max(0, tableView.rect(ofRow: visual).minY)))
+        scrollView.reflectScrolledClipView(clip)
+        currentSpot = nil
+    }
+
+    /// `index` 番目の違いを選ぶ。**画面は動かさない**（範囲の外なら端の違い）。
+    /// 適用のあと「次の違い」を選んでおくのに使う ── 続けて「右へ適用」が押せる。
+    func selectSpot(_ index: Int) -> Int? {
+        guard !rows.hunks.isEmpty else { return nil }
+        let spot = min(max(index, 0), rows.hunks.count - 1)
+        currentSpot = spot
+        let row = rows.hunks[spot].row
+        selectingProgrammatically = true
+        tableView.selectRowIndexes(IndexSet(integer: isUnified ? unifiedFirstLine[row] : row), byExtendingSelection: false)
+        selectingProgrammatically = false
+        return spot
+    }
+
     private func reveal(row: Int) {
         guard rows.rowCount > 0 else { return }
         let row = min(row, rows.rowCount - 1)
@@ -180,7 +228,13 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        if !selectingProgrammatically { currentSpot = nil }
+        guard !selectingProgrammatically else { return }
+        // 表の行をクリックしたら、その行を含む違いを選ぶ（適用アイコンが押せる）。違いの外なら選ばない。
+        let visual = tableView.selectedRow
+        guard visual >= 0 else { currentSpot = nil; return }
+        let row = isUnified && unifiedLines.indices.contains(visual) ? unifiedLines[visual].row : visual
+        currentSpot = rows.hunks.firstIndex { row >= $0.row && row < $0.row + $0.rows }
+        onSpotSelected?(currentSpot)
     }
 
     private var currentRow: Int {
@@ -205,7 +259,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
                 v.fullTint = Self.Tint.collapsed
             } else {
                 switch u.side {
-                case .both:  v.fullTint = nil
+                case .both:  v.fullTint = isMerged(r) ? Self.Tint.merged : nil
                 // 左は赤、右は緑（置き換えの 2 行も）。ヘッダの「− 左」「+ 右」の色と合わせる。
                 case .left:  v.fullTint = Self.Tint.removed
                 case .right: v.fullTint = Self.Tint.added
@@ -220,8 +274,29 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         } else {
             v.leftTint = Self.tint(for: r.kind, side: .left)
             v.rightTint = Self.tint(for: r.kind, side: .right)
+            // マージで持ってきた行は、書き換えた側だけ青く塗る。
+            let merged = mergedSides(r)
+            if merged.left { v.leftTint = Self.Tint.merged }
+            if merged.right { v.rightTint = Self.Tint.merged }
         }
         return v
+    }
+
+    /// 直前のマージで持ってきた行か（適用したあとは、もう両側で同じ行）。
+    private func isMerged(_ r: TextRows.Row) -> Bool {
+        let s = mergedSides(r)
+        return s.left || s.right
+    }
+
+    /// 適用で持ってきた行は、どちら側のファイルの行か（書き換えた側）。
+    private func mergedSides(_ r: TextRows.Row) -> (left: Bool, right: Bool) {
+        guard !rows.marks.isEmpty, r.kind == .equal, r.collapsedCount == nil else { return (false, false) }
+        var left = false, right = false
+        for m in rows.marks {
+            if m.onLeft, let l = r.left, m.lines.contains(l) { left = true }
+            if !m.onLeft, let x = r.right, m.lines.contains(x) { right = true }
+        }
+        return (left, right)
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
