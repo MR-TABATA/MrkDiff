@@ -188,13 +188,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let about = NSMenuItem(title: S.menuAbout, action: #selector(openAbout(_:)), keyEquivalent: "")
         about.target = self
         appMenu.addItem(about)
+        // 「ライセンス…」は「…について」の直下、設定の上（MrkEditor・MrkDown と同じ並び）
+        let lic = NSMenuItem(title: S.menuLicense, action: #selector(openLicense(_:)), keyEquivalent: "")
+        lic.target = self
+        appMenu.addItem(lic)
         appMenu.addItem(.separator())
         let prefs = NSMenuItem(title: S.menuPreferences, action: #selector(openPreferences(_:)), keyEquivalent: ",")
         prefs.target = self
         appMenu.addItem(prefs)
-        let lic = NSMenuItem(title: S.menuLicense, action: #selector(openLicense(_:)), keyEquivalent: "")
-        lic.target = self
-        appMenu.addItem(lic)
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: S.menuQuit, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
