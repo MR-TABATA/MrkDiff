@@ -413,6 +413,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             sizeA = rows.result.sizeA; sizeB = rows.result.sizeB
         case .text(let rows, let a, let b, let raw, let structuredLabels):
             let t = TextTable(rows: rows)
+            t.onLayoutChanged = { [weak self] in self?.refreshNameLabels() }
             t.isMergeable = raw
             t.structuredLabels = structuredLabels
             t.onSpotSelected = { [weak self] i in if let i { self?.spots.select(i) } }
@@ -447,6 +448,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             sizeA = da.count; sizeB = db.count
         case .docx(let rows, let others, let a, let b):
             let t = TextTable(rows: rows)
+            t.onLayoutChanged = { [weak self] in self?.refreshNameLabels() }
             t.extraSummary = others > 0 ? S.docxOthers(others) : nil
             pane = t
             sizeA = a; sizeB = b
@@ -528,7 +530,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     private func refreshNameLabels() {
         let session = current
         let t = Theme.current()
-        let unified = Settings.unifiedText && session.pane is TextTable
+        let unified = (session.pane as? TextTable)?.isUnifiedLayout ?? false
         for (label, text, mark, color) in [(labelA, session.labelAText, "−", NSColor.systemRed),
                                            (labelB, session.labelBText, "+", NSColor.systemGreen)] {
             label.textColor = t.chromeText

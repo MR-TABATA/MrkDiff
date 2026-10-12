@@ -17,7 +17,8 @@ enum Settings {
         static let hexEditorBookmark = "hexEditorBookmark"
         static let ignoreWhitespace = "ignoreWhitespace"
         static let showInvisibles = "showInvisibles"
-        static let unifiedText = "unifiedText"
+        static let unifiedText = "unifiedText"      // 旧設定（真偽値）。読むだけ
+        static let textLayout = "textLayout"
         static let forceTextExtensions = "forceTextExtensions"
     }
 
@@ -123,11 +124,15 @@ enum Settings {
         set { d.set(newValue, forKey: Key.showInvisibles); changed() }
     }
 
-    /// テキストの表を 1 列の統合表示（VS Code の Inline View）にするか。既定は左右に並べる。
+    /// テキストの表の並べ方（左右・1 列・幅で自動）。既定は左右に並べる。
     /// 表の並べ方だけ ── diff は取り直さない。
-    static var unifiedText: Bool {
-        get { d.bool(forKey: Key.unifiedText) }
-        set { d.set(newValue, forKey: Key.unifiedText); changed() }
+    /// 以前の「1 列で表示」（真偽値）を使っていた人の設定は、新しい値が無いあいだ引き継ぐ。
+    static var textLayout: TextLayout {
+        get {
+            TextLayout.stored(raw: d.string(forKey: Key.textLayout),
+                              legacyUnified: d.bool(forKey: Key.unifiedText))
+        }
+        set { d.set(newValue.rawValue, forKey: Key.textLayout); changed() }
     }
 
     /// 拡張子ごとの「強制テキスト扱い」。**中身での判定（`detectKind`）への手動上書き**

@@ -162,9 +162,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
     /// 「開く」は AppDelegate が受けるので、試用切れの灰色もここで。
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool { license.access.allowsUse }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.action == #selector(openTwoFiles(_:)) || item.action == #selector(openByPath(_:))
+        switch item.action {
+        case #selector(setLayoutAutomatic(_:)): item.state = Settings.textLayout == .automatic ? .on : .off
+        case #selector(setLayoutSideBySide(_:)): item.state = Settings.textLayout == .sideBySide ? .on : .off
+        case #selector(setLayoutUnified(_:)): item.state = Settings.textLayout == .unified ? .on : .off
+        default: break
+        }
+        return item.action == #selector(openTwoFiles(_:)) || item.action == #selector(openByPath(_:))
             ? license.access.allowsUse : true
     }
+
+    @objc private func setLayoutAutomatic(_ sender: Any?) { Settings.textLayout = .automatic }
+    @objc private func setLayoutSideBySide(_ sender: Any?) { Settings.textLayout = .sideBySide }
+    @objc private func setLayoutUnified(_ sender: Any?) { Settings.textLayout = .unified }
 
     @objc private func openLicense(_ sender: Any?) { license.openWindow() }
 
@@ -265,6 +275,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let prev = NSMenuItem(title: S.menuPrevSpot, action: #selector(MainWindowController.previousSpot(_:)), keyEquivalent: String(UnicodeScalar(NSUpArrowFunctionKey)!))
         prev.keyEquivalentModifierMask = [.option]
         viewMenu.addItem(prev)
+        viewMenu.addItem(.separator())
+        // テキストの並べ方（自動・左右・1 列）。VS Code の Inline / Side by Side / Automatic と同じ 3 択。
+        let layoutItem = NSMenuItem(title: S.menuTextLayout, action: nil, keyEquivalent: "")
+        let layoutMenu = NSMenu(title: S.menuTextLayout)
+        for (title, action) in [(S.menuLayoutAutomatic, #selector(setLayoutAutomatic(_:))),
+                                (S.menuLayoutSideBySide, #selector(setLayoutSideBySide(_:))),
+                                (S.menuLayoutUnified, #selector(setLayoutUnified(_:)))] {
+            layoutMenu.addItem(NSMenuItem(title: title, action: action, keyEquivalent: ""))
+        }
+        layoutItem.submenu = layoutMenu
+        viewMenu.addItem(layoutItem)
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
 

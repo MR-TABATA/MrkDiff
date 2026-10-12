@@ -32,6 +32,10 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     /// 統合表示（1 列）のとき、表の 1 行ごとの中身と、`rows` の各行が最初に現れる表の行。
     /// 左右表示のときは空（表の行 ＝ `rows` の添字）。
     private var isUnified = false
+    /// 今、1 列で見せているか（自動のときは幅で変わる）。名前ラベルの印などが読む。
+    var isUnifiedLayout: Bool { isUnified }
+    /// 見せ方（左右／1 列）が変わったとき。幅で自動に切り替わった場合も呼ぶ。
+    var onLayoutChanged: (() -> Void)?
     private var unifiedLines: [TextRows.UnifiedLine] = []
     private var unifiedFirstLine: [Int] = []
 
@@ -84,6 +88,11 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.applySettings() }
         }
+        // 窓の幅が変わったら、自動のときだけ並べ方を見直す。
+        scrollView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: scrollView, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reevaluateAutomaticLayout() }
+        }
         tableView.intercellSpacing = NSSize(width: 6, height: 0)
         tableView.allowsMultipleSelection = false
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
@@ -93,14 +102,28 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         scrollView.borderType = .noBorder
     }
 
+    /// 自動のとき、幅で並べ方が変わるなら組み直す。違いの選択（今の違い）は残す。
+    private func reevaluateAutomaticLayout() {
+        guard Settings.textLayout == .automatic else { return }
+        let next = TextLayout.automatic.isUnified(width: scrollView.bounds.width, current: isUnified)
+        guard next != isUnified else { return }
+        let spot = currentSpot
+        applySettings()
+        if let spot { _ = selectSpot(spot) }
+    }
+
     private func applySettings() {
         font = Settings.font(weight: .regular)
-        isUnified = Settings.unifiedText
+        let wasUnified = isUnified
+        isUnified = Settings.textLayout.isUnified(width: scrollView.bounds.width, current: isUnified)
         if isUnified {
             (unifiedLines, unifiedFirstLine) = rows.unified
         } else {
             unifiedLines = []; unifiedFirstLine = []
         }
+        // **列を隠す・出す前に、行の数を取り直す。** 先に列を動かすと、表が前の見せ方の行（1 列は左右より
+        // 行が多い）のまま行を作り直そうとして、今の見せ方の行数を超えた添字を引く（落ちる）。
+        tableView.reloadData()
         // 統合表示は 行番号（左）| 行番号（右）| 文字。文字の列は右の列を使い、左の文字の列は隠す。
         tableView.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(Column.textA.rawValue))?.isHidden = isUnified
         // 統合表示は列の見出し（左／右）が要らない ── 左右はヘッダの「− 左」「+ 右」が言う。
@@ -115,6 +138,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             tableView.usesAlternatingRowBackgroundColors = false
         }
         tableView.reloadData()
+        if isUnified != wasUnified { onLayoutChanged?() }
     }
 
     // MARK: - DiffPane
@@ -246,7 +270,11 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
 
     func numberOfRows(in tableView: NSTableView) -> Int { isUnified ? unifiedLines.count : rows.rowCount }
 
+    /// 今の見せ方での表の行数。表が古い行番号で問い合わせてきても、範囲の外は黙って弾くための物差し。
+    private var visualRowCount: Int { isUnified ? unifiedLines.count : rows.rowCount }
+
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        guard row >= 0, row < visualRowCount else { return nil }
         let v = tableView.makeRowView("textRow") { TextRowView() }
         v.table = tableView
         v.fullTint = nil
@@ -300,7 +328,8 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let tableColumn, let column = Column(rawValue: tableColumn.identifier.rawValue) else { return nil }
+        guard let tableColumn, let column = Column(rawValue: tableColumn.identifier.rawValue),
+              row >= 0, row < visualRowCount else { return nil }
         let cell = tableView.makeLabelCell(tableColumn.identifier, font: font)
         cell.font = font
         if isUnified {

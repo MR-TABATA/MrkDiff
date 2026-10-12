@@ -14,7 +14,7 @@ final class PreferencesWindowController: NSWindowController {
     private let highlight = NSButton(checkboxWithTitle: S.highlightDifferences, target: nil, action: nil)
     private let ignoreWhitespace = NSButton(checkboxWithTitle: S.prefsIgnoreWhitespace, target: nil, action: nil)
     private let showInvisibles = NSButton(checkboxWithTitle: S.prefsShowInvisibles, target: nil, action: nil)
-    private let unifiedText = NSButton(checkboxWithTitle: S.prefsUnifiedText, target: nil, action: nil)
+    private let textLayout = NSPopUpButton(frame: .zero, pullsDown: false)
     private let forceTextField = NSTextField()
     private let themePopup = NSPopUpButton()
     private let sample = NSTextField(labelWithString: "AaBbYy 0123 ()=>{} 日本語ログ")
@@ -61,7 +61,7 @@ final class PreferencesWindowController: NSWindowController {
         highlight.state = Settings.imageHighlight ? .on : .off
         ignoreWhitespace.state = Settings.ignoreWhitespace ? .on : .off
         showInvisibles.state = Settings.showInvisibles ? .on : .off
-        unifiedText.state = Settings.unifiedText ? .on : .off
+        textLayout.selectItem(at: TextLayout.allCases.firstIndex(of: Settings.textLayout) ?? 0)
         forceTextField.stringValue = Settings.forceTextExtensionsRaw
         themePopup.selectItem(at: ThemePreset.allCases.firstIndex(of: Theme.preset) ?? 0)
         let t = Theme.current()
@@ -103,7 +103,9 @@ final class PreferencesWindowController: NSWindowController {
     @objc private func highlightChanged(_ s: NSButton) { Settings.imageHighlight = s.state == .on }
     @objc private func ignoreWhitespaceChanged(_ s: NSButton) { Settings.ignoreWhitespace = s.state == .on }
     @objc private func showInvisiblesChanged(_ s: NSButton) { Settings.showInvisibles = s.state == .on }
-    @objc private func unifiedTextChanged(_ s: NSButton) { Settings.unifiedText = s.state == .on }
+    @objc private func textLayoutChanged(_ s: NSPopUpButton) {
+        Settings.textLayout = TextLayout.allCases[max(0, s.indexOfSelectedItem)]
+    }
     @objc private func forceTextChanged(_ s: NSTextField) { Settings.forceTextExtensionsRaw = s.stringValue }
 
     @objc private func chooseEditorTapped() {
@@ -184,7 +186,8 @@ final class PreferencesWindowController: NSWindowController {
         highlight.target = self; highlight.action = #selector(highlightChanged(_:))
         ignoreWhitespace.target = self; ignoreWhitespace.action = #selector(ignoreWhitespaceChanged(_:))
         showInvisibles.target = self; showInvisibles.action = #selector(showInvisiblesChanged(_:))
-        unifiedText.target = self; unifiedText.action = #selector(unifiedTextChanged(_:))
+        for t in [S.layoutAutomatic, S.layoutSideBySide, S.layoutUnified] { textLayout.addItem(withTitle: t) }
+        textLayout.target = self; textLayout.action = #selector(textLayoutChanged(_:))
         forceTextField.placeholderString = S.prefsForceTextPlaceholder
         forceTextField.target = self; forceTextField.action = #selector(forceTextChanged(_:))
         forceTextField.widthAnchor.constraint(equalToConstant: 220).isActive = true
@@ -220,7 +223,7 @@ final class PreferencesWindowController: NSWindowController {
             [label(S.prefsHexEditor), hexEditorRow],
             [NSGridCell.emptyContentView, ignoreWhitespace],
             [NSGridCell.emptyContentView, showInvisibles],
-            [NSGridCell.emptyContentView, unifiedText],
+            [label(S.prefsTextLayout), textLayout],
             [label(S.prefsForceText), forceTextField],
             [label(S.prefsGitIntegration), gitIntegration.view],
         ])
