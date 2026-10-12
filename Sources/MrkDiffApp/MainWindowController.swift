@@ -29,6 +29,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     private let paneHost = NSView()
     /// 左のタブ一覧（開いている比較）。
     private let tabs = TabSidebar()
+    /// 閉じた比較（⌘⇧T で、いちばん新しいものから開き直す）。窓ごと。
+    private var closedComparisons = ClosedComparisons()
     /// 買っていない人向けの 1 行（試用中 ── ◯月◯日 ◯:◯◯ まで）。買っていれば空。
     private let accessNote = NSTextField(labelWithString: "")
     /// 試用が終わったときに表の代わりに出す板。
@@ -247,6 +249,10 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     /// 最後の 1 つを閉じても、窓は閉じない ── 代わりに空のタブへ戻る。
     private func closeTab(at i: Int) {
         guard sessions.indices.contains(i) else { return }
+        // 2 つ揃った比較だけ覚える（片方だけ待っているタブや空のタブは、戻す先が無い）。
+        if let a = sessions[i].urlA, let b = sessions[i].urlB {
+            closedComparisons.push(.init(a: a, b: b))
+        }
         sessions.remove(at: i)
         if sessions.isEmpty { sessions.append(Session()) }
         activeIndex = min(i, sessions.count - 1)
@@ -568,6 +574,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         switch item.action {
         case #selector(clearComparison(_:)):
             return mayUse && (sessions.count > 1 || pane != nil)
+        case #selector(reopenClosedComparison(_:)):
+            return mayUse && !closedComparisons.isEmpty
         case #selector(nextSpot(_:)), #selector(previousSpot(_:)):
             return pane != nil && mayUse
         case #selector(scrollToTop(_:)), #selector(scrollToBottom(_:)):
@@ -723,6 +731,13 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     /// タブを消す（ファイル ▸ 比較を消す・⌘⌫・ツールバー「消す」）。最後の 1 つなら
     /// 窓は閉じず、空のタブへ戻る。
     @objc func clearComparison(_ sender: Any?) { closeTab(at: activeIndex) }
+
+    /// ファイル ▸ 閉じた比較を開き直す（⌘⇧T）。いちばん新しく閉じた組を新しいタブで開く。
+    @objc func reopenClosedComparison(_ sender: Any?) {
+        guard mayUse else { NSSound.beep(); return }
+        guard let entry = closedComparisons.pop() else { NSSound.beep(); return }
+        openNewComparison(a: entry.a, b: entry.b)
+    }
 
     /// ドロップ。2 つなら**新しいタブ**として比べる（今のタブが空ならそこへ入れる）。
     /// 1 つで、組がもうあるなら**落とした側だけ差し替える**（左半分なら A、右半分なら B）。

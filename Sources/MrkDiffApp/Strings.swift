@@ -54,6 +54,7 @@ enum S {
     static let menuOpenEditorA  = t("左をエディタで開く", "Open Left in Editor")
     static let menuOpenEditorB  = t("右をエディタで開く", "Open Right in Editor")
     static let menuClear        = t("比較を消す", "Clear Comparison")
+    static let menuReopenClosed = t("閉じた比較を開き直す", "Reopen Closed Comparison")
     static let menuClose        = t("閉じる", "Close")
     static let menuEdit         = t("編集", "Edit")
     static let menuCut          = t("切り取り", "Cut")

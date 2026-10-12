@@ -229,6 +229,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let clear = NSMenuItem(title: S.menuClear, action: #selector(MainWindowController.clearComparison(_:)), keyEquivalent: "\u{8}")
         clear.keyEquivalentModifierMask = [.command]
         fileMenu.addItem(clear)
+        // ⌘⇧T で、閉じた比較を新しいものから 1 つずつ開き直す（ブラウザの「閉じたタブを開く」と同じ）。
+        let reopen = NSMenuItem(title: S.menuReopenClosed, action: #selector(MainWindowController.reopenClosedComparison(_:)), keyEquivalent: "t")
+        reopen.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(reopen)
         fileMenu.addItem(withTitle: S.menuClose, action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
