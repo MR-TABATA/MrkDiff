@@ -38,7 +38,7 @@ enum PathInput {
     }
 
     /// シェルの `\ `（スペース）・`\(` などのエスケープを外す。末尾の `\` だけは残す。
-    private static func unescapeShell(_ s: String) -> String {
+    static func unescapeShell(_ s: String) -> String {
         var out = ""
         var escaped = false
         for ch in s {

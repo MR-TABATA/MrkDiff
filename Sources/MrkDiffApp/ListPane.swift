@@ -25,10 +25,10 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     /// 同じでない行だけを並べる（同じ行は数だけ要約に出す）。添字は `diff.rows` のもの。
     private let shown: [Int]
     /// フォルダのとき、行の 2 本を開くための根。zip なら nil。
-    private let roots: (URL, URL)?
+    private let roots: (Endpoint, Endpoint)?
     private let kind: ListKind
     /// 行のダブルクリックで、その 2 本を開く（窓が差す）。
-    var onOpenPair: ((URL, URL) -> Void)?
+    var onOpenPair: ((Endpoint, Endpoint) -> Void)?
     private var currentSpot: Int?
     private var selectingProgrammatically = false
 
@@ -36,7 +36,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
 
     enum Column: String, CaseIterable { case status, path }
 
-    init(diff: TreeDiff, roots: (URL, URL)?, kind: ListKind) {
+    init(diff: TreeDiff, roots: (Endpoint, Endpoint)?, kind: ListKind) {
         self.diff = diff
         self.roots = roots
         self.kind = kind
@@ -154,7 +154,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         guard let roots, tableView.clickedRow >= 0 else { return }
         let r = diff.rows[shown[tableView.clickedRow]]
         guard r.status == .changed else { NSSound.beep(); return }
-        onOpenPair?(roots.0.appendingPathComponent(r.path), roots.1.appendingPathComponent(r.path))
+        onOpenPair?(roots.0.appending(r.path), roots.1.appending(r.path))
     }
 
     static func statusLabel(_ s: TreeDiff.Status) -> String {

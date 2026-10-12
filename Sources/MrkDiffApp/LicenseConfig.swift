@@ -31,9 +31,19 @@ public struct LicenseConfig: Sendable {
             polarOrganizationId: env["MRKDIFF_POLAR_ORG"] ?? "a9b883b2-ed88-4734-adf2-71e02acb99d6",
             polarEnvironment: env["MRKDIFF_POLAR_ENV"] == "sandbox" ? .sandbox : .production,
             purchaseURL: URL(string: "https://buy.polar.sh/polar_cl_d6KBxOv3nFDqlc4iAShXcvyKOuoYhbFmG0kqY18zYj3"),
-            keychainService: "com.aaedit.MrkDiff.license",
+            keychainService: Self.keychainServiceName,
             recordSecret: SymmetricKey(data: Data(base64Encoded: Self.secretBase64)!)
         )
+    }
+
+    /// キーチェーンの置き場の名前。**開発ビルドだけ**、環境変数で別の名前にできる ── 自分の本物のライセンスの
+    /// 項目を読みに行かない（読むたびに、持ち主ではないビルドとして許可を聞かれる）。配布ビルドには存在しない。
+    ///   `MRKDIFF_KEYCHAIN_SERVICE=com.aaedit.MrkDiff.license.dev`
+    private static var keychainServiceName: String {
+        #if DEBUG
+        if let name = ProcessInfo.processInfo.environment["MRKDIFF_KEYCHAIN_SERVICE"], !name.isEmpty { return name }
+        #endif
+        return "com.aaedit.MrkDiff.license"
     }
 
     /// 32 バイト。**変えると既存の購入者の記録が全部読めなくなる**（全員がキーを入れ直す）。

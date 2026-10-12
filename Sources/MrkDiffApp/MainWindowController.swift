@@ -55,6 +55,14 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     private final class Session {
         var urlA: URL?
         var urlB: URL?
+        /// ssh 先の側。あれば、その側の `url` は取ってきた手元の写し（フォルダなら空の置き場）で、
+        /// 画面に出す名前・書き戻し・エディタで開く、は ssh 先のものとして扱う。
+        var remoteA: RemoteSpec?
+        var remoteB: RemoteSpec?
+        var hasRemote: Bool { remoteA != nil || remoteB != nil }
+        /// 取ってきた ssh 先のファイルの置き場。このタブが無くなったら消す。
+        var tempRoot: URL?
+        deinit { if let tempRoot { try? FileManager.default.removeItem(at: tempRoot) } }
         /// 1 つだけドロップされたとき、もう 1 つを待つ。
         var pendingA: URL?
         var pane: DiffPane?
@@ -76,9 +84,11 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
 
         /// タブに出す短い名前。
         var tabTitle: String {
-            switch (urlA, urlB) {
-            case let (a?, b?): return "\(a.lastPathComponent) ↔ \(b.lastPathComponent)"
-            case let (a?, nil): return a.lastPathComponent
+            let nameA = remoteA?.tabName ?? urlA?.lastPathComponent
+            let nameB = remoteB?.tabName ?? urlB?.lastPathComponent
+            switch (nameA, nameB) {
+            case let (a?, b?): return "\(a) ↔ \(b)"
+            case let (a?, nil): return a
             default: return S.newTabTitle
             }
         }
@@ -193,7 +203,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     /// （空タブを積み上げない）。フォルダ一覧の行を開いたときも、ここを通る。
     func openNewComparison(a: URL, b: URL) {
         guard mayUse else { NSSound.beep(); return }
-        if current.urlA != nil || current.urlB != nil || current.pendingA != nil {
+        if current.urlA != nil || current.urlB != nil || current.pendingA != nil || current.hasRemote {
             sessions.append(Session())
             activeIndex = sessions.count - 1
         }
@@ -210,6 +220,189 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         case let (nil, b?): replace(b, forA: false)
         case (nil, nil): break
         }
+    }
+
+    // MARK: - ssh 先との比較（`mrdiff --ssh` の GUI 版）
+
+    /// 「パスを指定して開く」の、ssh 先も入りうる版。手元だけなら従来どおり（`openPaths`）。
+    /// ssh 先を含むときは、もう片方が要る ── 指定した側と今のタブのもう片方を組にする。
+    /// 返り値は、開けなかったときの理由（ダイアログに出す）。
+    @discardableResult
+    func openEndpoints(left: Endpoint?, right: Endpoint?) -> String? {
+        guard mayUse else { NSSound.beep(); return nil }
+        if left?.remote == nil, right?.remote == nil {
+            openPaths(left: left?.localURL, right: right?.localURL)
+            return nil
+        }
+        switch (left, right) {
+        case let (a?, b?):
+            openNewEndpoints(a: a, b: b)
+        case let (a?, nil):
+            guard let b = currentEndpoint(forA: false) else { return S.remoteNeedsBoth }
+            replaceEndpoint(a, other: b, forA: true)
+        case let (nil, b?):
+            guard let a = currentEndpoint(forA: true) else { return S.remoteNeedsBoth }
+            replaceEndpoint(b, other: a, forA: false)
+        case (nil, nil): break
+        }
+        return nil
+    }
+
+    /// 今のタブの、`forA` 側の比べる先（ssh 先ならその指定、手元なら URL）。無ければ nil。
+    private func currentEndpoint(forA: Bool) -> Endpoint? {
+        if let remote = forA ? current.remoteA : current.remoteB { return .remote(remote) }
+        return (forA ? urlA : urlB).map { .local($0) }
+    }
+
+    /// 片方だけ差し替える（ssh 先を含む）。今のタブの中身を入れ替える ── 新しいタブにはしない。
+    private func replaceEndpoint(_ endpoint: Endpoint, other: Endpoint, forA: Bool) {
+        loadEndpoints(a: forA ? endpoint : other, b: forA ? other : endpoint, in: current)
+    }
+
+    /// 新しい比較をタブとして開く。手元だけなら従来の `openNewComparison`。
+    func openNewEndpoints(a: Endpoint, b: Endpoint) {
+        if let x = a.localURL, let y = b.localURL { openNewComparison(a: x, b: y); return }
+        guard mayUse else { NSSound.beep(); return }
+        if current.urlA != nil || current.urlB != nil || current.pendingA != nil || current.hasRemote {
+            sessions.append(Session())
+            activeIndex = sessions.count - 1
+        }
+        loadEndpoints(a: a, b: b, in: current)
+    }
+
+    /// ssh 先を含む組を、繋いで・取って・比べる。繋ぐ間はタブに「繋いでいます」を出し、裏で進める。
+    /// 失敗は、そのタブに理由を出す（ダイアログは閉じたあとなので）。
+    private func loadEndpoints(a: Endpoint, b: Endpoint, in session: Session) {
+        guard mayUse else { NSSound.beep(); return }
+        session.pendingA = nil
+        if session.remoteA != a.remote || session.remoteB != b.remote || session.urlA != a.localURL || session.urlB != b.localURL {
+            session.mergeMarks = []
+        }
+        session.remoteA = a.remote
+        session.remoteB = b.remote
+        session.urlA = a.localURL
+        session.urlB = b.localURL
+        session.pane = nil
+        session.loadError = nil
+        session.labelAText = S.left + "  " + a.display
+        session.labelBText = S.right + "  " + b.display
+        session.summaryText = S.remoteConnecting
+        session.windowTitle = "\(a.shortName) ↔ \(b.shortName) — MrkDiff Hex"
+        // 前の取得の写しは、このタブでは使わない（取り直す）。
+        if let old = session.tempRoot { try? FileManager.default.removeItem(at: old); session.tempRoot = nil }
+        let root = RemoteScratch.newRoot()
+        session.tempRoot = root
+        reloadTabs()
+        renderActiveSession()
+
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let result: Result<Prepared, RemotePrepareError> = Result {
+                do { return try Self.prepare(a, b, root: root) }
+                catch let e as RemotePrepareError { throw e }
+                catch { throw RemotePrepareError.failed(a.display, "\(error)") }
+            }.mapError { $0 as! RemotePrepareError }
+            await MainActor.run { [weak self] in self?.finishRemote(result, a: a, b: b, in: session) }
+        }
+    }
+
+    /// 開いている ssh 先を含むタブを、取り直して読み直す（設定が変わったとき）。
+    private func reloadRemote(_ session: Session) {
+        guard let a = session.remoteA.map({ Endpoint.remote($0) }) ?? session.urlA.map({ Endpoint.local($0) }),
+              let b = session.remoteB.map({ Endpoint.remote($0) }) ?? session.urlB.map({ Endpoint.local($0) }) else { return }
+        loadEndpoints(a: a, b: b, in: session)
+    }
+
+    private enum Prepared {
+        /// 2 つのファイル（ssh 先は取ってきた手元の写し）。
+        case files(URL, URL)
+        /// 2 つのフォルダの指紋の比べ（ssh 先の側の URL は空の置き場）。
+        case folders(TreeDiff, URL, URL)
+    }
+
+    private enum RemotePrepareError: Error {
+        case missing(String)
+        case mismatch(String, String)
+        case failed(String, String)
+
+        var text: String {
+            switch self {
+            case .missing(let what):         return S.remoteMissing(what)
+            case .mismatch(let a, let b):    return S.remoteMismatch(a, b)
+            case .failed(let what, let why): return S.remoteFailed(what, why)
+            }
+        }
+    }
+
+    private func finishRemote(_ result: Result<Prepared, RemotePrepareError>, a: Endpoint, b: Endpoint, in session: Session) {
+        // 繋いでいる間に、同じタブで別の組が開かれていたら、古い結果は捨てる。
+        guard session.remoteA == a.remote, session.remoteB == b.remote else { return }
+        switch result {
+        case .failure(let error):
+            session.loadError = error.text
+            session.summaryText = ""
+            if session === current { renderActiveSession() }
+            reloadTabs()
+        case .success(.files(let urlA, let urlB)):
+            reloadLocal(a: urlA, b: urlB, target: session)
+        case .success(.folders(let diff, let urlA, let urlB)):
+            session.urlA = urlA
+            session.urlB = urlB
+            apply(.list(diff, roots: (a, b), kind: .folder, 0, 0), to: session)
+        }
+    }
+
+    /// 裏で。種類を調べ、ファイルなら ssh 先のぶんを取り、フォルダなら指紋を取って比べる。
+    nonisolated private static func prepare(_ a: Endpoint, _ b: Endpoint, root: URL) throws -> Prepared {
+        func kind(_ e: Endpoint) throws -> RemoteAccess.Kind {
+            switch e {
+            case .local(let u):
+                var d: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: u.path, isDirectory: &d) else { return .missing }
+                return d.boolValue ? .directory : .file
+            case .remote(let s):
+                do { return try RemoteAccess.kind(of: s) }
+                catch let f as RemoteAccess.Failure { throw RemotePrepareError.failed(s.display, f.message) }
+            }
+        }
+        let ka = try kind(a), kb = try kind(b)
+        if ka == .missing { throw RemotePrepareError.missing(a.display) }
+        if kb == .missing { throw RemotePrepareError.missing(b.display) }
+        guard ka == kb else { throw RemotePrepareError.mismatch(a.display, b.display) }
+
+        func materialized(_ e: Endpoint, side: String) throws -> URL {
+            switch e {
+            case .local(let u): return u
+            case .remote(let s):
+                let dest = root.appendingPathComponent(side).appendingPathComponent(s.lastPathComponent)
+                do { try RemoteAccess.fetch(s, to: dest) }
+                catch let f as RemoteAccess.Failure { throw RemotePrepareError.failed(s.display, f.message) }
+                return dest
+            }
+        }
+        if ka == .file {
+            return .files(try materialized(a, side: "A"), try materialized(b, side: "B"))
+        }
+        func fingerprints(_ e: Endpoint) throws -> [String: String] {
+            switch e {
+            case .local(let u):  return try RemoteTree.local(u)
+            case .remote(let s):
+                do { return try RemoteAccess.fingerprints(s) }
+                catch let f as RemoteAccess.Failure { throw RemotePrepareError.failed(s.display, f.message) }
+            }
+        }
+        func placeholder(_ e: Endpoint, side: String) throws -> URL {
+            switch e {
+            case .local(let u): return u
+            case .remote(let s):
+                let dir = root.appendingPathComponent(side).appendingPathComponent(s.lastPathComponent)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                return dir
+            }
+        }
+        let l = try fingerprints(a), r = try fingerprints(b)
+        let diff = TreeDiff.compare(leftPaths: l.keys.sorted(), rightPaths: r.keys.sorted(),
+                                    leftHash: { l[$0] }, rightHash: { r[$0] })
+        return .folders(diff, try placeholder(a, side: "A"), try placeholder(b, side: "B"))
     }
 
     /// 一覧を今のディスクの状態に合わせて組み直す。片方だけ待っている（`showing == false`）
@@ -250,7 +443,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     private func closeTab(at i: Int) {
         guard sessions.indices.contains(i) else { return }
         // 2 つ揃った比較だけ覚える（片方だけ待っているタブや空のタブは、戻す先が無い）。
-        if let a = sessions[i].urlA, let b = sessions[i].urlB {
+        if let a = sessions[i].urlA, let b = sessions[i].urlB, !sessions[i].hasRemote {
             closedComparisons.push(.init(a: a, b: b))
         }
         sessions.remove(at: i)
@@ -273,16 +466,23 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     /// `load(a:b:)` の中身。設定変更で開いている複数のタブを読み直すときは、
     /// `target` に今のタブ以外も渡す（`Session` は private なので、この口も private）。
     private func reload(a: URL, b: URL, target: Session) {
+        // ssh 先を含む組は、取り直してから読む（手元の写しは、その取り直しの途中で作る）。
+        if target.hasRemote { reloadRemote(target); return }
+        reloadLocal(a: a, b: b, target: target)
+    }
+
+    /// 手元の 2 つ（ssh 先は取ってきた写し）を読んで比べる。
+    private func reloadLocal(a: URL, b: URL, target: Session) {
         guard mayUse else { NSSound.beep(); return }
         let session = target
         session.pendingA = nil
         if session.urlA != a || session.urlB != b { session.mergeMarks = [] }
         session.urlA = a
         session.urlB = b
-        session.labelAText = S.left + "  " + a.lastPathComponent
-        session.labelBText = S.right + "  " + b.lastPathComponent
+        session.labelAText = S.left + "  " + (session.remoteA?.display ?? a.lastPathComponent)
+        session.labelBText = S.right + "  " + (session.remoteB?.display ?? b.lastPathComponent)
         session.summaryText = S.working
-        session.windowTitle = "\(a.lastPathComponent) ↔ \(b.lastPathComponent) — MrkDiff Hex"
+        session.windowTitle = "\(session.remoteA?.tabName ?? a.lastPathComponent) ↔ \(session.remoteB?.tabName ?? b.lastPathComponent) — MrkDiff Hex"
         reloadTabs()
         renderActiveSession()
 
@@ -306,7 +506,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                     let l = try RemoteTree.local(a), r = try RemoteTree.local(b)
                     let d = TreeDiff.compare(leftPaths: l.keys.sorted(), rightPaths: r.keys.sorted(),
                                              leftHash: { l[$0] }, rightHash: { r[$0] })
-                    return .list(d, roots: (a, b), kind: .folder, 0, 0)
+                    return .list(d, roots: (.local(a), .local(b)), kind: .folder, 0, 0)
                 }
                 let da = try Data(contentsOf: a, options: .mappedIfSafe)
                 let db = try Data(contentsOf: b, options: .mappedIfSafe)
@@ -393,7 +593,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         case image(DecodedImage, DecodedImage, Int, Int)
         case pdf(Data, Data, PDFComparison, TextDiff?)
         case docx(TextRows, Int, Int, Int)
-        case list(TreeDiff, roots: (URL, URL)?, kind: ListKind, Int, Int)
+        case list(TreeDiff, roots: (Endpoint, Endpoint)?, kind: ListKind, Int, Int)
         case font(Data, Data, FontComparison)
     }
 
@@ -414,7 +614,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         case .text(let rows, let a, let b, let raw, let structuredLabels):
             let t = TextTable(rows: rows)
             t.onLayoutChanged = { [weak self] in self?.refreshNameLabels() }
-            t.isMergeable = raw
+            t.isMergeable = raw && !session.hasRemote    // ssh 先へは書き戻さない
             t.structuredLabels = structuredLabels
             t.onSpotSelected = { [weak self] i in if let i { self?.spots.select(i) } }
             pane = t
@@ -454,7 +654,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             sizeA = a; sizeB = b
         case .list(let d, let roots, let kind, let a, let b):
             let l = ListPane(diff: d, roots: roots, kind: kind)
-            l.onOpenPair = { [weak self] x, y in self?.openNewComparison(a: x, b: y) }
+            l.onOpenPair = { [weak self] x, y in self?.openNewEndpoints(a: x, b: y) }
             pane = l
             sizeA = a; sizeB = b
         case .font(let da, let db, let comparison):
@@ -464,7 +664,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         session.pane = pane
         session.loadError = nil
         session.summaryText = pane.summary
-        if let a = session.urlA, let b = session.urlB { RecentComparisons.record(a, b) }
+        if let a = session.urlA, let b = session.urlB, !session.hasRemote { RecentComparisons.record(a, b) }
         if sizeA > 0 || sizeB > 0 {
             session.labelAText += "  (\(S.fmt(sizeA)) B)"
             session.labelBText += "  (\(S.fmt(sizeB)) B)"
@@ -515,9 +715,11 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                 ? S.t("もう 1 つをドロップ（右）", "Drop the other file (right)")
                 : S.dropHint
             hintAlt.isHidden = waitingForSecond
-            hintStack.isHidden = false
-            hintCard.isHidden = false
-            refreshRecents(showing: !waitingForSecond)
+            // ssh 先へ繋いでいる間は、「ドロップしてください」を出さない（待っているのは相手ではなく接続）。
+            let connecting = session.hasRemote && session.loadError == nil
+            hintStack.isHidden = connecting
+            hintCard.isHidden = connecting
+            refreshRecents(showing: !waitingForSecond && !connecting)
             spots.titles = []
         }
         refreshNameLabels()
@@ -562,6 +764,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
 
     /// 片方だけ差し替える。相手がまだ無ければ、これを A（または B）として置いて相手を待つ。
     private func replace(_ url: URL, forA: Bool) {
+        if forA { current.remoteA = nil } else { current.remoteB = nil }
         if forA, let b = urlB {
             load(a: url, b: b)
         } else if !forA, let a = urlA {
@@ -585,9 +788,9 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         case #selector(replaceA(_:)), #selector(replaceB(_:)):
             return mayUse
         case #selector(openLeftInEditor(_:)):
-            return mayUse && urlA != nil && canOpenInEditor
+            return mayUse && urlA != nil && canOpenInEditor && current.remoteA == nil
         case #selector(openRightInEditor(_:)):
-            return mayUse && urlB != nil && canOpenInEditor
+            return mayUse && urlB != nil && canOpenInEditor && current.remoteB == nil
         case #selector(applyLeftToRight(_:)), #selector(applyRightToLeft(_:)):
             return mayUse && currentMergeHunk != nil
         case #selector(undoMerge(_:)):
@@ -606,8 +809,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     /// 今のタブの中身で、押せる状態か。
     private var canOpenInEditor: Bool { isBinaryPane ? Settings.hexEditorURL != nil : true }
 
-    @objc func openLeftInEditor(_ sender: Any?) { openInEditor(urlA) }
-    @objc func openRightInEditor(_ sender: Any?) { openInEditor(urlB) }
+    @objc func openLeftInEditor(_ sender: Any?) { openInEditor(current.remoteA == nil ? urlA : nil) }
+    @objc func openRightInEditor(_ sender: Any?) { openInEditor(current.remoteB == nil ? urlB : nil) }
 
     private func openInEditor(_ url: URL?) {
         guard mayUse, let url, canOpenInEditor else { NSSound.beep(); return }
@@ -902,10 +1105,10 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         case .changeB: item.toolTip = Self.tip(S.toolChangeB, urlB); return mayUse
         case .editorA:
             item.toolTip = Self.tip(S.toolEditorA, urlA)
-            return mayUse && urlA != nil && canOpenInEditor
+            return mayUse && urlA != nil && canOpenInEditor && current.remoteA == nil
         case .editorB:
             item.toolTip = Self.tip(S.toolEditorB, urlB)
-            return mayUse && urlB != nil && canOpenInEditor
+            return mayUse && urlB != nil && canOpenInEditor && current.remoteB == nil
         case .applyToRight, .applyToLeft: return mayUse && currentMergeHunk != nil
         case .undoMerge: return canUndoMerge
         case .previous, .next: return pane != nil && mayUse

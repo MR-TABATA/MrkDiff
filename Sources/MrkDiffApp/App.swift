@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
     private var about: AboutWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        RemoteScratch.removeAll()   // 前に落ちたときの、ssh 先から取ったファイルの残りを消す
         buildMenu()
         license.activate()
         NSApp.activate(ignoringOtherApps: true)
@@ -34,13 +35,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         }
         let args = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
         if args.count == 2 {
-            openPair(URL(fileURLWithPath: args[0]), URL(fileURLWithPath: args[1]))
+            // `MrkDiff Hex a.txt host:/path/a.txt` のように、ssh 先も渡せる（CLI の `mrdiff` と同じ書き方）。
+            let sides = args.map { arg -> Endpoint in
+                PathInput.parseRemote(arg).map { .remote($0) } ?? .local(URL(fileURLWithPath: arg))
+            }
+            openEndpointPair(sides[0], sides[1])
         } else if windows.isEmpty {
             newWindow()
         }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        RemoteScratch.removeAll()   // 閉じずに終わったタブの、ssh 先から取ったファイルを消す
+    }
 
     /// Finder から 2 つ選んで開いたとき。1 つだけなら空の窓に載せて、もう 1 つを待つ。
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -72,6 +81,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
     private func openPair(_ a: URL, _ b: URL) {
         let w = frontOrNewWindow()
         w.openNewComparison(a: a, b: b)
+    }
+
+    private func openEndpointPair(_ a: Endpoint, _ b: Endpoint) {
+        let w = frontOrNewWindow()
+        w.openNewEndpoints(a: a, b: b)
     }
 
     // MARK: - メニュー
@@ -141,10 +155,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         withExtendedLifetime(escape) {
             while alert.runModal() == .alertFirstButtonReturn {
                 do {
-                    let a = try PathInput.resolve(left.stringValue)
-                    let b = try PathInput.resolve(right.stringValue)
+                    let a = try PathInput.resolveEndpoint(left.stringValue)
+                    let b = try PathInput.resolveEndpoint(right.stringValue)
                     guard a != nil || b != nil else { alert.informativeText = S.pathNeedOne; continue }
-                    target.openPaths(left: a, right: b)
+                    // ssh 先を含むときは、相手が足りないなどの理由を返す（ダイアログを開いたまま直させる）。
+                    if let reason = target.openEndpoints(left: a, right: b) { alert.informativeText = reason; continue }
                     return
                 } catch PathInput.Failure.notFound(let p) {
                     alert.informativeText = S.pathNotFound(p)

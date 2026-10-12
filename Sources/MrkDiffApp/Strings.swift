@@ -113,8 +113,8 @@ enum S {
     static let newTabTitle      = t("新規", "New")
     static let menuOpenByPath   = t("パスを指定して開く…", "Open by Path…")
     static let pathDialogTitle  = t("パスを指定して開く", "Open by Path")
-    static let pathDialogMessage = t("コピーしたパスを貼り付けます。片方だけなら、もう片方は今のままです。",
-                                     "Paste copied paths. If you fill only one, the other stays as it is.")
+    static let pathDialogMessage = t("コピーしたパスを貼り付けます。ssh 先は host:/パス でも指定できます。片方だけなら、もう片方は今のままです。",
+                                     "Paste copied paths. A server can be given as host:/path. If you fill only one, the other stays as it is.")
     static let pathPlaceholder  = t("空のままなら今のまま（~/ も使えます）", "Leave empty to keep the current one (~/ works)")
     static let pathOpen         = t("開く", "Open")
     static let pathCancel       = t("キャンセル", "Cancel")
@@ -264,6 +264,16 @@ enum S {
     static let deactivate        = t("この Mac から外す", "Remove from this Mac")
     static let purchase          = t("購入…", "Buy…")
     static let working           = t("確認中…", "Checking…")
+    static let remoteConnecting  = t("ssh 先へ繋いでいます…", "Connecting over ssh…")
+    static func remoteMissing(_ what: String) -> String { t("ssh 先に見つかりません: \(what)", "Not found over ssh: \(what)") }
+    static func remoteMismatch(_ a: String, _ b: String) -> String {
+        t("フォルダとファイルは比べられません: \(a) と \(b)", "Can’t compare a folder with a file: \(a) and \(b)")
+    }
+    static func remoteFailed(_ what: String, _ why: String) -> String {
+        t("ssh で取れませんでした: \(what)\n\(why)", "Couldn’t reach it over ssh: \(what)\n\(why)")
+    }
+    static let remoteNeedsBoth   = t("ssh 先は、もう片方も指定してください（今のタブにもう片方が無いので）。",
+                                     "Enter the other side too (this tab has no other side to pair with).")
     static let statusNone        = t("未購入", "Not purchased")
     static let statusActive      = t("有効", "Active")
     static let statusLapsed      = t("期限切れ。もう一度インターネットに繋いで有効化してください。",
