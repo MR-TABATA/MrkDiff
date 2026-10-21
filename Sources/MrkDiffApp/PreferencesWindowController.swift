@@ -27,10 +27,15 @@ final class PreferencesWindowController: NSWindowController {
     private let hexEditorLabel = NSTextField(labelWithString: "")
     private let hexEditorChoose = NSButton(title: S.prefsChooseEditor, target: nil, action: nil)
     private let hexEditorReset = NSButton(title: S.prefsResetEditor, target: nil, action: nil)
+    private let timeMachineEnabled = NSButton(checkboxWithTitle: S.prefsTimeMachineEnable, target: nil, action: nil)
+    private let timeMachineMaxFileSize = NSPopUpButton()
+    private let timeMachineRetention = NSPopUpButton()
+    private let timeMachineUsageLabel = NSTextField(labelWithString: "")
+    private let timeMachinePurgeButton = NSButton(title: S.prefsTimeMachinePurgeNow, target: nil, action: nil)
     private let gitIntegration = GitIntegrationPane()
 
     init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 620),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 720),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = S.prefsTitle
         window.isReleasedWhenClosed = false
@@ -74,6 +79,28 @@ final class PreferencesWindowController: NSWindowController {
         editorReset.isEnabled = Settings.textEditorURL != nil
         hexEditorLabel.stringValue = Settings.hexEditorDisplayName ?? S.prefsNotSet
         hexEditorReset.isEnabled = Settings.hexEditorURL != nil
+
+        timeMachineEnabled.state = Settings.timeMachineEnabled ? .on : .off
+        timeMachineMaxFileSize.isEnabled = Settings.timeMachineEnabled
+        timeMachineRetention.isEnabled = Settings.timeMachineEnabled
+        timeMachinePurgeButton.isEnabled = Settings.timeMachineEnabled
+
+        let currentSize = Settings.timeMachineMaxFileSize
+        if let idx = Settings.timeMachineMaxFileSizeChoices.firstIndex(of: currentSize) {
+            timeMachineMaxFileSize.selectItem(at: idx)
+        }
+
+        let currentDays = Settings.timeMachineRetentionDays
+        if let idx = Settings.timeMachineRetentionDaysChoices.firstIndex(of: currentDays) {
+            timeMachineRetention.selectItem(at: idx)
+        }
+
+        updateTimeMachineUsage()
+    }
+
+    private func updateTimeMachineUsage() {
+        let bytes = TimeMachineStore.shared.databaseSizeBytes()
+        timeMachineUsageLabel.stringValue = S.fmt(Int(bytes)) + " B"
     }
 
     @objc private func themePicked(_ s: NSPopUpButton) {
@@ -150,6 +177,29 @@ final class PreferencesWindowController: NSWindowController {
         load()
     }
 
+    @objc private func timeMachineEnabledChanged(_ s: NSButton) {
+        Settings.timeMachineEnabled = s.state == .on
+        load()
+    }
+
+    @objc private func timeMachineMaxFileSizeChanged(_ s: NSPopUpButton) {
+        let idx = max(0, s.indexOfSelectedItem)
+        if idx < Settings.timeMachineMaxFileSizeChoices.count {
+            Settings.timeMachineMaxFileSize = Settings.timeMachineMaxFileSizeChoices[idx]
+        }
+    }
+
+    @objc private func timeMachineRetentionChanged(_ s: NSPopUpButton) {
+        let idx = max(0, s.indexOfSelectedItem)
+        if idx < Settings.timeMachineRetentionDaysChoices.count {
+            Settings.timeMachineRetentionDays = Settings.timeMachineRetentionDaysChoices[idx]
+        }
+    }
+
+    @objc private func purgeTimeMachineTapped() {
+        try? TimeMachineStore.shared.purge()
+        updateTimeMachineUsage()
+    }
 
     private func buildLayout() {
         guard let content = window?.contentView else { return }
@@ -209,6 +259,23 @@ final class PreferencesWindowController: NSWindowController {
         let tolRow = NSStackView(views: [tolerance, toleranceLabel])
         tolRow.orientation = .horizontal; tolRow.spacing = 8
 
+        timeMachineEnabled.target = self; timeMachineEnabled.action = #selector(timeMachineEnabledChanged(_:))
+        for size in Settings.timeMachineMaxFileSizeChoices {
+            let mb = size / (1024 * 1024)
+            timeMachineMaxFileSize.addItem(withTitle: "\(mb) MB")
+        }
+        timeMachineMaxFileSize.target = self; timeMachineMaxFileSize.action = #selector(timeMachineMaxFileSizeChanged(_:))
+
+        for days in Settings.timeMachineRetentionDaysChoices {
+            timeMachineRetention.addItem(withTitle: S.prefsDays(days))
+        }
+        timeMachineRetention.target = self; timeMachineRetention.action = #selector(timeMachineRetentionChanged(_:))
+
+        timeMachinePurgeButton.target = self; timeMachinePurgeButton.action = #selector(purgeTimeMachineTapped)
+        timeMachineUsageLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        let tmStorageRow = NSStackView(views: [timeMachineUsageLabel, timeMachinePurgeButton])
+        tmStorageRow.orientation = .horizontal; tmStorageRow.spacing = 8
+
         let grid = NSGridView(views: [
             [label(S.prefsTheme), themePopup],
             [NSGridCell.emptyContentView, sample],
@@ -225,6 +292,10 @@ final class PreferencesWindowController: NSWindowController {
             [NSGridCell.emptyContentView, showInvisibles],
             [label(S.prefsTextLayout), textLayout],
             [label(S.prefsForceText), forceTextField],
+            [label(S.prefsTimeMachine), timeMachineEnabled],
+            [label(S.prefsTimeMachineMaxFileSize), timeMachineMaxFileSize],
+            [label(S.prefsTimeMachineRetention), timeMachineRetention],
+            [label(S.prefsTimeMachineUsage), tmStorageRow],
             [label(S.prefsGitIntegration), gitIntegration.view],
         ])
         grid.rowSpacing = 12

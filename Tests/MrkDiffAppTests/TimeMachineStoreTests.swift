@@ -177,4 +177,51 @@ final class TimeMachineStoreTests: XCTestCase {
         try store.purge()
         XCTAssertNil(try store.fetchBlob(hash: hash))
     }
+
+    func testConfigUpdateAndFileSizeLimit() throws {
+        // 100 バイト上限に設定変更
+        store.updateConfig(TimeMachineStore.Config(enabled: true, maxFileSize: 100))
+
+        let smallData = "small text".data(using: .utf8)!
+        let largeData = String(repeating: "Large content exceeds limit! ", count: 20).data(using: .utf8)!
+
+        let compId = try store.recordComparison(
+            sourceA: "/a.txt",
+            sourceB: "/b.txt",
+            dataA: smallData,
+            dataB: largeData,
+            diffCount: 1,
+            identical: false
+        )
+        XCTAssertGreaterThan(compId, 0)
+
+        let comparisons = try store.recentComparisons(limit: 1)
+        XCTAssertEqual(comparisons.count, 1)
+        // smallData は保存されている
+        XCTAssertNotNil(comparisons[0].hashA)
+        // largeData は上限超過のため hashB が nil になっている
+        XCTAssertNil(comparisons[0].hashB)
+    }
+
+    func testConfigDisabledStopsRecording() throws {
+        // 無効化に設定
+        store.updateConfig(TimeMachineStore.Config(enabled: false))
+
+        let data = "test data".data(using: .utf8)!
+        let mergeId = try store.recordMerge(
+            targetURL: URL(fileURLWithPath: "/file.txt"),
+            spotIndex: 0,
+            beforeData: data,
+            afterData: data
+        )
+        XCTAssertEqual(mergeId, 0)
+
+        let compId = try store.recordComparison(
+            sourceA: "/a",
+            sourceB: "/b",
+            diffCount: 0,
+            identical: true
+        )
+        XCTAssertEqual(compId, 0)
+    }
 }

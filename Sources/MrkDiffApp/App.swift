@@ -23,6 +23,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         RemoteScratch.removeAll()   // 前に落ちたときの、ssh 先から取ったファイルの残りを消す
+        Settings.syncTimeMachineConfig()
+        Task.detached(priority: .background) {
+            try? TimeMachineStore.shared.purge()
+        }
         buildMenu()
         license.activate()
         NSApp.activate(ignoringOtherApps: true)

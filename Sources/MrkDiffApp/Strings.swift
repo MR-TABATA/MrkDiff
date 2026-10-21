@@ -48,6 +48,15 @@ enum S {
     static let prefsResetEditor    = t("既定に戻す", "Use Default")
     static let prefsSystemDefault  = t("システムの既定", "System Default")
     static let prefsNotSet         = t("未設定", "Not Set")
+
+    static let prefsTimeMachine    = t("Diff Time Machine:", "Diff Time Machine:")
+    static let prefsTimeMachineEnable = t("比較履歴とマージの永続Undo記録を保存", "Save comparison history & persistent Undo")
+    static let prefsTimeMachineMaxFileSize = t("1ファイルの保存上限:", "Per-file size limit:")
+    static let prefsTimeMachineRetention = t("履歴の保持期間:", "Retention period:")
+    static let prefsTimeMachinePurgeNow = t("今すぐ整理", "Clean Up Now")
+    static let prefsTimeMachineUsage = t("現在の使用容量:", "Current storage:")
+    static let prefsUnlimited      = t("無制限", "Unlimited")
+    static func prefsDays(_ n: Int) -> String { n == 0 ? prefsUnlimited : t("\(n) 日間", "\(n) days") }
     static let chooseEditorTitle   = t("エディタを選ぶ", "Choose an Editor")
     static let menuQuit         = t("MrkDiff Hex を終了", "Quit MrkDiff Hex")
     static let menuFile         = t("ファイル", "File")

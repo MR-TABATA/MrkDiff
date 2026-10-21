@@ -17,6 +17,20 @@ public final class TimeMachineStore {
         public var retentionDays: Int
         public var includeBinary: Bool
 
+        public init(
+            enabled: Bool = true,
+            maxFileSize: Int64 = 10 * 1024 * 1024,
+            maxTotalStorage: Int64 = 1024 * 1024 * 1024,
+            retentionDays: Int = 30,
+            includeBinary: Bool = true
+        ) {
+            self.enabled = enabled
+            self.maxFileSize = maxFileSize
+            self.maxTotalStorage = maxTotalStorage
+            self.retentionDays = retentionDays
+            self.includeBinary = includeBinary
+        }
+
         public static let `default` = Config(
             enabled: true,
             maxFileSize: 10 * 1024 * 1024,      // 10 MB
@@ -72,6 +86,7 @@ public final class TimeMachineStore {
     private var db: OpaquePointer?
     private let queue = DispatchQueue(label: "com.aaedit.MrkDiff.TimeMachineStore")
     public var config: Config
+    public let databasePath: String
 
     /// デフォルトの保存場所: ~/Library/Application Support/MrkDiff/history.db
     public static var defaultDatabaseURL: URL {
@@ -87,6 +102,7 @@ public final class TimeMachineStore {
 
     public init(path: String, config: Config = .default) throws {
         self.config = config
+        self.databasePath = path
 
         if path != ":memory:" {
             let dir = (path as NSString).deletingLastPathComponent
@@ -517,6 +533,23 @@ public final class TimeMachineStore {
 
     // MARK: - Auto-Purge & Maintenance
 
+    /// 設定を動的に更新する。
+    public func updateConfig(_ newConfig: Config) {
+        queue.sync {
+            self.config = newConfig
+        }
+    }
+
+    /// データベースファイル（本体および WAL ファイル）のディスク使用量（バイト）。
+    public func databaseSizeBytes() -> Int64 {
+        guard databasePath != ":memory:" else { return 0 }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: databasePath)
+        let mainSize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        let walAttrs = try? FileManager.default.attributesOfItem(atPath: databasePath + "-wal")
+        let walSize = (walAttrs?[.size] as? NSNumber)?.int64Value ?? 0
+        return mainSize + walSize
+    }
+
     /// 期限切れレコードと容量上限を超えたレコードをパージする。
     public func purge() throws {
         try queue.sync {
@@ -538,6 +571,7 @@ public final class TimeMachineStore {
             try execute(cleanOrphanSql)
 
             // 3. 領域回収
+            try execute("PRAGMA wal_checkpoint(TRUNCATE);")
             try execute("PRAGMA incremental_vacuum;")
         }
     }

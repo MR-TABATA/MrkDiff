@@ -20,6 +20,9 @@ enum Settings {
         static let unifiedText = "unifiedText"      // 旧設定（真偽値）。読むだけ
         static let textLayout = "textLayout"
         static let forceTextExtensions = "forceTextExtensions"
+        static let timeMachineEnabled = "timeMachineEnabled"
+        static let timeMachineMaxFileSize = "timeMachineMaxFileSize"
+        static let timeMachineRetentionDays = "timeMachineRetentionDays"
     }
 
     // 色は Theme（プリセット ＋ カスタム 2 色）。ここは読み口だけ。
@@ -159,6 +162,61 @@ enum Settings {
     /// `textEditorURL` の表示名（アプリ名。拡張子は落とす）。未設定なら nil。
     static var textEditorDisplayName: String? { displayName(textEditorURL) }
     static var hexEditorDisplayName: String? { displayName(hexEditorURL) }
+
+    /// Diff Time Machine の有効/無効
+    static var timeMachineEnabled: Bool {
+        get { d.object(forKey: Key.timeMachineEnabled) == nil ? true : d.bool(forKey: Key.timeMachineEnabled) }
+        set {
+            d.set(newValue, forKey: Key.timeMachineEnabled)
+            syncTimeMachineConfig()
+            changed()
+        }
+    }
+
+    /// 1 ファイルのスナップショット保存上限（バイト数）。既定は 10MB。
+    static var timeMachineMaxFileSize: Int64 {
+        get {
+            let v = d.object(forKey: Key.timeMachineMaxFileSize) as? NSNumber
+            return v?.int64Value ?? (10 * 1024 * 1024)
+        }
+        set {
+            d.set(NSNumber(value: newValue), forKey: Key.timeMachineMaxFileSize)
+            syncTimeMachineConfig()
+            changed()
+        }
+    }
+    static let timeMachineMaxFileSizeChoices: [Int64] = [
+        5 * 1024 * 1024,
+        10 * 1024 * 1024,
+        20 * 1024 * 1024,
+        50 * 1024 * 1024,
+        100 * 1024 * 1024,
+    ]
+
+    /// 履歴の保持日数（0 = 無制限）。既定は 30日。
+    static var timeMachineRetentionDays: Int {
+        get {
+            let v = d.object(forKey: Key.timeMachineRetentionDays) as? NSNumber
+            return v?.intValue ?? 30
+        }
+        set {
+            d.set(newValue, forKey: Key.timeMachineRetentionDays)
+            syncTimeMachineConfig()
+            changed()
+        }
+    }
+    static let timeMachineRetentionDaysChoices: [Int] = [7, 14, 30, 90, 0]
+
+    /// TimeMachineStore の設定を Settings の値と同期する
+    static func syncTimeMachineConfig() {
+        TimeMachineStore.shared.updateConfig(
+            TimeMachineStore.Config(
+                enabled: timeMachineEnabled,
+                maxFileSize: timeMachineMaxFileSize,
+                retentionDays: timeMachineRetentionDays
+            )
+        )
+    }
 
     private static func displayName(_ url: URL?) -> String? {
         url.map { FileManager.default.displayName(atPath: $0.path) }
