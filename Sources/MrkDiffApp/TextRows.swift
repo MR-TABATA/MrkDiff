@@ -70,7 +70,7 @@ public struct TextRows {
     /// 適用した行の目印（同じ 2 つのファイルを開いている間、適用のたびに増える）。
     public let marks: [Mark]
 
-    public init(diff: TextDiff, marks: [Mark] = []) {
+    public init(diff: TextDiff, marks: [Mark] = [], collapseIdentical: Bool = true) {
         self.diff = diff
         self.marks = marks
         var rows: [Row] = []
@@ -79,12 +79,12 @@ public struct TextRows {
         for (i, op) in ops.enumerated() {
             switch op {
             case let .equal(l, r, n):
-                // 畳むかどうかは「文脈の 2 倍を超えるか」で決める。小さな塊（全体が
-                // 完全一致の短いファイルを含む）はそのまま並べる ── 畳んでも得が無い。
+                // 畳むかどうかは「collapseIdentical が有効で、文脈の 2 倍を超えるか」で決める。
+                // 小さな塊（全体が完全一致の短いファイルを含む）はそのまま並べる ── 畳んでも得が無い。
                 // 全体が同じ（op が 1 つだけ）で、表に積める大きさなら畳まずに全部見せる。
                 // 畳むと「N 行 同じ」の 1 行しか残らず、マージで違いが無くなった画面が空に見える。
                 let wholeFileIdentical = ops.count == 1 && n <= Self.showAllWhenIdentical
-                if n <= 2 * Self.context || wholeFileIdentical {
+                if !collapseIdentical || n <= 2 * Self.context || wholeFileIdentical {
                     for k in 0..<n { rows.append(Row(kind: .equal, left: l + k, right: r + k)) }
                 } else {
                     // 先頭の塊には「前の変更からの続き」が無く、末尾の塊には「次の変更への

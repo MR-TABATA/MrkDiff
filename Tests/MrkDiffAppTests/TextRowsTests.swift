@@ -172,4 +172,22 @@ final class TextRowsTests: XCTestCase {
         XCTAssertTrue(shown.contains(29) && shown.contains(69))
         XCTAssertEqual(r.rows.filter { $0.collapsedCount != nil }.count, 3)   // 1 行目のあと・2 つの目印の間・末尾まで
     }
+
+    /// collapseIdentical: false のときは一致行を畳まずにすべて展開する
+    func testCollapseIdenticalFalseShowsAllRows() {
+        let lines = 50
+        let a = (0..<lines).map { "line \($0)" }
+        var b = a
+        b[25] = "changed line 25"
+        let diff = compareText(a.joined(separator: "\n") + "\n", b.joined(separator: "\n") + "\n")
+
+        // デフォルト (true): 畳まれる行が存在する
+        let collapsed = TextRows(diff: diff, collapseIdentical: true)
+        XCTAssertTrue(collapsed.rows.contains { $0.collapsedCount != nil })
+
+        // false: 一切畳まれない（全50行がそのまま並ぶ）
+        let expanded = TextRows(diff: diff, collapseIdentical: false)
+        XCTAssertFalse(expanded.rows.contains { $0.collapsedCount != nil })
+        XCTAssertEqual(expanded.rows.count, lines)
+    }
 }

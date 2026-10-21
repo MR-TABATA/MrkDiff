@@ -67,6 +67,20 @@ public final class TimeMachineStore {
         public let identical: Bool
     }
 
+    public struct SnapshotItem: Equatable {
+        public let timestamp: Date
+        public let hash: String
+        public let sizeBytes: Int64
+        public let summary: String
+
+        public init(timestamp: Date, hash: String, sizeBytes: Int64, summary: String) {
+            self.timestamp = timestamp
+            self.hash = hash
+            self.sizeBytes = sizeBytes
+            self.summary = summary
+        }
+    }
+
     public enum StoreError: LocalizedError {
         case openFailed(String)
         case executionFailed(String)
@@ -528,6 +542,103 @@ public final class TimeMachineStore {
                 ))
             }
             return results
+        }
+    }
+
+    /// 指定されたファイル URL に関連する過去のスナップショット一覧を取得する（最新順・内容重複は集約）。
+    public func snapshots(for targetURL: URL) -> [SnapshotItem] {
+        return queue.sync {
+            var items: [SnapshotItem] = []
+            let path = targetURL.path
+
+            // 1. merge_journal から時系列昇順（ASC）で取得
+            let mergeSql = """
+            SELECT m.applied_at, m.before_hash, b1.size_bytes, m.spot_index, m.after_hash, b2.size_bytes
+            FROM merge_journal m
+            LEFT JOIN file_blobs b1 ON m.before_hash = b1.hash
+            LEFT JOIN file_blobs b2 ON m.after_hash = b2.hash
+            WHERE m.target_url = ?
+            ORDER BY m.applied_at ASC;
+            """
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, mergeSql, -1, &stmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(stmt, 1, path, -1, SQLITE_TRANSIENT)
+                var mergeStep = 1
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    let appliedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 0))
+
+                    if let bHash = sqlite3_column_text(stmt, 1) {
+                        let hashStr = String(cString: bHash)
+                        let size = sqlite3_column_int64(stmt, 2)
+                        items.append(SnapshotItem(
+                            timestamp: appliedAt,
+                            hash: hashStr,
+                            sizeBytes: size,
+                            summary: S.t("マージ前 (初期状態)", "Before merge (initial)")
+                        ))
+                    }
+                    if let aHash = sqlite3_column_text(stmt, 4) {
+                        let hashStr = String(cString: aHash)
+                        let size = sqlite3_column_int64(stmt, 5)
+                        items.append(SnapshotItem(
+                            timestamp: appliedAt.addingTimeInterval(0.001),
+                            hash: hashStr,
+                            sizeBytes: size,
+                            summary: S.t("マージ適用 #\(mergeStep)", "After merge #\(mergeStep)")
+                        ))
+                    }
+                    mergeStep += 1
+                }
+                sqlite3_finalize(stmt)
+            }
+
+            // 2. comparisons から取得
+            let compSql = """
+            SELECT c.compared_at, c.hash_a, b1.size_bytes, c.hash_b, b2.size_bytes, c.source_a, c.source_b
+            FROM comparisons c
+            LEFT JOIN file_blobs b1 ON c.hash_a = b1.hash
+            LEFT JOIN file_blobs b2 ON c.hash_b = b2.hash
+            WHERE c.source_a = ? OR c.source_b = ?
+            ORDER BY c.compared_at DESC;
+            """
+            if sqlite3_prepare_v2(db, compSql, -1, &stmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(stmt, 1, path, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(stmt, 2, path, -1, SQLITE_TRANSIENT)
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    let comparedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 0))
+                    let sourceA = String(cString: sqlite3_column_text(stmt, 5))
+                    let isA = sourceA == path
+
+                    let hashCol = isA ? 1 : 3
+                    let sizeCol = isA ? 2 : 4
+                    if let h = sqlite3_column_text(stmt, Int32(hashCol)) {
+                        let hashStr = String(cString: h)
+                        let size = sqlite3_column_int64(stmt, Int32(sizeCol))
+                        items.append(SnapshotItem(
+                            timestamp: comparedAt,
+                            hash: hashStr,
+                            sizeBytes: size,
+                            summary: S.t("比較実行時", "Comparison session")
+                        ))
+                    }
+                }
+                sqlite3_finalize(stmt)
+            }
+
+            // 3. 時系列昇順（ASC）で集約し、各状態が生まれた瞬間（初期状態、または各マージ適用後）のラベルを残す
+            items.sort { $0.timestamp < $1.timestamp }
+
+            var uniqueAsc: [SnapshotItem] = []
+            var seenHashes = Set<String>()
+            for item in items {
+                if !seenHashes.contains(item.hash) {
+                    seenHashes.insert(item.hash)
+                    uniqueAsc.append(item)
+                }
+            }
+
+            // 返却は仕様通り最新順（DESC）にする
+            return uniqueAsc.reversed()
         }
     }
 

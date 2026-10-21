@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         RemoteScratch.removeAll()   // 前に落ちたときの、ssh 先から取ったファイルの残りを消す
+        TimeMachineScratch.removeAll()
         Settings.syncTimeMachineConfig()
         Task.detached(priority: .background) {
             try? TimeMachineStore.shared.purge()
@@ -53,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
 
     func applicationWillTerminate(_ notification: Notification) {
         RemoteScratch.removeAll()   // 閉じずに終わったタブの、ssh 先から取ったファイルを消す
+        TimeMachineScratch.removeAll()
     }
 
     /// Finder から 2 つ選んで開いたとき。1 つだけなら空の窓に載せて、もう 1 つを待つ。
@@ -262,6 +264,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let reopen = NSMenuItem(title: S.menuReopenClosed, action: #selector(MainWindowController.reopenClosedComparison(_:)), keyEquivalent: "t")
         reopen.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(reopen)
+        let tm = NSMenuItem(title: S.menuTimeMachine, action: #selector(MainWindowController.openTimeMachineSnapshot(_:)), keyEquivalent: "t")
+        tm.keyEquivalentModifierMask = [.command, .option]
+        fileMenu.addItem(tm)
         fileMenu.addItem(withTitle: S.menuClose, action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileItem.submenu = fileMenu
         main.addItem(fileItem)

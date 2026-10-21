@@ -61,6 +61,7 @@ enum S {
     static let menuQuit         = t("MrkDiff Hex を終了", "Quit MrkDiff Hex")
     static let menuFile         = t("ファイル", "File")
     static let menuOpen         = t("2 つのファイルを開く…", "Open Two Files…")
+    static let menuTimeMachine  = t("過去のスナップショットと比較…", "Compare with Snapshot…")
     static let menuReplaceA     = t("左を選び直す…", "Choose Another Left…")
     static let menuReplaceB     = t("右を選び直す…", "Choose Another Right…")
     static let chooseA          = t("左に置くファイルを選ぶ", "Choose the file for the left")
@@ -112,6 +113,23 @@ enum S {
     static let toolApplyToRight = t("右へ適用", "Apply to Right")
     static let toolApplyToLeft  = t("左へ適用", "Apply to Left")
     static let toolUndoMerge    = t("適用を戻す", "Undo Apply")
+    static let toolTimeMachine  = t("タイムマシン", "Time Machine")
+
+    // MARK: - タイムマシン
+
+    static let timeMachineTitle = t("過去のスナップショットと比較", "Compare with Snapshot")
+    static let timeMachineTargetFile = t("対象ファイル:", "Target file:")
+    static let timeMachineEmpty = t("このファイルの過去のスナップショットはありません", "No snapshots available for this file")
+    static let timeMachineCompareButton = t("新しいタブで比較", "Compare in New Tab")
+    static let timeMachineDate  = t("記録日時", "Timestamp")
+    static let timeMachineOperation = t("操作 / 内容", "Event / Note")
+    static let timeMachineSize  = t("サイズ", "Size")
+    static let timeMachineSnapshotPrefix = t("スナップショット", "Snapshot")
+    static let timeMachineCurrent = t("現在（最新）", "Current (Latest)")
+    static let timeMachineRestore = t("この時点に復元", "Restore")
+    static let timeMachineRestoreConfirm = t("このスナップショットの内容をファイルに書き戻しますか？", "Restore this snapshot to file?")
+    static let timeMachineClose   = t("閉じる", "Close")
+    static let timeMachineShowAll = t("全体を表示", "Show Entire File")
 
     // MARK: - 窓
 

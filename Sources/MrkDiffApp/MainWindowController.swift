@@ -123,10 +123,11 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     private var sessions: [Session] = [Session()]
     private var activeIndex = 0
     private var current: Session { sessions[activeIndex] }
+    private var previewPane: DiffPane?
 
     // 既存のメソッドをタブ対応のために書き換えずに済むよう、"今のタブ" への読み書きにする。
     private var pane: DiffPane? {
-        get { current.pane }
+        get { previewPane ?? current.pane }
         set { current.pane = newValue }
     }
     private var urlA: URL? {
@@ -143,6 +144,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     }
     /// 今のタブの表が Hex（バイナリ）か。エディタで開く先を選ぶときに聞く。
     private var isBinaryPane: Bool { pane is HexTable }
+    private let timelineBar = TimeMachineTimelineBar()
 
     init(access: @escaping () -> Access, openLicense: @escaping () -> Void, purchaseURL: URL?) {
         self.access = access
@@ -159,6 +161,18 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         buildLayout()
         buildToolbar()
         spots.onSelect = { [weak self] i in self?.pane?.reveal(spot: i) }
+        timelineBar.onSnapshotSelected = { [weak self] snapshot, url in
+            self?.previewSnapshot(snapshot, targetURL: url)
+        }
+        timelineBar.onRestore = { [weak self] snapshot, url in
+            self?.restoreSnapshot(snapshot, targetURL: url)
+        }
+        timelineBar.onClose = { [weak self] in
+            self?.closeTimelineBar()
+        }
+        timelineBar.onToggleShowAllLines = { [weak self] _ in
+            self?.timelineBar.refreshCurrentSnapshot()
+        }
         tabs.onSelect = { [weak self] i in self?.activate(i) }
         tabs.onClose = { [weak self] i in self?.closeTab(at: i) }
         reloadTabs()
@@ -459,6 +473,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
 
     private func activate(_ i: Int) {
         guard sessions.indices.contains(i), i != activeIndex else { return }
+        previewPane = nil
+        timelineBar.isHidden = true
         activeIndex = i
         reloadTabs()
         renderActiveSession()
@@ -839,8 +855,84 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             return canUndoMerge
         case #selector(redoMerge(_:)):
             return canRedoMerge
+        case #selector(openTimeMachineSnapshot(_:)):
+            return mayUse && (urlA != nil || urlB != nil)
         default:
             return true
+        }
+    }
+
+    // MARK: - タイムマシン（タイムラインスライダーで過去の状態へ遷移）
+
+    @objc func openTimeMachineSnapshot(_ sender: Any?) {
+        guard mayUse, urlA != nil || urlB != nil else { NSSound.beep(); return }
+        if timelineBar.isHidden {
+            timelineBar.configure(urlA: urlA, urlB: urlB)
+            timelineBar.isHidden = false
+        } else {
+            closeTimelineBar()
+        }
+    }
+
+    private func closeTimelineBar() {
+        previewPane = nil
+        timelineBar.isHidden = true
+        renderActiveSession()
+    }
+
+    private func previewSnapshot(_ snapshot: TimeMachineStore.SnapshotItem?, targetURL: URL) {
+        guard let urlA, let urlB else { return }
+
+        guard let snapshot else {
+            previewPane = nil
+            renderActiveSession()
+            return
+        }
+
+        guard let blob = try? TimeMachineStore.shared.fetchBlob(hash: snapshot.hash) else { return }
+
+        let isLeft = targetURL == urlA
+        let da = isLeft ? blob : (try? Data(contentsOf: urlA)) ?? Data()
+        let db = isLeft ? (try? Data(contentsOf: urlB)) ?? Data() : blob
+
+        let ignoreWS = Settings.ignoreWhitespace
+        let textA = TextSource(data: da, ignoreWhitespace: ignoreWS)
+        let textB = TextSource(data: db, ignoreWhitespace: ignoreWS)
+        let textRows = TextRows(diff: compareText(textA, textB), collapseIdentical: !timelineBar.showsAllLines)
+        let table = TextTable(rows: textRows)
+        table.onLayoutChanged = { [weak self] in self?.refreshNameLabels() }
+        table.onSpotSelected = { [weak self] i in if let i { self?.spots.select(i) } }
+        table.isMergeable = false
+        self.previewPane = table
+
+        paneHost.subviews.forEach { $0.removeFromSuperview() }
+        paneHost.addSubview(table.view)
+        table.view.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            table.view.leadingAnchor.constraint(equalTo: paneHost.leadingAnchor),
+            table.view.trailingAnchor.constraint(equalTo: paneHost.trailingAnchor),
+            table.view.topAnchor.constraint(equalTo: paneHost.topAnchor),
+            table.view.bottomAnchor.constraint(equalTo: paneHost.bottomAnchor),
+        ])
+        spots.titles = table.spotTitles
+        focusPaneTable()
+        if !table.spotTitles.isEmpty {
+            table.reveal(spot: 0)
+            spots.select(0)
+        }
+        let sideName = isLeft ? S.left : S.right
+        summary.stringValue = "🕒 Time Machine [\(sideName)]: \(snapshot.summary) — \(table.summary)"
+    }
+
+    private func restoreSnapshot(_ snapshot: TimeMachineStore.SnapshotItem, targetURL: URL) {
+        guard let urlA, let urlB else { return }
+        guard let blob = try? TimeMachineStore.shared.fetchBlob(hash: snapshot.hash) else { return }
+        do {
+            try blob.write(to: targetURL, options: .atomic)
+            closeTimelineBar()
+            load(a: urlA, b: urlB)
+        } catch {
+            showWriteError(title: S.timeMachineRestore, url: targetURL, why: error.localizedDescription)
         }
     }
 
@@ -1117,7 +1209,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     /// 窓の上のボタン。メニューと同じ命令に絵を付けただけ（中身はメニューの action）。
     /// 初めて開いた人が、ドロップ以外の入口を見つけられるように。
     private enum Tool: String, CaseIterable {
-        case open, changeA, changeB, editorA, editorB, applyToRight, applyToLeft, undoMerge, previous, next, clear
+        case open, changeA, changeB, editorA, editorB, applyToRight, applyToLeft, undoMerge, timeMachine, previous, next, clear
         var id: NSToolbarItem.Identifier { NSToolbarItem.Identifier(rawValue) }
         var label: String {
             switch self {
@@ -1129,6 +1221,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             case .applyToRight: return S.toolApplyToRight
             case .applyToLeft:  return S.toolApplyToLeft
             case .undoMerge:    return S.toolUndoMerge
+            case .timeMachine:  return S.toolTimeMachine
             case .previous:     return S.toolPrevious
             case .next:         return S.toolNext
             case .clear:        return S.toolClear
@@ -1144,6 +1237,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             case .applyToRight: return "arrow.right"
             case .applyToLeft:  return "arrow.left"
             case .undoMerge:    return "arrow.uturn.backward"
+            case .timeMachine:  return "clock.arrow.circlepath"
             case .previous:     return "chevron.up"
             case .next:         return "chevron.down"
             case .clear:        return "xmark.circle"
@@ -1159,6 +1253,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             case .applyToRight: return #selector(MainWindowController.applyLeftToRight(_:))
             case .applyToLeft:  return #selector(MainWindowController.applyRightToLeft(_:))
             case .undoMerge:    return #selector(MainWindowController.undoMerge(_:))
+            case .timeMachine:  return #selector(MainWindowController.openTimeMachineSnapshot(_:))
             case .previous:     return #selector(MainWindowController.previousSpot(_:))
             case .next:         return #selector(MainWindowController.nextSpot(_:))
             case .clear:        return #selector(MainWindowController.clearComparison(_:))
@@ -1178,7 +1273,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [Tool.open.id, Tool.changeA.id, Tool.changeB.id, .space,
          Tool.editorA.id, Tool.editorB.id, .space,
-         Tool.applyToRight.id, Tool.applyToLeft.id, Tool.undoMerge.id, .space,
+         Tool.applyToRight.id, Tool.applyToLeft.id, Tool.undoMerge.id, Tool.timeMachine.id, .space,
          Tool.previous.id, Tool.next.id, .flexibleSpace, Tool.clear.id]
     }
 
@@ -1219,6 +1314,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             return mayUse && urlB != nil && canOpenInEditor && current.remoteB == nil
         case .applyToRight, .applyToLeft: return mayUse && currentMergeHunk != nil
         case .undoMerge: return canUndoMerge
+        case .timeMachine: return mayUse && (urlA != nil || urlB != nil)
         case .previous, .next: return pane != nil && mayUse
         case .clear: return mayUse && (sessions.count > 1 || pane != nil)
         }
@@ -1301,12 +1397,14 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         spots.scrollView.widthAnchor.constraint(greaterThanOrEqualToConstant: 230).isActive = true
         spots.scrollView.widthAnchor.constraint(lessThanOrEqualToConstant: 320).isActive = true
 
-        let root = NSStackView(views: [headerBox, split])
+        timelineBar.isHidden = true
+        let root = NSStackView(views: [headerBox, timelineBar, split])
         root.orientation = .vertical
         root.alignment = .leading
         root.spacing = 0
         root.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(root)
+        timelineBar.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
         hintCard.material = .popover
         hintCard.blendingMode = .withinWindow
         hintCard.state = .active

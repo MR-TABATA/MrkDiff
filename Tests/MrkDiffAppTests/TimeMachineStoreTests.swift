@@ -224,4 +224,51 @@ final class TimeMachineStoreTests: XCTestCase {
         )
         XCTAssertEqual(compId, 0)
     }
+
+    func testSnapshotsRetrieval() throws {
+        let fileURL = URL(fileURLWithPath: "/work/main.swift")
+        let v1 = "print(1)".data(using: .utf8)!
+        let v2 = "print(2)".data(using: .utf8)!
+        let v3 = "print(3)".data(using: .utf8)!
+
+        // 比較記録
+        try store.recordComparison(
+            sourceA: fileURL.path,
+            sourceB: "/work/other.swift",
+            dataA: v1,
+            dataB: v1,
+            diffCount: 0,
+            identical: true
+        )
+
+        // マージ記録
+        try store.recordMerge(
+            targetURL: fileURL,
+            spotIndex: 0,
+            beforeData: v1,
+            afterData: v2
+        )
+        try store.recordMerge(
+            targetURL: fileURL,
+            spotIndex: 1,
+            beforeData: v2,
+            afterData: v3
+        )
+
+        let snapshots = store.snapshots(for: fileURL)
+        // v3, v2, v1 の3つの版がユニークに取得される
+        XCTAssertEqual(snapshots.count, 3)
+
+        // 最新順にソートされていること
+        XCTAssertTrue(snapshots[0].timestamp >= snapshots[1].timestamp)
+        XCTAssertTrue(snapshots[1].timestamp >= snapshots[2].timestamp)
+
+        // それぞれ blob として復元可能
+        let data0 = try store.fetchBlob(hash: snapshots[0].hash)
+        XCTAssertEqual(data0, v3)
+        let data1 = try store.fetchBlob(hash: snapshots[1].hash)
+        XCTAssertEqual(data1, v2)
+        let data2 = try store.fetchBlob(hash: snapshots[2].hash)
+        XCTAssertEqual(data2, v1)
+    }
 }
