@@ -38,7 +38,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
            let n = Int(raw), n >= 0 {
             ImagePane.toleranceOverride = n
         }
-        let args = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
+        let args = CommandLine.arguments.dropFirst().filter { arg in
+            !arg.hasPrefix("-") && (FileManager.default.fileExists(atPath: arg) || arg.contains(":"))
+        }
         if args.count == 2 {
             // `MrkDiff Hex a.txt host:/path/a.txt` のように、ssh 先も渡せる（CLI の `mrdiff` と同じ書き方）。
             let sides = args.map { arg -> Endpoint in

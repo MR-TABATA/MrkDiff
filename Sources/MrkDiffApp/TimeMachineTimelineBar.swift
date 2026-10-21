@@ -47,16 +47,27 @@ final class TimeMachineTimelineBar: NSView {
         self.urlB = urlB
 
         filePicker.removeAllItems()
+        var countA = 0
+        var countB = 0
         if let a = urlA {
+            countA = TimeMachineStore.shared.snapshots(for: a).count
             filePicker.addItem(withTitle: S.left + ": " + a.lastPathComponent)
             filePicker.lastItem?.representedObject = a
         }
         if let b = urlB {
+            countB = TimeMachineStore.shared.snapshots(for: b).count
             filePicker.addItem(withTitle: S.right + ": " + b.lastPathComponent)
             filePicker.lastItem?.representedObject = b
         }
 
-        activeURL = urlA ?? urlB
+        // スナップショットが存在する側を優先して初期選択する
+        if countA == 0 && countB > 0 {
+            filePicker.selectItem(at: 1)
+            activeURL = urlB
+        } else {
+            filePicker.selectItem(at: 0)
+            activeURL = urlA ?? urlB
+        }
     }
 
     private func reloadSnapshots() {
@@ -114,8 +125,8 @@ final class TimeMachineTimelineBar: NSView {
         slider.numberOfTickMarks = count + 1
         slider.allowsTickMarkValuesOnly = true
 
-        // 初期位置は「現在（最新）」に合わせる
-        slider.doubleValue = Double(count)
+        // 過去スナップショットがある場合は直近の過去（count - 1）を初期選択し、差分プレビューを即座に見せる
+        slider.doubleValue = Double(max(0, count - 1))
         sliderPositionChanged(slider)
     }
 
