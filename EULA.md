@@ -47,8 +47,9 @@ and the rights you have under it, will not be changed as a result.
 
 ## 4. Refunds
 
-Purchases are covered by a **14-day money-back guarantee** from the date of
-purchase, administered by Polar.sh under its own refund process. If a refund
+If the Software does not work as described on its product page, you may
+obtain a refund within **30 days** of the date of purchase. Refunds are
+administered by Polar.sh under its own refund process. If a refund
 is issued, your license to use the Software terminates automatically,
 Licensor may revoke the associated license key, and you must stop using
 the Software and delete all copies.

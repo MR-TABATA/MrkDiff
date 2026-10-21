@@ -61,7 +61,7 @@ public struct TextRows {
     /// マージで持ってきた行の目印（1 回の適用ぶん）。`onLeft` 側のファイルの `lines`（0 始まりの行番号）。
     /// 適用のあと、その行はもう同じ行なので畳まれて消えやすい ── 畳まずに文脈つきで見せ、
     /// 表が塗る（`TextTable`）ための印。
-    public struct Mark: Equatable {
+    public struct Mark: Equatable, Codable {
         public let onLeft: Bool
         public let lines: Range<Int>
         public init(onLeft: Bool, lines: Range<Int>) { self.onLeft = onLeft; self.lines = lines }

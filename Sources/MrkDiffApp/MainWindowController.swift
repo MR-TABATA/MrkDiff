@@ -42,6 +42,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     /// 1 タブぶんの状態。表の View も持つ ── タブを切り替えても作り直さない
     /// （スクロール位置や選んでいた違いがそのまま残る）。
     private struct MergeRecord {
+        let id: Int64?
         let url: URL
         let before: Data
         let after: Data
@@ -50,6 +51,31 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         let marksAfter: [TextRows.Mark]
         /// 適用した違いの添字（戻す・やり直すあとに選んでおく違い）。
         let spot: Int
+
+        init(id: Int64? = nil, url: URL, before: Data, after: Data, marksBefore: [TextRows.Mark], marksAfter: [TextRows.Mark], spot: Int) {
+            self.id = id
+            self.url = url
+            self.before = before
+            self.after = after
+            self.marksBefore = marksBefore
+            self.marksAfter = marksAfter
+            self.spot = spot
+        }
+
+        init(persisted: TimeMachineStore.PersistedMergeRecord) {
+            let decoder = JSONDecoder()
+            let marksBefore = (try? decoder.decode([TextRows.Mark].self, from: Data(persisted.marksBeforeJSON.utf8))) ?? []
+            let marksAfter = (try? decoder.decode([TextRows.Mark].self, from: Data(persisted.marksAfterJSON.utf8))) ?? []
+            self.init(
+                id: persisted.id,
+                url: persisted.targetURL,
+                before: persisted.beforeData,
+                after: persisted.afterData,
+                marksBefore: marksBefore,
+                marksAfter: marksAfter,
+                spot: persisted.spotIndex
+            )
+        }
     }
 
     private final class Session {
@@ -664,7 +690,23 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         session.pane = pane
         session.loadError = nil
         session.summaryText = pane.summary
-        if let a = session.urlA, let b = session.urlB, !session.hasRemote { RecentComparisons.record(a, b) }
+        if let a = session.urlA, let b = session.urlB, !session.hasRemote {
+            RecentComparisons.record(a, b)
+            let spotCount = pane.spotTitles.count
+            let isIdentical = spotCount == 0
+            Task.detached(priority: .utility) {
+                let dataA = try? Data(contentsOf: a)
+                let dataB = try? Data(contentsOf: b)
+                _ = try? TimeMachineStore.shared.recordComparison(
+                    sourceA: a.path,
+                    sourceB: b.path,
+                    dataA: dataA,
+                    dataB: dataB,
+                    diffCount: spotCount,
+                    identical: isIdentical
+                )
+            }
+        }
         if sizeA > 0 || sizeB > 0 {
             session.labelAText += "  (\(S.fmt(sizeA)) B)"
             session.labelBText += "  (\(S.fmt(sizeB)) B)"
@@ -849,7 +891,21 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             let marksBefore = current.mergeMarks
             var marksAfter = TextRows.shifting(marksBefore, by: result.edit)
             if let m = result.mark { marksAfter.append(m) }
-            current.mergeHistory.append(MergeRecord(url: url, before: before, after: data,
+
+            // 永続化（Diff Time Machine）
+            let encoder = JSONEncoder()
+            let marksBeforeJSON = (try? String(data: encoder.encode(marksBefore), encoding: .utf8)) ?? "[]"
+            let marksAfterJSON = (try? String(data: encoder.encode(marksAfter), encoding: .utf8)) ?? "[]"
+            let storeId = try? TimeMachineStore.shared.recordMerge(
+                targetURL: url,
+                spotIndex: index,
+                beforeData: before,
+                afterData: data,
+                marksBeforeJSON: marksBeforeJSON,
+                marksAfterJSON: marksAfterJSON
+            )
+
+            current.mergeHistory.append(MergeRecord(id: storeId, url: url, before: before, after: data,
                                                     marksBefore: marksBefore, marksAfter: marksAfter, spot: index))
             current.mergeMarks = marksAfter
             current.mergeRedo.removeAll()
@@ -868,7 +924,24 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         while let last = session.mergeHistory.last, last.url != urlA, last.url != urlB {
             session.mergeHistory.removeLast()
         }
-        guard let record = session.mergeHistory.last else { NSSound.beep(); return }
+
+        let record: MergeRecord
+        if let last = session.mergeHistory.last {
+            record = last
+        } else {
+            let lastA = try? TimeMachineStore.shared.lastUndoableMerge(for: urlA)
+            let lastB = try? TimeMachineStore.shared.lastUndoableMerge(for: urlB)
+            let newest: TimeMachineStore.PersistedMergeRecord?
+            switch (lastA, lastB) {
+            case (.some(let a), .some(let b)): newest = a.appliedAt >= b.appliedAt ? a : b
+            case (.some(let a), .none): newest = a
+            case (.none, .some(let b)): newest = b
+            case (.none, .none): newest = nil
+            }
+            guard let found = newest else { NSSound.beep(); return }
+            record = MergeRecord(persisted: found)
+        }
+
         guard let onDisk = try? Data(contentsOf: record.url), onDisk == record.after else {
             let alert = NSAlert()
             alert.messageText = S.mergeUndoFailedTitle
@@ -879,7 +952,12 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         rememberPosition(modifyingLeft: record.url == urlA, spot: record.spot)
         do {
             try record.before.write(to: record.url, options: .atomic)
-            session.mergeHistory.removeLast()
+            if !session.mergeHistory.isEmpty {
+                session.mergeHistory.removeLast()
+            }
+            if let id = record.id {
+                try? TimeMachineStore.shared.setUndone(id: id, undone: true)
+            }
             session.mergeRedo.append(record)
             session.mergeMarks = record.marksBefore
             load(a: urlA, b: urlB)
@@ -896,7 +974,24 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         while let last = session.mergeRedo.last, last.url != urlA, last.url != urlB {
             session.mergeRedo.removeLast()
         }
-        guard let record = session.mergeRedo.last else { NSSound.beep(); return }
+
+        let record: MergeRecord
+        if let last = session.mergeRedo.last {
+            record = last
+        } else {
+            let lastA = try? TimeMachineStore.shared.lastRedoableMerge(for: urlA)
+            let lastB = try? TimeMachineStore.shared.lastRedoableMerge(for: urlB)
+            let nextRecord: TimeMachineStore.PersistedMergeRecord?
+            switch (lastA, lastB) {
+            case (.some(let a), .some(let b)): nextRecord = a.appliedAt <= b.appliedAt ? a : b
+            case (.some(let a), .none): nextRecord = a
+            case (.none, .some(let b)): nextRecord = b
+            case (.none, .none): nextRecord = nil
+            }
+            guard let found = nextRecord else { NSSound.beep(); return }
+            record = MergeRecord(persisted: found)
+        }
+
         guard let onDisk = try? Data(contentsOf: record.url), onDisk == record.before else {
             let alert = NSAlert()
             alert.messageText = S.mergeRedoFailedTitle
@@ -907,7 +1002,12 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         rememberPosition(modifyingLeft: record.url == urlA, spot: record.spot)
         do {
             try record.after.write(to: record.url, options: .atomic)
-            session.mergeRedo.removeLast()
+            if !session.mergeRedo.isEmpty {
+                session.mergeRedo.removeLast()
+            }
+            if let id = record.id {
+                try? TimeMachineStore.shared.setUndone(id: id, undone: false)
+            }
             session.mergeHistory.append(record)
             session.mergeMarks = record.marksAfter
             load(a: urlA, b: urlB)
@@ -918,12 +1018,20 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
 
     private var canUndoMerge: Bool {
         guard mayUse, let urlA, let urlB else { return false }
-        return current.mergeHistory.contains { $0.url == urlA || $0.url == urlB }
+        if current.mergeHistory.contains(where: { $0.url == urlA || $0.url == urlB }) {
+            return true
+        }
+        return ((try? TimeMachineStore.shared.lastUndoableMerge(for: urlA)) != nil) ||
+               ((try? TimeMachineStore.shared.lastUndoableMerge(for: urlB)) != nil)
     }
 
     private var canRedoMerge: Bool {
         guard mayUse, let urlA, let urlB else { return false }
-        return current.mergeRedo.contains { $0.url == urlA || $0.url == urlB }
+        if current.mergeRedo.contains(where: { $0.url == urlA || $0.url == urlB }) {
+            return true
+        }
+        return ((try? TimeMachineStore.shared.lastRedoableMerge(for: urlA)) != nil) ||
+               ((try? TimeMachineStore.shared.lastRedoableMerge(for: urlB)) != nil)
     }
 
     private func showWriteError(title: String, url: URL, why: String) {
