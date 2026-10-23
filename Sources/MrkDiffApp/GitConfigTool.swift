@@ -9,7 +9,8 @@ enum GitConfigTool {
     /// 実行ファイルのパスから、`difftool.<name>.cmd` に入れるコマンド文字列を作る。
     /// スペースを含むパス（`.app` は大抵ある）に対応するため二重引用符で囲む。
     static func commandString(executablePath: String) -> String {
-        "\"\(executablePath)\" \"$LOCAL\" \"$REMOTE\""
+        let escaped = executablePath.replacingOccurrences(of: "\"", with: "\\\"")
+        return "\"\(escaped)\" \"$LOCAL\" \"$REMOTE\""
     }
 
     /// 見つかった git バイナリのパス。無ければ nil（呼び出し側は書き込みを諦める）。

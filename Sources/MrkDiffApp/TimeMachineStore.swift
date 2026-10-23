@@ -252,8 +252,12 @@ public final class TimeMachineStore {
         } else {
             sqlite3_bind_null(insertStmt, 4)
         }
-        _ = blobData.withUnsafeBytes { ptr in
-            sqlite3_bind_blob(insertStmt, 5, ptr.baseAddress, Int32(ptr.count), SQLITE_TRANSIENT)
+        if blobData.isEmpty {
+            sqlite3_bind_zeroblob(insertStmt, 5, 0)
+        } else {
+            _ = blobData.withUnsafeBytes { ptr in
+                sqlite3_bind_blob(insertStmt, 5, ptr.baseAddress, Int32(ptr.count), SQLITE_TRANSIENT)
+            }
         }
         sqlite3_bind_double(insertStmt, 6, Date().timeIntervalSince1970)
 
@@ -312,6 +316,14 @@ public final class TimeMachineStore {
         guard config.enabled else { return 0 }
 
         return try queue.sync {
+            // 新しく適用したら、その対象の放棄された Redo 枝（undone = 1）は破棄する
+            var delStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "DELETE FROM merge_journal WHERE target_url = ? AND undone = 1;", -1, &delStmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(delStmt, 1, targetURL.path, -1, SQLITE_TRANSIENT)
+                sqlite3_step(delStmt)
+                sqlite3_finalize(delStmt)
+            }
+
             let beforeHash = try _storeBlob(beforeData)
             let afterHash = try _storeBlob(afterData)
 
@@ -348,6 +360,18 @@ public final class TimeMachineStore {
                 throw StoreError.executionFailed(String(cString: sqlite3_errmsg(db)))
             }
             return sqlite3_last_insert_rowid(db)
+        }
+    }
+
+    /// 対象 URL の放棄された Redo 枝（undone = 1）を破棄する。
+    public func discardRedo(for targetURL: URL) {
+        queue.sync {
+            var delStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "DELETE FROM merge_journal WHERE target_url = ? AND undone = 1;", -1, &delStmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(delStmt, 1, targetURL.path, -1, SQLITE_TRANSIENT)
+                sqlite3_step(delStmt)
+                sqlite3_finalize(delStmt)
+            }
         }
     }
 
@@ -394,6 +418,29 @@ public final class TimeMachineStore {
             guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
 
             return try parseMergeRecord(stmt)
+        }
+    }
+
+    /// 対象 URL に Undo 可能な記録があるかを軽量に判定する（blob 解凍を行わない）。
+    public func hasUndoableMerge(for targetURL: URL) -> Bool {
+        return hasMerge(for: targetURL, undone: 0)
+    }
+
+    /// 対象 URL に Redo 可能な記録があるかを軽量に判定する（blob 解凍を行わない）。
+    public func hasRedoableMerge(for targetURL: URL) -> Bool {
+        return hasMerge(for: targetURL, undone: 1)
+    }
+
+    private func hasMerge(for targetURL: URL, undone: Int32) -> Bool {
+        return queue.sync {
+            var stmt: OpaquePointer?
+            let sql = "SELECT 1 FROM merge_journal WHERE target_url = ? AND undone = ? LIMIT 1;"
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+            defer { sqlite3_finalize(stmt) }
+
+            sqlite3_bind_text(stmt, 1, targetURL.path, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_int(stmt, 2, undone)
+            return sqlite3_step(stmt) == SQLITE_ROW
         }
     }
 
@@ -667,11 +714,31 @@ public final class TimeMachineStore {
             // 1. 日数によるパージ
             if config.retentionDays > 0 {
                 let cutoff = Date().addingTimeInterval(-Double(config.retentionDays) * 86400).timeIntervalSince1970
-                try execute("DELETE FROM comparisons WHERE compared_at < \(cutoff);")
-                try execute("DELETE FROM merge_journal WHERE applied_at < \(cutoff);")
+                var stmtComp: OpaquePointer?
+                if sqlite3_prepare_v2(db, "DELETE FROM comparisons WHERE compared_at < ?;", -1, &stmtComp, nil) == SQLITE_OK {
+                    sqlite3_bind_double(stmtComp, 1, cutoff)
+                    sqlite3_step(stmtComp)
+                    sqlite3_finalize(stmtComp)
+                }
+                var stmtMerge: OpaquePointer?
+                if sqlite3_prepare_v2(db, "DELETE FROM merge_journal WHERE applied_at < ?;", -1, &stmtMerge, nil) == SQLITE_OK {
+                    sqlite3_bind_double(stmtMerge, 1, cutoff)
+                    sqlite3_step(stmtMerge)
+                    sqlite3_finalize(stmtMerge)
+                }
             }
 
-            // 2. 参照されなくなった孤立 blob の整理
+            // 2. 容量上限（maxTotalStorage）によるパージ
+            if config.maxTotalStorage > 0 {
+                let currentSize = databaseSizeBytes()
+                if currentSize > config.maxTotalStorage {
+                    // 古い比較履歴から順次削除
+                    try execute("DELETE FROM comparisons WHERE id IN (SELECT id FROM comparisons ORDER BY compared_at ASC LIMIT 100);")
+                    try execute("DELETE FROM merge_journal WHERE id IN (SELECT id FROM merge_journal ORDER BY applied_at ASC LIMIT 100);")
+                }
+            }
+
+            // 3. 参照されなくなった孤立 blob の整理
             let cleanOrphanSql = """
             DELETE FROM file_blobs
             WHERE hash NOT IN (SELECT hash_a FROM comparisons WHERE hash_a IS NOT NULL)
@@ -681,9 +748,20 @@ public final class TimeMachineStore {
             """
             try execute(cleanOrphanSql)
 
-            // 3. 領域回収
+            // 4. 領域回収 (WAL truncate & VACUUM)
             try execute("PRAGMA wal_checkpoint(TRUNCATE);")
-            try execute("PRAGMA incremental_vacuum;")
+            try execute("VACUUM;")
+        }
+    }
+
+    /// すべての比較履歴・マージ記録・保存されたファイル実体を完全に消去し、DB領域を回収する。
+    public func clearAll() throws {
+        try queue.sync {
+            try execute("DELETE FROM merge_journal;")
+            try execute("DELETE FROM comparisons;")
+            try execute("DELETE FROM file_blobs;")
+            try execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            try execute("VACUUM;")
         }
     }
 }

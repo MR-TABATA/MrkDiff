@@ -1,6 +1,6 @@
 # MrkDiff Hex End-User License Agreement
 
-Last updated: 2026-09-16
+Last updated: 2026-10-21
 
 This End-User License Agreement ("Agreement") is a legal agreement between you
 (an individual or a single organization, "Licensee") and TABATA Hitoshi

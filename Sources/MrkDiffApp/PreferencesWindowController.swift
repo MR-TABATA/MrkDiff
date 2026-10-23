@@ -83,7 +83,7 @@ final class PreferencesWindowController: NSWindowController {
         timeMachineEnabled.state = Settings.timeMachineEnabled ? .on : .off
         timeMachineMaxFileSize.isEnabled = Settings.timeMachineEnabled
         timeMachineRetention.isEnabled = Settings.timeMachineEnabled
-        timeMachinePurgeButton.isEnabled = Settings.timeMachineEnabled
+        timeMachinePurgeButton.isEnabled = true
 
         let currentSize = Settings.timeMachineMaxFileSize
         if let idx = Settings.timeMachineMaxFileSizeChoices.firstIndex(of: currentSize) {
@@ -197,8 +197,26 @@ final class PreferencesWindowController: NSWindowController {
     }
 
     @objc private func purgeTimeMachineTapped() {
-        try? TimeMachineStore.shared.purge()
-        updateTimeMachineUsage()
+        let alert = NSAlert()
+        alert.messageText = S.prefsTimeMachinePurgeNow
+        alert.informativeText = S.t(
+            "保存されているすべての履歴（比較履歴・マージ記録・スナップショット）を完全に消去しますか？\n消去したデータは元に戻せません。",
+            "Do you want to permanently delete all stored history (comparisons, merge records, and snapshots)?\nThis action cannot be undone."
+        )
+        alert.addButton(withTitle: S.t("すべて消去", "Delete All"))
+        alert.addButton(withTitle: S.cancel)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        timeMachinePurgeButton.isEnabled = false
+        Task {
+            _ = try? await Task.detached(priority: .utility) {
+                try TimeMachineStore.shared.clearAll()
+            }.value
+            await MainActor.run {
+                self.timeMachinePurgeButton.isEnabled = true
+                self.updateTimeMachineUsage()
+            }
+        }
     }
 
     private func buildLayout() {

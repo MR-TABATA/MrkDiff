@@ -30,6 +30,14 @@ final class TimeMachineStoreTests: XCTestCase {
         XCTAssertNotNil(fetched)
         XCTAssertEqual(fetched, data)
         XCTAssertEqual(String(data: fetched!, encoding: .utf8), text)
+
+        // 空データ (0バイト) の保存と取得テスト
+        let emptyData = Data()
+        let emptyHash = try store.storeBlob(emptyData)
+        XCTAssertFalse(emptyHash.isEmpty)
+        let fetchedEmpty = try store.fetchBlob(hash: emptyHash)
+        XCTAssertNotNil(fetchedEmpty)
+        XCTAssertEqual(fetchedEmpty, emptyData)
     }
 
     func testRecordMergeAndUndoCycle() throws {
@@ -270,5 +278,76 @@ final class TimeMachineStoreTests: XCTestCase {
         XCTAssertEqual(data1, v2)
         let data2 = try store.fetchBlob(hash: snapshots[2].hash)
         XCTAssertEqual(data2, v1)
+    }
+
+    func testHasUndoableAndRedoableMerge() throws {
+        let fileURL = URL(fileURLWithPath: "/test/doc.txt")
+        XCTAssertFalse(store.hasUndoableMerge(for: fileURL))
+        XCTAssertFalse(store.hasRedoableMerge(for: fileURL))
+
+        let id = try store.recordMerge(
+            targetURL: fileURL,
+            spotIndex: 0,
+            beforeData: "A".data(using: .utf8)!,
+            afterData: "B".data(using: .utf8)!
+        )
+        XCTAssertTrue(store.hasUndoableMerge(for: fileURL))
+        XCTAssertFalse(store.hasRedoableMerge(for: fileURL))
+
+        try store.setUndone(id: id, undone: true)
+        XCTAssertFalse(store.hasUndoableMerge(for: fileURL))
+        XCTAssertTrue(store.hasRedoableMerge(for: fileURL))
+    }
+
+    func testNewMergeDiscardsRedoBranch() throws {
+        let fileURL = URL(fileURLWithPath: "/test/branch.txt")
+        let v0 = "v0".data(using: .utf8)!
+        let v1 = "v1".data(using: .utf8)!
+        let v2 = "v2".data(using: .utf8)!
+        let v3 = "v3".data(using: .utf8)!
+
+        // v0 -> v1, v1 -> v2
+        _ = try store.recordMerge(targetURL: fileURL, spotIndex: 0, beforeData: v0, afterData: v1)
+        let id2 = try store.recordMerge(targetURL: fileURL, spotIndex: 1, beforeData: v1, afterData: v2)
+
+        // Undo v2
+        try store.setUndone(id: id2, undone: true)
+        XCTAssertTrue(store.hasRedoableMerge(for: fileURL))
+
+        // 新しいマージ v1 -> v3 を記録
+        _ = try store.recordMerge(targetURL: fileURL, spotIndex: 1, beforeData: v1, afterData: v3)
+
+        // 過去の Redo 枝 (id2) は破棄されていること
+        XCTAssertFalse(store.hasRedoableMerge(for: fileURL))
+        XCTAssertNil(try store.lastRedoableMerge(for: fileURL))
+    }
+
+    func testClearAllDeletesEverything() throws {
+        let fileURL = URL(fileURLWithPath: "/test/all.txt")
+        let data = "hello".data(using: .utf8)!
+
+        _ = try store.recordComparison(
+            sourceA: fileURL.path,
+            sourceB: "/test/b.txt",
+            dataA: data,
+            diffCount: 1,
+            identical: false
+        )
+        _ = try store.recordMerge(
+            targetURL: fileURL,
+            spotIndex: 0,
+            beforeData: data,
+            afterData: "world".data(using: .utf8)!
+        )
+
+        XCTAssertTrue(store.hasUndoableMerge(for: fileURL))
+        XCTAssertEqual(try store.recentComparisons().count, 1)
+
+        // 全履歴消去
+        try store.clearAll()
+
+        XCTAssertFalse(store.hasUndoableMerge(for: fileURL))
+        XCTAssertEqual(try store.recentComparisons().count, 0)
+        XCTAssertEqual(store.snapshots(for: fileURL).count, 0)
     }
 }

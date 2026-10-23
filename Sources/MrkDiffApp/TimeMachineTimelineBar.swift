@@ -22,6 +22,12 @@ final class TimeMachineTimelineBar: NSView {
     /// 時系列順（古い順: index 0 = 最古、index (count-1) = 直近の過去スナップショット）
     private var chronologicalSnapshots: [TimeMachineStore.SnapshotItem] = []
 
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
+
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "Time Machine")
     private let filePicker = NSPopUpButton()
@@ -152,7 +158,7 @@ final class TimeMachineTimelineBar: NSView {
         prevButton.controlSize = .small
         prevButton.widthAnchor.constraint(equalToConstant: 22).isActive = true
         prevButton.heightAnchor.constraint(equalToConstant: 22).isActive = true
-        prevButton.toolTip = "1つ前のスナップショット (◀︎)"
+        prevButton.toolTip = S.t("1つ前のスナップショット (◀︎)", "Previous snapshot (◀︎)")
 
         slider.controlSize = .small
         slider.isContinuous = true
@@ -164,7 +170,7 @@ final class TimeMachineTimelineBar: NSView {
         nextButton.controlSize = .small
         nextButton.widthAnchor.constraint(equalToConstant: 22).isActive = true
         nextButton.heightAnchor.constraint(equalToConstant: 22).isActive = true
-        nextButton.toolTip = "1つ次のスナップショット (▶︎)"
+        nextButton.toolTip = S.t("1つ次のスナップショット (▶︎)", "Next snapshot (▶︎)")
 
         statusLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         statusLabel.textColor = .secondaryLabelColor
@@ -292,9 +298,7 @@ final class TimeMachineTimelineBar: NSView {
             onSnapshotSelected?(nil, url)
         } else if index >= 0 && index < count {
             let item = chronologicalSnapshots[index]
-            let f = DateFormatter()
-            f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-            let timeStr = f.string(from: item.timestamp)
+            let timeStr = Self.dateFormatter.string(from: item.timestamp)
 
             statusLabel.stringValue = "[\(index + 1)/\(count)] \(timeStr) (\(item.summary))"
             statusLabel.textColor = .labelColor
@@ -310,7 +314,10 @@ final class TimeMachineTimelineBar: NSView {
 
         let alert = NSAlert()
         alert.messageText = S.timeMachineRestore
-        alert.informativeText = "\(url.lastPathComponent) をこの時点 (\(snapshot.summary)) の状態に書き戻しますか？"
+        alert.informativeText = S.t(
+            "\(url.lastPathComponent) をこの時点 (\(snapshot.summary)) の状態に書き戻しますか？",
+            "Restore \(url.lastPathComponent) to this point (\(snapshot.summary))?"
+        )
         alert.addButton(withTitle: S.timeMachineRestore)
         alert.addButton(withTitle: S.cancel)
 

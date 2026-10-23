@@ -4,6 +4,12 @@ import AppKit
 @MainActor
 final class TimeMachineSheetController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
 
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
+
     private let urlA: URL?
     private let urlB: URL?
     private let onCompare: (URL, URL) -> Void
@@ -178,12 +184,9 @@ final class TimeMachineSheetController: NSWindowController, NSTableViewDataSourc
             textCell?.identifier = identifier
         }
 
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-
         switch col.identifier.rawValue {
         case "date":
-            textCell?.stringValue = f.string(from: item.timestamp)
+            textCell?.stringValue = Self.dateFormatter.string(from: item.timestamp)
             textCell?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         case "desc":
             textCell?.stringValue = item.summary

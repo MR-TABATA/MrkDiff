@@ -243,6 +243,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     /// （空タブを積み上げない）。フォルダ一覧の行を開いたときも、ここを通る。
     func openNewComparison(a: URL, b: URL) {
         guard mayUse else { NSSound.beep(); return }
+        closeTimelineBar()
         if current.urlA != nil || current.urlB != nil || current.pendingA != nil || current.hasRemote {
             sessions.append(Session())
             activeIndex = sessions.count - 1
@@ -484,6 +485,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     /// 最後の 1 つを閉じても、窓は閉じない ── 代わりに空のタブへ戻る。
     private func closeTab(at i: Int) {
         guard sessions.indices.contains(i) else { return }
+        closeTimelineBar()
         // 2 つ揃った比較だけ覚える（片方だけ待っているタブや空のタブは、戻す先が無い）。
         if let a = sessions[i].urlA, let b = sessions[i].urlB, !sessions[i].hasRemote {
             closedComparisons.push(.init(a: a, b: b))
@@ -637,6 +639,21 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         case docx(TextRows, Int, Int, Int)
         case list(TreeDiff, roots: (Endpoint, Endpoint)?, kind: ListKind, Int, Int)
         case font(Data, Data, FontComparison)
+
+        var rawDatas: (Data?, Data?) {
+            switch self {
+            case .hex(let rows):
+                return (rows.a, rows.b)
+            case .text(let rows, _, _, _, _):
+                return (rows.diff.left.data, rows.diff.right.data)
+            case .pdf(let da, let db, _, _):
+                return (da, db)
+            case .font(let da, let db, _):
+                return (da, db)
+            default:
+                return (nil, nil)
+            }
+        }
     }
 
     nonisolated private static func isDirectory(_ u: URL) -> Bool {
@@ -710,9 +727,27 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             RecentComparisons.record(a, b)
             let spotCount = pane.spotTitles.count
             let isIdentical = spotCount == 0
+            let limit = Settings.timeMachineMaxFileSize
+            let (rawA, rawB) = loaded.rawDatas
             Task.detached(priority: .utility) {
-                let dataA = try? Data(contentsOf: a)
-                let dataB = try? Data(contentsOf: b)
+                let dataA: Data?
+                if let rawA {
+                    dataA = Int64(rawA.count) <= limit ? rawA : nil
+                } else if let size = (try? a.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, Int64(size) <= limit {
+                    dataA = try? Data(contentsOf: a)
+                } else {
+                    dataA = nil
+                }
+
+                let dataB: Data?
+                if let rawB {
+                    dataB = Int64(rawB.count) <= limit ? rawB : nil
+                } else if let size = (try? b.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, Int64(size) <= limit {
+                    dataB = try? Data(contentsOf: b)
+                } else {
+                    dataB = nil
+                }
+
                 _ = try? TimeMachineStore.shared.recordComparison(
                     sourceA: a.path,
                     sourceB: b.path,
@@ -892,36 +927,49 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         guard let blob = try? TimeMachineStore.shared.fetchBlob(hash: snapshot.hash) else { return }
 
         let isLeft = targetURL == urlA
-        let da = isLeft ? blob : (try? Data(contentsOf: urlA)) ?? Data()
-        let db = isLeft ? (try? Data(contentsOf: urlB)) ?? Data() : blob
+        let otherURL = isLeft ? urlB : urlA
+        guard let otherData = try? Data(contentsOf: otherURL) else {
+            summary.stringValue = "⚠️ " + S.cannotOpen(otherURL.path, S.timeMachineEmpty)
+            return
+        }
+        let da = isLeft ? blob : otherData
+        let db = isLeft ? otherData : blob
 
-        let ignoreWS = Settings.ignoreWhitespace
-        let textA = TextSource(data: da, ignoreWhitespace: ignoreWS)
-        let textB = TextSource(data: db, ignoreWhitespace: ignoreWS)
-        let textRows = TextRows(diff: compareText(textA, textB), collapseIdentical: !timelineBar.showsAllLines)
-        let table = TextTable(rows: textRows)
-        table.onLayoutChanged = { [weak self] in self?.refreshNameLabels() }
-        table.onSpotSelected = { [weak self] i in if let i { self?.spots.select(i) } }
-        table.isMergeable = false
-        self.previewPane = table
+        let preview: DiffPane
+        if isBinaryPane {
+            let hexRows = HexRows(a: da, b: db, result: BinaryDiff.compare(da, db))
+            let hexTable = HexTable(rows: hexRows)
+            preview = hexTable
+        } else {
+            let ignoreWS = Settings.ignoreWhitespace
+            let textA = TextSource(data: da, ignoreWhitespace: ignoreWS)
+            let textB = TextSource(data: db, ignoreWhitespace: ignoreWS)
+            let textRows = TextRows(diff: compareText(textA, textB), collapseIdentical: !timelineBar.showsAllLines)
+            let table = TextTable(rows: textRows)
+            table.onLayoutChanged = { [weak self] in self?.refreshNameLabels() }
+            table.onSpotSelected = { [weak self] i in if let i { self?.spots.select(i) } }
+            table.isMergeable = false
+            preview = table
+        }
+        self.previewPane = preview
 
         paneHost.subviews.forEach { $0.removeFromSuperview() }
-        paneHost.addSubview(table.view)
-        table.view.translatesAutoresizingMaskIntoConstraints = false
+        paneHost.addSubview(preview.view)
+        preview.view.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            table.view.leadingAnchor.constraint(equalTo: paneHost.leadingAnchor),
-            table.view.trailingAnchor.constraint(equalTo: paneHost.trailingAnchor),
-            table.view.topAnchor.constraint(equalTo: paneHost.topAnchor),
-            table.view.bottomAnchor.constraint(equalTo: paneHost.bottomAnchor),
+            preview.view.leadingAnchor.constraint(equalTo: paneHost.leadingAnchor),
+            preview.view.trailingAnchor.constraint(equalTo: paneHost.trailingAnchor),
+            preview.view.topAnchor.constraint(equalTo: paneHost.topAnchor),
+            preview.view.bottomAnchor.constraint(equalTo: paneHost.bottomAnchor),
         ])
-        spots.titles = table.spotTitles
+        spots.titles = preview.spotTitles
         focusPaneTable()
-        if !table.spotTitles.isEmpty {
-            table.reveal(spot: 0)
+        if !preview.spotTitles.isEmpty {
+            preview.reveal(spot: 0)
             spots.select(0)
         }
         let sideName = isLeft ? S.left : S.right
-        summary.stringValue = "🕒 Time Machine [\(sideName)]: \(snapshot.summary) — \(table.summary)"
+        summary.stringValue = "🕒 Time Machine [\(sideName)]: \(snapshot.summary) — \(preview.summary)"
     }
 
     private func restoreSnapshot(_ snapshot: TimeMachineStore.SnapshotItem, targetURL: URL) {
@@ -1001,6 +1049,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                                                     marksBefore: marksBefore, marksAfter: marksAfter, spot: index))
             current.mergeMarks = marksAfter
             current.mergeRedo.removeAll()
+            let otherURL = target == .left ? urlB : urlA
+            TimeMachineStore.shared.discardRedo(for: otherURL)
             load(a: urlA, b: urlB)
         } catch {
             showWriteError(title: S.mergeWriteFailedTitle, url: url, why: error.localizedDescription)
@@ -1113,8 +1163,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         if current.mergeHistory.contains(where: { $0.url == urlA || $0.url == urlB }) {
             return true
         }
-        return ((try? TimeMachineStore.shared.lastUndoableMerge(for: urlA)) != nil) ||
-               ((try? TimeMachineStore.shared.lastUndoableMerge(for: urlB)) != nil)
+        return TimeMachineStore.shared.hasUndoableMerge(for: urlA) ||
+               TimeMachineStore.shared.hasUndoableMerge(for: urlB)
     }
 
     private var canRedoMerge: Bool {
@@ -1122,8 +1172,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         if current.mergeRedo.contains(where: { $0.url == urlA || $0.url == urlB }) {
             return true
         }
-        return ((try? TimeMachineStore.shared.lastRedoableMerge(for: urlA)) != nil) ||
-               ((try? TimeMachineStore.shared.lastRedoableMerge(for: urlB)) != nil)
+        return TimeMachineStore.shared.hasRedoableMerge(for: urlA) ||
+               TimeMachineStore.shared.hasRedoableMerge(for: urlB)
     }
 
     private func showWriteError(title: String, url: URL, why: String) {
