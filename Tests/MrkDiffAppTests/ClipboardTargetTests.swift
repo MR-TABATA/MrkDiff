@@ -197,6 +197,21 @@ final class ClipboardTargetTests: XCTestCase {
         }
     }
 
+    // MARK: - 「クリップボードと比較…」の動き
+
+    func testCompareActionDecidesByWhatIsOpen() {
+        let file = URL(fileURLWithPath: "/tmp/a.txt")
+        let other = URL(fileURLWithPath: "/tmp/b.txt")
+        typealias Action = ClipboardCompareAction
+        // 1 つだけ開いた直後は、待ち（urlA も urlB も空）。ダイアログではなく、クリップボードと比べる
+        XCTAssertEqual(Action.decide(urlA: nil, urlB: nil, pendingA: file), .completeWaiting)
+        XCTAssertEqual(Action.decide(urlA: file, urlB: nil, pendingA: file), .completeWaiting, "クリップボードが左で待つときも")
+        XCTAssertEqual(Action.decide(urlA: file, urlB: nil, pendingA: nil), .replaceRight)
+        XCTAssertEqual(Action.decide(urlA: nil, urlB: file, pendingA: nil), .replaceLeft)
+        XCTAssertEqual(Action.decide(urlA: nil, urlB: nil, pendingA: nil), .chooseFile)
+        XCTAssertEqual(Action.decide(urlA: file, urlB: other, pendingA: nil), .chooseFile)
+    }
+
     // MARK: - 起動引数
 
     func testCaptureModeFollowsTheArguments() {

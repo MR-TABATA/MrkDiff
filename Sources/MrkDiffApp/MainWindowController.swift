@@ -968,23 +968,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         guard mayUse else { NSSound.beep(); return }
         // 1. 片方（左）がドロップ待ちの状態（スクショの状態）
         if let pending = current.pendingA {
-            do {
-                // 失敗したら、待ちはそのまま残す（読めたあとで、`reloadLocal` が外す）。
-                let (clipURL, tempRoot) = try ClipboardAccess.makeTemporaryFile()
-                let endpointA: Endpoint
-                if current.isClipboardA, let rootA = current.clipboardRootA {
-                    endpointA = .clipboard(pending, tempRoot: rootA)
-                } else {
-                    endpointA = .local(pending)
-                }
-                // 新しいタブにはしない。待っているこのタブが、そのまま比較になる
-                // （別タブにすると、同じ一時置き場を 2 つのタブが持ち、片方を閉じると、もう片方のファイルが消える）。
-                loadClipboardEndpoints(left: endpointA, right: .clipboard(clipURL, tempRoot: tempRoot), in: current)
-            } catch {
-                NSSound.beep()
-                let alert = NSAlert(error: error)
-                alert.runModal()
-            }
+            completeWaitingComparisonWithClipboard(pending: pending)
             return
         }
 
@@ -1029,6 +1013,27 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func replaceLeftWithClipboard(_ sender: Any?) { replaceWithClipboard(forA: true) }
     @objc func replaceRightWithClipboard(_ sender: Any?) { replaceWithClipboard(forA: false) }
 
+    /// 左を待っているタブに、クリップボードを右として入れて、比較にする。
+    private func completeWaitingComparisonWithClipboard(pending: URL) {
+        do {
+            // 失敗したら、待ちはそのまま残す（読めたあとで、`reloadLocal` が外す）。
+            let (clipURL, tempRoot) = try ClipboardAccess.makeTemporaryFile()
+            let endpointA: Endpoint
+            if current.isClipboardA, let rootA = current.clipboardRootA {
+                endpointA = .clipboard(pending, tempRoot: rootA)
+            } else {
+                endpointA = .local(pending)
+            }
+            // 新しいタブにはしない。待っているこのタブが、そのまま比較になる
+            // （別タブにすると、同じ一時置き場を 2 つのタブが持ち、片方を閉じると、もう片方のファイルが消える）。
+            loadClipboardEndpoints(left: endpointA, right: .clipboard(clipURL, tempRoot: tempRoot), in: current)
+        } catch {
+            NSSound.beep()
+            let alert = NSAlert(error: error)
+            alert.runModal()
+        }
+    }
+
     private func replaceWithClipboard(forA: Bool) {
         guard mayUse else { NSSound.beep(); return }
         do {
@@ -1057,16 +1062,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     /// クリップボードと比較…（⌘⇧V）。
-    /// 片側だけ開いていれば、もう片方をクリップボードにして即座に比較。
+    /// 片側だけ開いていれば（ドロップ待ちを含む）、もう片方をクリップボードにして即座に比較。
     /// 空、または両方開いているならファイル選択ダイアログを出して選んだファイル vs クリップボードを比較。
     @objc func compareWithClipboard(_ sender: Any?) {
         guard mayUse else { NSSound.beep(); return }
-        if urlA != nil && urlB == nil {
+        switch ClipboardCompareAction.decide(urlA: urlA, urlB: urlB, pendingA: pendingA) {
+        case .completeWaiting:
+            if let pending = pendingA { completeWaitingComparisonWithClipboard(pending: pending) }
+            return
+        case .replaceRight:
             replaceWithClipboard(forA: false)
             return
-        } else if urlA == nil && urlB != nil {
+        case .replaceLeft:
             replaceWithClipboard(forA: true)
             return
+        case .chooseFile:
+            break
         }
 
         guard let window else { return }

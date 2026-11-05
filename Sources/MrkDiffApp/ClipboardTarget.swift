@@ -30,6 +30,24 @@ extension ClipboardScratch {
     }
 }
 
+/// 「クリップボードと比較…」を押したときの動き。
+enum ClipboardCompareAction: Equatable {
+    /// 左を待っている（1 つだけ開いた直後）。待っているファイルと、クリップボードを比べる。
+    case completeWaiting
+    case replaceRight
+    case replaceLeft
+    /// 何も開いていない、または両方開いている。ファイルを選んでもらう。
+    case chooseFile
+
+    /// 待ち（`pendingA`）のときは `urlA` も `urlB` も空なので、`pendingA` を先に見る。
+    static func decide(urlA: URL?, urlB: URL?, pendingA: URL?) -> ClipboardCompareAction {
+        if pendingA != nil { return .completeWaiting }
+        if urlA != nil && urlB == nil { return .replaceRight }
+        if urlA == nil && urlB != nil { return .replaceLeft }
+        return .chooseFile
+    }
+}
+
 /// クリップボードの内容を読み出し、一時ファイルとして保存する。
 enum ClipboardAccess {
     enum Failure: LocalizedError, Equatable {
