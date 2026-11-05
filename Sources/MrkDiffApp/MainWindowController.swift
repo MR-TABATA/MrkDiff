@@ -1,6 +1,26 @@
 import AppKit
 import MrDiffCore
 
+/// ⌘V（ペースト）を、テキスト入力欄の編集中を除いて、`MainWindowController.paste` へ回す窓。
+@MainActor
+private final class ComparisonWindow: NSWindow {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // ⌘V（ペースト）が押されたとき
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           event.charactersIgnoringModifiers == "v" {
+            // テキスト入力欄が編集中なら標準のテキストペーストに任せる
+            if let responder = firstResponder as? NSTextView, responder.isFieldEditor {
+                return super.performKeyEquivalent(with: event)
+            }
+            if let controller = windowController as? MainWindowController {
+                controller.paste(nil)
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 /// 1 つの窓。左にタブ（開いている比較の一覧）、真ん中より右がいつもの中身
 /// （名前と要約・表・違いの一覧）。タブ 1 つが「A と B の組」1 つぶん（`Session`）。
 ///
@@ -10,7 +30,8 @@ import MrDiffCore
 /// それ以外は Hex。片方だけテキストのときも Hex ── CLI は「比べない」と断るが、
 /// GUI では見せてしまうほうが役に立つ（バイトは並べられる）。
 @MainActor
-final class MainWindowController: NSWindowController, NSMenuItemValidation, NSToolbarDelegate, NSToolbarItemValidation {
+final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation,
+    NSToolbarDelegate, NSToolbarItemValidation {
 
     private let labelA = NSTextField(labelWithString: S.left)
     private let labelB = NSTextField(labelWithString: S.right)
@@ -88,7 +109,16 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         var hasRemote: Bool { remoteA != nil || remoteB != nil }
         /// 取ってきた ssh 先のファイルの置き場。このタブが無くなったら消す。
         var tempRoot: URL?
-        deinit { if let tempRoot { try? FileManager.default.removeItem(at: tempRoot) } }
+        /// クリップボードから取ってきた一時ファイルの置き場とフラグ。
+        var isClipboardA = false
+        var isClipboardB = false
+        var clipboardRootA: URL?
+        var clipboardRootB: URL?
+        deinit {
+            if let tempRoot { try? FileManager.default.removeItem(at: tempRoot) }
+            if let clipboardRootA { try? FileManager.default.removeItem(at: clipboardRootA) }
+            if let clipboardRootB { try? FileManager.default.removeItem(at: clipboardRootB) }
+        }
         /// 1 つだけドロップされたとき、もう 1 つを待つ。
         var pendingA: URL?
         var pane: DiffPane?
@@ -110,8 +140,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
 
         /// タブに出す短い名前。
         var tabTitle: String {
-            let nameA = remoteA?.tabName ?? urlA?.lastPathComponent
-            let nameB = remoteB?.tabName ?? urlB?.lastPathComponent
+            let nameA = remoteA?.tabName ?? (isClipboardA ? S.clipboard : urlA?.lastPathComponent)
+            let nameB = remoteB?.tabName ?? (isClipboardB ? S.clipboard : urlB?.lastPathComponent)
             switch (nameA, nameB) {
             case let (a?, b?): return "\(a) ↔ \(b)"
             case let (a?, nil): return a
@@ -150,13 +180,15 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         self.access = access
         self.openLicense = openLicense
         self.purchaseURL = purchaseURL
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 680),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                              backing: .buffered, defer: false)
+        let window = ComparisonWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 680),
+                                      styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                      backing: .buffered, defer: false)
         window.title = "MrkDiff Hex"
         window.minSize = NSSize(width: 1220, height: 400)
         window.isReleasedWhenClosed = false
         super.init(window: window)
+        window.delegate = self
+        window.nextResponder = self
         window.center()
         buildLayout()
         buildToolbar()
@@ -176,7 +208,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         tabs.onSelect = { [weak self] i in self?.activate(i) }
         tabs.onClose = { [weak self] i in self?.closeTab(at: i) }
         reloadTabs()
-        refreshRecents(showing: true)
+        refreshRecents(showing: !CaptureMode.isEnabled)
         applyAccess()
         NotificationCenter.default.addObserver(forName: .accessChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.applyAccess() }
@@ -289,26 +321,57 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         return nil
     }
 
-    /// 今のタブの、`forA` 側の比べる先（ssh 先ならその指定、手元なら URL）。無ければ nil。
+    /// 今のタブの、`forA` 側の比べる先（ssh 先ならその指定、手元なら URL、クリップボードなら clipboard）。無ければ nil。
     private func currentEndpoint(forA: Bool) -> Endpoint? {
         if let remote = forA ? current.remoteA : current.remoteB { return .remote(remote) }
+        let isClip = forA ? current.isClipboardA : current.isClipboardB
+        let root = forA ? current.clipboardRootA : current.clipboardRootB
+        if isClip, let url = forA ? urlA : urlB, let root { return .clipboard(url, tempRoot: root) }
         return (forA ? urlA : urlB).map { .local($0) }
     }
 
-    /// 片方だけ差し替える（ssh 先を含む）。今のタブの中身を入れ替える ── 新しいタブにはしない。
+    /// 片方だけ差し替える（ssh 先・クリップボードを含む）。今のタブの中身を入れ替える ── 新しいタブにはしない。
     private func replaceEndpoint(_ endpoint: Endpoint, other: Endpoint, forA: Bool) {
-        loadEndpoints(a: forA ? endpoint : other, b: forA ? other : endpoint, in: current)
+        let epA = forA ? endpoint : other
+        let epB = forA ? other : endpoint
+        if epA.remote != nil || epB.remote != nil {
+            loadEndpoints(a: epA, b: epB, in: current)
+        } else {
+            loadClipboardEndpoints(left: epA, right: epB, in: current)
+        }
     }
 
     /// 新しい比較をタブとして開く。手元だけなら従来の `openNewComparison`。
     func openNewEndpoints(a: Endpoint, b: Endpoint) {
-        if let x = a.localURL, let y = b.localURL { openNewComparison(a: x, b: y); return }
+        if let localA = a.localURL, let localB = b.localURL, !a.isClipboard, !b.isClipboard {
+            openNewComparison(a: localA, b: localB)
+            return
+        }
         guard mayUse else { NSSound.beep(); return }
-        if current.urlA != nil || current.urlB != nil || current.pendingA != nil || current.hasRemote {
+        let tabInUse = current.urlA != nil || current.urlB != nil || current.pendingA != nil
+            || current.hasRemote || current.isClipboardA || current.isClipboardB
+        if tabInUse {
             sessions.append(Session())
             activeIndex = sessions.count - 1
         }
-        loadEndpoints(a: a, b: b, in: current)
+        if a.remote != nil || b.remote != nil {
+            loadEndpoints(a: a, b: b, in: current)
+        } else {
+            loadClipboardEndpoints(left: a, right: b, in: current)
+        }
+    }
+
+    /// クリップボードを含む手元同士の組を、タブに読み込む。
+    private func loadClipboardEndpoints(left: Endpoint, right: Endpoint, in session: Session) {
+        // 手元の URL が無い組は、読めない。状態（クリップボードの印・置き場）を書き換える前に、断る。
+        guard let localA = left.localURL, let localB = right.localURL else { NSSound.beep(); return }
+        session.isClipboardA = left.isClipboard
+        session.isClipboardB = right.isClipboard
+        session.clipboardRootA = left.clipboardTempRoot
+        session.clipboardRootB = right.clipboardTempRoot
+        session.remoteA = nil
+        session.remoteB = nil
+        reloadLocal(a: localA, b: localB, target: session)
     }
 
     /// ssh 先を含む組を、繋いで・取って・比べる。繋ぐ間はタブに「繋いでいます」を出し、裏で進める。
@@ -396,9 +459,9 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     nonisolated private static func prepare(_ a: Endpoint, _ b: Endpoint, root: URL) throws -> Prepared {
         func kind(_ e: Endpoint) throws -> RemoteAccess.Kind {
             switch e {
-            case .local(let u):
+            case .local(let url), .clipboard(let url, _):
                 var d: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: u.path, isDirectory: &d) else { return .missing }
+                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &d) else { return .missing }
                 return d.boolValue ? .directory : .file
             case .remote(let s):
                 do { return try RemoteAccess.kind(of: s) }
@@ -412,7 +475,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
 
         func materialized(_ e: Endpoint, side: String) throws -> URL {
             switch e {
-            case .local(let u): return u
+            case .local(let url), .clipboard(let url, _): return url
             case .remote(let s):
                 let dest = root.appendingPathComponent(side).appendingPathComponent(s.lastPathComponent)
                 do { try RemoteAccess.fetch(s, to: dest) }
@@ -425,7 +488,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         }
         func fingerprints(_ e: Endpoint) throws -> [String: String] {
             switch e {
-            case .local(let u):  return try RemoteTree.local(u)
+            case .local(let url), .clipboard(let url, _): return try RemoteTree.local(url)
             case .remote(let s):
                 do { return try RemoteAccess.fingerprints(s) }
                 catch let f as RemoteAccess.Failure { throw RemotePrepareError.failed(s.display, f.message) }
@@ -433,7 +496,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         }
         func placeholder(_ e: Endpoint, side: String) throws -> URL {
             switch e {
-            case .local(let u): return u
+            case .local(let url), .clipboard(let url, _): return url
             case .remote(let s):
                 let dir = root.appendingPathComponent(side).appendingPathComponent(s.lastPathComponent)
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -450,7 +513,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
     /// ときは出さない ── いま欲しいのは「もう 1 つ」であって、別の組の再選択ではない。
     private func refreshRecents(showing: Bool) {
         recentList.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let entries = showing ? RecentComparisons.all() : []
+        let entries = showing && !CaptureMode.isEnabled ? RecentComparisons.all() : []
         recentHeader.isHidden = entries.isEmpty
         recentList.isHidden = entries.isEmpty
         for entry in entries {
@@ -523,10 +586,14 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         if session.urlA != a || session.urlB != b { session.mergeMarks = [] }
         session.urlA = a
         session.urlB = b
-        session.labelAText = S.left + "  " + (session.remoteA?.display ?? a.lastPathComponent)
-        session.labelBText = S.right + "  " + (session.remoteB?.display ?? b.lastPathComponent)
+        let nameA = session.remoteA?.tabName ?? (session.isClipboardA ? S.clipboard : a.lastPathComponent)
+        let nameB = session.remoteB?.tabName ?? (session.isClipboardB ? S.clipboard : b.lastPathComponent)
+        let displayA = session.remoteA?.display ?? (session.isClipboardA ? S.clipboard : a.lastPathComponent)
+        let displayB = session.remoteB?.display ?? (session.isClipboardB ? S.clipboard : b.lastPathComponent)
+        session.labelAText = S.left + "  " + displayA
+        session.labelBText = S.right + "  " + displayB
         session.summaryText = S.working
-        session.windowTitle = "\(session.remoteA?.tabName ?? a.lastPathComponent) ↔ \(session.remoteB?.tabName ?? b.lastPathComponent) — MrkDiff Hex"
+        session.windowTitle = "\(nameA) ↔ \(nameB) — MrkDiff Hex"
         reloadTabs()
         renderActiveSession()
 
@@ -723,8 +790,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         session.pane = pane
         session.loadError = nil
         session.summaryText = pane.summary
-        if let a = session.urlA, let b = session.urlB, !session.hasRemote {
-            RecentComparisons.record(a, b)
+        if !CaptureMode.isEnabled, let fileA = session.urlA, let fileB = session.urlB, !session.hasRemote {
+            RecentComparisons.record(fileA, fileB)
             let spotCount = pane.spotTitles.count
             let isIdentical = spotCount == 0
             let limit = Settings.timeMachineMaxFileSize
@@ -733,8 +800,9 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                 let dataA: Data?
                 if let rawA {
                     dataA = Int64(rawA.count) <= limit ? rawA : nil
-                } else if let size = (try? a.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, Int64(size) <= limit {
-                    dataA = try? Data(contentsOf: a)
+                } else if let size = (try? fileA.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                          Int64(size) <= limit {
+                    dataA = try? Data(contentsOf: fileA)
                 } else {
                     dataA = nil
                 }
@@ -742,15 +810,16 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
                 let dataB: Data?
                 if let rawB {
                     dataB = Int64(rawB.count) <= limit ? rawB : nil
-                } else if let size = (try? b.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, Int64(size) <= limit {
-                    dataB = try? Data(contentsOf: b)
+                } else if let size = (try? fileB.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                          Int64(size) <= limit {
+                    dataB = try? Data(contentsOf: fileB)
                 } else {
                     dataB = nil
                 }
 
                 _ = try? TimeMachineStore.shared.recordComparison(
-                    sourceA: a.path,
-                    sourceB: b.path,
+                    sourceA: fileA.path,
+                    sourceB: fileB.path,
                     dataA: dataA,
                     dataB: dataB,
                     diffCount: spotCount,
@@ -805,7 +874,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
         } else {
             let waitingForSecond = session.pendingA != nil
             hint.stringValue = waitingForSecond
-                ? S.t("もう 1 つをドロップ（右）", "Drop the other file (right)")
+                ? S.t("もう 1 つをドロップ または ⌘V（右）", "Drop the other file or ⌘V (right)")
                 : S.dropHint
             hintAlt.isHidden = waitingForSecond
             // ssh 先へ繋いでいる間は、「ドロップしてください」を出さない（待っているのは相手ではなく接続）。
@@ -857,13 +926,164 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
 
     /// 片方だけ差し替える。相手がまだ無ければ、これを A（または B）として置いて相手を待つ。
     private func replace(_ url: URL, forA: Bool) {
-        if forA { current.remoteA = nil } else { current.remoteB = nil }
+        let oldRoot = retireClipboard(forA: forA)
         if forA, let b = urlB {
             load(a: url, b: b)
         } else if !forA, let a = urlA {
             load(a: a, b: url)
         } else {
             drop(urls: [url], at: nil)
+        }
+        discard(oldRoot)
+    }
+
+    /// `forA` 側の、クリップボード・ssh の印を外す。**消すのは、呼び出し側**（`discard`）── 新しい側を読み込んだあとに。
+    /// ペースト待ちの A がクリップボードだったなら、その待ちも外す（外さないと、消えた一時ファイルと比べてしまう）。
+    private func retireClipboard(forA: Bool) -> URL? {
+        if forA {
+            if current.isClipboardA, current.pendingA != nil, current.pendingA == current.urlA {
+                current.pendingA = nil
+                current.urlA = nil
+            }
+            current.remoteA = nil
+            current.isClipboardA = false
+            defer { current.clipboardRootA = nil }
+            return current.clipboardRootA
+        }
+        current.remoteB = nil
+        current.isClipboardB = false
+        defer { current.clipboardRootB = nil }
+        return current.clipboardRootB
+    }
+
+    /// 使い終えた一時置き場を消す。
+    private func discard(_ root: URL?) {
+        guard let root else { return }
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    /// ⌘V（ペースト）でクリップボードを取り込む。
+    /// 片側待ちの状態なら相手側へ入れ、比較中なら右側を差し替え、空なら左側へ置いて相手を待つ。
+    @objc func paste(_ sender: Any?) {
+        guard mayUse else { NSSound.beep(); return }
+        // 1. 片方（左）がドロップ待ちの状態（スクショの状態）
+        if let pending = current.pendingA {
+            do {
+                // 失敗したら、待ちはそのまま残す（読めたあとで、`reloadLocal` が外す）。
+                let (clipURL, tempRoot) = try ClipboardAccess.makeTemporaryFile()
+                let endpointA: Endpoint
+                if current.isClipboardA, let rootA = current.clipboardRootA {
+                    endpointA = .clipboard(pending, tempRoot: rootA)
+                } else {
+                    endpointA = .local(pending)
+                }
+                // 新しいタブにはしない。待っているこのタブが、そのまま比較になる
+                // （別タブにすると、同じ一時置き場を 2 つのタブが持ち、片方を閉じると、もう片方のファイルが消える）。
+                loadClipboardEndpoints(left: endpointA, right: .clipboard(clipURL, tempRoot: tempRoot), in: current)
+            } catch {
+                NSSound.beep()
+                let alert = NSAlert(error: error)
+                alert.runModal()
+            }
+            return
+        }
+
+        // 2. すでに両方開いているなら、右側をクリップボードで差し替え
+        if current.urlA != nil && current.urlB != nil {
+            replaceWithClipboard(forA: false)
+            return
+        }
+
+        // 3. 片方だけ開いているなら、もう片方へ
+        if current.urlA != nil && current.urlB == nil {
+            replaceWithClipboard(forA: false)
+            return
+        } else if current.urlA == nil && current.urlB != nil {
+            replaceWithClipboard(forA: true)
+            return
+        }
+
+        // 4. 空ウィンドウなら、左側にクリップボードを置いて右側を待つ
+        do {
+            let (clipURL, tempRoot) = try ClipboardAccess.makeTemporaryFile()
+            placeWaitingClipboard(clipURL, tempRoot: tempRoot)
+        } catch {
+            NSSound.beep()
+            let alert = NSAlert(error: error)
+            alert.runModal()
+        }
+    }
+
+    /// クリップボードを左（A）に置いて、右（B）を待つ。
+    private func placeWaitingClipboard(_ clipURL: URL, tempRoot: URL) {
+        current.isClipboardA = true
+        current.clipboardRootA = tempRoot
+        current.pendingA = clipURL
+        current.urlA = clipURL
+        current.labelAText = S.left + "  " + S.clipboard
+        current.labelBText = S.right
+        renderActiveSession()
+    }
+
+    /// クリップボードの内容で左・右を差し替える。
+    @objc func replaceLeftWithClipboard(_ sender: Any?) { replaceWithClipboard(forA: true) }
+    @objc func replaceRightWithClipboard(_ sender: Any?) { replaceWithClipboard(forA: false) }
+
+    private func replaceWithClipboard(forA: Bool) {
+        guard mayUse else { NSSound.beep(); return }
+        do {
+            let (fileURL, tempRoot) = try ClipboardAccess.makeTemporaryFile()
+            // 古い置き場は、新しい側を読み込んだあとに消す（読み込みを始める前に消さない）。
+            let oldRoot = retireClipboard(forA: forA)
+            if forA, let other = urlB {
+                current.isClipboardA = true
+                current.clipboardRootA = tempRoot
+                reloadLocal(a: fileURL, b: other, target: current)
+            } else if !forA, let other = urlA {
+                current.isClipboardB = true
+                current.clipboardRootB = tempRoot
+                reloadLocal(a: other, b: fileURL, target: current)
+            } else {
+                // 相手がまだ無い。どちらの側を選んでも、左（A）に置いて、相手を待つ（⌘V と同じ）。
+                // 右（B）の印だけ付けると、左に載ったファイルが「右がクリップボード」と扱われ、ラベルも食い違う。
+                placeWaitingClipboard(fileURL, tempRoot: tempRoot)
+            }
+            discard(oldRoot)
+        } catch {
+            NSSound.beep()
+            let alert = NSAlert(error: error)
+            alert.runModal()
+        }
+    }
+
+    /// クリップボードと比較…（⌘⇧V）。
+    /// 片側だけ開いていれば、もう片方をクリップボードにして即座に比較。
+    /// 空、または両方開いているならファイル選択ダイアログを出して選んだファイル vs クリップボードを比較。
+    @objc func compareWithClipboard(_ sender: Any?) {
+        guard mayUse else { NSSound.beep(); return }
+        if urlA != nil && urlB == nil {
+            replaceWithClipboard(forA: false)
+            return
+        } else if urlA == nil && urlB != nil {
+            replaceWithClipboard(forA: true)
+            return
+        }
+
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.message = S.chooseA
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = true
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let self, let fileURL = panel.url else { return }
+            do {
+                let (clipURL, tempRoot) = try ClipboardAccess.makeTemporaryFile()
+                self.openNewEndpoints(a: .local(fileURL), b: .clipboard(clipURL, tempRoot: tempRoot))
+            } catch {
+                NSSound.beep()
+                let alert = NSAlert(error: error)
+                alert.runModal()
+            }
         }
     }
 
@@ -878,14 +1098,19 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation, NSTo
             return pane != nil && mayUse
         case #selector(scrollToTop(_:)), #selector(scrollToBottom(_:)):
             return mayUse && paneScrollView != nil
-        case #selector(replaceA(_:)), #selector(replaceB(_:)):
+        case #selector(replaceA(_:)), #selector(replaceB(_:)),
+             #selector(replaceLeftWithClipboard(_:)), #selector(replaceRightWithClipboard(_:)),
+             #selector(compareWithClipboard(_:)),
+             #selector(paste(_:)):
             return mayUse
         case #selector(openLeftInEditor(_:)):
-            return mayUse && urlA != nil && canOpenInEditor && current.remoteA == nil
+            return mayUse && urlA != nil && canOpenInEditor && current.remoteA == nil && !current.isClipboardA
         case #selector(openRightInEditor(_:)):
-            return mayUse && urlB != nil && canOpenInEditor && current.remoteB == nil
-        case #selector(applyLeftToRight(_:)), #selector(applyRightToLeft(_:)):
-            return mayUse && currentMergeHunk != nil
+            return mayUse && urlB != nil && canOpenInEditor && current.remoteB == nil && !current.isClipboardB
+        case #selector(applyLeftToRight(_:)):
+            return mayUse && currentMergeHunk != nil && !current.isClipboardB
+        case #selector(applyRightToLeft(_:)):
+            return mayUse && currentMergeHunk != nil && !current.isClipboardA
         case #selector(undoMerge(_:)):
             return canUndoMerge
         case #selector(redoMerge(_:)):

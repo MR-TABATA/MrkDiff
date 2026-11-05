@@ -43,6 +43,9 @@ final class ImagePane: NSObject, DiffPane {
     private var offset = Point(x: 0, y: 0)
     private let offsetLabel = NSTextField(labelWithString: "")
     private let resetOffset = NSButton(title: S.offsetReset, target: nil, action: nil)
+    private let autoAlignButton = NSButton(title: S.autoAlign, target: nil, action: nil)
+    /// 位置合わせを探している間の仕事（二重に走らせない）。
+    private var autoAlignTask: Task<Void, Never>?
 
     init(a: DecodedImage, b: DecodedImage) {
         self.a = a
@@ -78,6 +81,7 @@ final class ImagePane: NSObject, DiffPane {
         let t = min(Self.toleranceOverride ?? Settings.imageTolerance, Int(tolerance.maxValue))
         tolerance.doubleValue = Double(t)
         recompare(tolerance: t)
+        if CaptureMode.autoAlignOnLaunch { _ = alignAutomatically() }
     }
 
     /// 判定をやり直す（しきい値が変わったとき）。数・印・塊はすべて公開コアが出す。
@@ -111,6 +115,48 @@ final class ImagePane: NSObject, DiffPane {
 
     @objc private func resetOffsetClicked(_ sender: Any?) {
         canvas.setOffset(Point(x: 0, y: 0))
+    }
+
+    /// 位置合わせの探索は、全画素を走査する（Retina の画面写真なら、数秒かかりうる）。裏で動かし、その間、ボタンを押せなくする。
+    @objc private func autoAlignClicked(_ sender: Any?) {
+        guard autoAlignTask == nil else { return }
+        autoAlignButton.isEnabled = false
+        let (pixelsA, sizeA, pixelsB, sizeB, bpp) = (a.pixels, a.size, b.pixels, b.size, a.bytesPerPixel)
+        autoAlignTask = Task { [weak self] in
+            let found = await Task.detached(priority: .userInitiated) {
+                estimateImageOffset(a: pixelsA, sizeA: sizeA, b: pixelsB, sizeB: sizeB, bytesPerPixel: bpp)
+            }.value
+            guard let self else { return }
+            self.autoAlignTask = nil
+            self.autoAlignButton.isEnabled = true
+            guard self.apply(alignedOffset: found) else {
+                let alert = NSAlert()
+                alert.messageText = S.autoAlign
+                alert.informativeText = S.autoAlignFailed
+                alert.alertStyle = .informational
+                alert.runModal()
+                return
+            }
+        }
+    }
+
+    /// 起動引数での位置合わせ（撮影用）。画面を出す前に済ませたいので、その場で（同期で）探す。
+    @discardableResult
+    private func alignAutomatically() -> Bool {
+        apply(alignedOffset: estimateImageOffset(
+            a: a.pixels, sizeA: a.size, b: b.pixels, sizeB: b.size, bytesPerPixel: a.bytesPerPixel
+        ))
+    }
+
+    /// 見つかったずらしを反映する。見つからなかったら（nil）、何も変えず false。
+    private func apply(alignedOffset: Point?) -> Bool {
+        guard let alignedOffset else { return false }
+        if canvas.mode == .sideBySide {
+            modes.selectedSegment = 1
+            modeChanged(modes)
+        }
+        canvas.setOffset(alignedOffset)
+        return true
     }
 
     // MARK: - DiffPane
@@ -290,10 +336,14 @@ final class ImagePane: NSObject, DiffPane {
         resetOffset.bezelStyle = .accessoryBarAction
         resetOffset.controlSize = .small
         resetOffset.isHidden = true
+        autoAlignButton.target = self
+        autoAlignButton.action = #selector(autoAlignClicked(_:))
+        autoAlignButton.bezelStyle = .accessoryBarAction
+        autoAlignButton.controlSize = .small
 
         let bar = NSStackView(views: [modes, NSBox.spacer(16), labelA, blend, labelB, NSBox.spacer(16), showMask,
                                       NSBox.spacer(16), tolTitle, tolerance, toleranceLabel,
-                                      NSBox.spacer(16), offsetLabel, resetOffset,
+                                      NSBox.spacer(16), autoAlignButton, offsetLabel, resetOffset,
                                       NSBox.spacer(24), fit, actual, zoomLabel])
         bar.orientation = .horizontal
         bar.spacing = 8

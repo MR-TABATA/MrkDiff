@@ -1,6 +1,28 @@
 import AppKit
 import MrLicense
 
+/// Debug-only capture mode keeps screenshot recipes from touching user persistence.
+enum CaptureMode {
+    static func isEnabled(arguments: [String]) -> Bool {
+        #if DEBUG
+        arguments.contains("--capture")
+        #else
+        false
+        #endif
+    }
+
+    static func autoAlignOnLaunch(arguments: [String]) -> Bool {
+        #if DEBUG
+        isEnabled(arguments: arguments) && arguments.contains("--capture-auto-align")
+        #else
+        false
+        #endif
+    }
+
+    static var isEnabled: Bool { isEnabled(arguments: ProcessInfo.processInfo.arguments) }
+    static var autoAlignOnLaunch: Bool { autoAlignOnLaunch(arguments: ProcessInfo.processInfo.arguments) }
+}
+
 /// アプリの入口。実行ファイル（Sources/MrkDiff/main.swift）はこれを 1 行呼ぶだけ。
 public enum MrkDiffApp {
     @MainActor
@@ -22,14 +44,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
     private var about: AboutWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        RemoteScratch.removeAll()   // 前に落ちたときの、ssh 先から取ったファイルの残りを消す
-        TimeMachineScratch.removeAll()
-        Settings.syncTimeMachineConfig()
-        Task.detached(priority: .background) {
-            try? TimeMachineStore.shared.purge()
+        if !CaptureMode.isEnabled {
+            RemoteScratch.removeAll()   // 前に落ちたときの、ssh 先から取ったファイルの残りを消す
+            ClipboardScratch.removeAll() // 前に落ちたときの、クリップボードから取った一時ファイルを消す
+            TimeMachineScratch.removeAll()
+            Settings.syncTimeMachineConfig()
+            Task.detached(priority: .background) {
+                try? TimeMachineStore.shared.purge()
+            }
         }
         buildMenu()
-        license.activate()
+        if !CaptureMode.isEnabled { license.activate() }
         NSApp.activate(ignoringOtherApps: true)
 
         // 引数に 2 つ来ていればそれを開く（`open -a "MrkDiff Hex" a.bin b.bin` と、開発中の直起動）。
@@ -47,6 +72,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
                 PathInput.parseRemote(arg).map { .remote($0) } ?? .local(URL(fileURLWithPath: arg))
             }
             openEndpointPair(sides[0], sides[1])
+        } else if args.count == 1 {
+            let window = frontOrNewWindow()
+            let endpoint = PathInput.parseRemote(args[0]).map { Endpoint.remote($0) }
+                ?? .local(URL(fileURLWithPath: args[0]))
+            if let local = endpoint.localURL {
+                window.drop(urls: [local], at: nil)
+            }
         } else if windows.isEmpty {
             newWindow()
         }
@@ -55,8 +87,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillTerminate(_ notification: Notification) {
-        RemoteScratch.removeAll()   // 閉じずに終わったタブの、ssh 先から取ったファイルを消す
-        TimeMachineScratch.removeAll()
+        if !CaptureMode.isEnabled {
+            RemoteScratch.removeAll()   // 閉じずに終わったタブの、ssh 先から取ったファイルを消す
+            ClipboardScratch.removeAll()
+            TimeMachineScratch.removeAll()
+        }
     }
 
     /// Finder から 2 つ選んで開いたとき。1 つだけなら空の窓に載せて、もう 1 つを待つ。
@@ -162,12 +197,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
 
         withExtendedLifetime(escape) {
             while alert.runModal() == .alertFirstButtonReturn {
+                // クリップボードから作った一時置き場は、開けなかったときに、ここで消す（開けたら、タブが持つ）。
+                var made: [Endpoint?] = []
+                defer { ClipboardScratch.discard(made) }
                 do {
                     let a = try PathInput.resolveEndpoint(left.stringValue)
+                    made.append(a)
                     let b = try PathInput.resolveEndpoint(right.stringValue)
+                    made.append(b)
                     guard a != nil || b != nil else { alert.informativeText = S.pathNeedOne; continue }
                     // ssh 先を含むときは、相手が足りないなどの理由を返す（ダイアログを開いたまま直させる）。
                     if let reason = target.openEndpoints(left: a, right: b) { alert.informativeText = reason; continue }
+                    made = []   // 開けた。置き場は、タブのもの
                     return
                 } catch PathInput.Failure.notFound(let p) {
                     alert.informativeText = S.pathNotFound(p)
@@ -246,6 +287,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         openPath.keyEquivalentModifierMask = [.command, .shift]
         openPath.target = self
         fileMenu.addItem(openPath)
+        let openClip = NSMenuItem(
+            title: S.menuCompareClipboard,
+            action: #selector(MainWindowController.compareWithClipboard(_:)),
+            keyEquivalent: "v")
+        openClip.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(openClip)
         // 片方だけ選び直す。ドロップなら左半分が A、右半分が B。
         fileMenu.addItem(.separator())
         let ra = NSMenuItem(title: S.menuReplaceA, action: #selector(MainWindowController.replaceA(_:)), keyEquivalent: "1")
@@ -254,6 +301,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let rb = NSMenuItem(title: S.menuReplaceB, action: #selector(MainWindowController.replaceB(_:)), keyEquivalent: "2")
         rb.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(rb)
+        let pasteLeft = NSMenuItem(
+            title: S.menuPasteA,
+            action: #selector(MainWindowController.replaceLeftWithClipboard(_:)),
+            keyEquivalent: "")
+        fileMenu.addItem(pasteLeft)
+        let pasteRight = NSMenuItem(
+            title: S.menuPasteB,
+            action: #selector(MainWindowController.replaceRightWithClipboard(_:)),
+            keyEquivalent: "")
+        fileMenu.addItem(pasteRight)
         fileMenu.addItem(.separator())
         fileMenu.addItem(NSMenuItem(title: S.menuOpenEditorA, action: #selector(MainWindowController.openLeftInEditor(_:)), keyEquivalent: ""))
         fileMenu.addItem(NSMenuItem(title: S.menuOpenEditorB, action: #selector(MainWindowController.openRightInEditor(_:)), keyEquivalent: ""))
@@ -279,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let editMenu = NSMenu(title: S.menuEdit)
         editMenu.addItem(withTitle: S.menuCut, action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: S.menuCopy, action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: S.menuPaste, action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: S.menuPaste, action: #selector(MainWindowController.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: S.menuSelectAll, action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
         main.addItem(editItem)
@@ -360,7 +417,7 @@ final class LicenseController {
         self.config = config
         self.license = config.makeManager()
         // 起動時はネットワークに触らない（保存済みの答えだけを見る）。
-        self.state = license.currentState()
+        self.state = CaptureMode.isEnabled ? .none : license.currentState()
         // 試用の始まりは、ライセンスと同じ Keychain のサービスに別の鍵で。
         self.trialStore = TrialStore(store: KeychainSecretStore(service: config.keychainService), secret: config.recordSecret)
     }
@@ -369,6 +426,7 @@ final class LicenseController {
 
     /// いま比較してよいか。買っていれば常に。買っていなければ試用の間だけ。
     var access: Access {
+        if CaptureMode.isEnabled { return .licensed }
         if isEntitled { return .licensed }
         var now = Date()
         #if DEBUG

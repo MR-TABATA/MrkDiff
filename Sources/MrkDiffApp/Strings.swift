@@ -62,8 +62,15 @@ enum S {
     static let menuFile         = t("ファイル", "File")
     static let menuOpen         = t("2 つのファイルを開く…", "Open Two Files…")
     static let menuTimeMachine  = t("過去のスナップショットと比較…", "Compare with Snapshot…")
+    static let menuCompareClipboard = t("クリップボードと比較…", "Compare with Clipboard…")
     static let menuReplaceA     = t("左を選び直す…", "Choose Another Left…")
     static let menuReplaceB     = t("右を選び直す…", "Choose Another Right…")
+    static let menuPasteA       = t("クリップボードで左を置き換える", "Replace Left with Clipboard")
+    static let menuPasteB       = t("クリップボードで右を置き換える", "Replace Right with Clipboard")
+    static let clipboard        = t("クリップボード", "Clipboard")
+    static let emptyClipboard   = t(
+        "クリップボードが空です（または比べられるものが入っていません）",
+        "The clipboard is empty (or holds nothing that can be compared)")
     static let chooseA          = t("左に置くファイルを選ぶ", "Choose the file for the left")
     static let chooseB          = t("右に置くファイルを選ぶ", "Choose the file for the right")
     static let replaceAHint     = t("左を差し替え", "Replace left")
@@ -177,6 +184,9 @@ enum S {
     static let modeSwipe            = t("拭く", "Swipe")
     static let zoomFit              = t("全体", "Fit")
     static let toleranceTitle       = t("しきい値", "Tolerance")
+    static let autoAlign            = t("自動位置合わせ", "Auto Align")
+    static let autoAlignFailed      = t("信頼できる位置合わせが見つかりませんでした。手動でずらして比較してください。",
+                                        "Couldn't find a reliable alignment. Adjust the image position manually.")
     static let offsetReset          = t("ずらしを戻す", "Reset offset")
     static func offsetLabel(_ x: Int, _ y: Int) -> String { t("ずらし (\(x), \(y))", "offset (\(x), \(y))") }
     static func comparedShifted(_ x: Int, _ y: Int, overlap: Int?) -> String {
