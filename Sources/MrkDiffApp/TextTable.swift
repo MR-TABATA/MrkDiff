@@ -51,10 +51,10 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
 
     /// 色。地は薄く、行内の変わった範囲だけ濃く。
     enum Tint {
-        static let removed = NSColor.systemRed.withAlphaComponent(0.10)
-        static let added = NSColor.systemGreen.withAlphaComponent(0.12)
-        static let changed = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.12)
-        static let inline = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.45)
+        static let removed = NSColor.systemRed.withAlphaComponent(0.20)
+        static let added = NSColor.systemGreen.withAlphaComponent(0.22)
+        static let changed = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.22)
+        static let inline = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.60)
         /// 統合表示の行内の変わった範囲。左（消えた）は赤、右（足された）は緑。
         static let inlineRemoved = NSColor.systemRed.withAlphaComponent(0.40)
         static let inlineAdded = NSColor.systemGreen.withAlphaComponent(0.42)
@@ -448,7 +448,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             let c = MergeGutterCell(); c.identifier = id; return c
         }()
         let hunk = isMergeable && !isUnified && rows.rows[row].collapsedCount == nil ? hunkAtRow[row] : nil
-        cell.configure(visible: hunk != nil)
+        cell.configure(visible: hunk != nil, kind: hunk.map { rows.hunks[$0].kind })
         cell.onRight = { [weak self] in if let hunk { self?.onApply?(hunk, .right) } }
         cell.onLeft = { [weak self] in if let hunk { self?.onApply?(hunk, .left) } }
         return cell
@@ -550,9 +550,9 @@ final class MergeGutterCell: NSView {
         for (b, symbol, tip, action) in [(right, "arrow.right", S.menuApplyToRight, #selector(tapRight)),
                                          (left, "arrow.left", S.menuApplyToLeft, #selector(tapLeft))] {
             b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
+            b.image = b.image?.withSymbolConfiguration(.init(pointSize: 14, weight: .heavy))
             b.imagePosition = .imageOnly
             b.isBordered = false
-            b.contentTintColor = .secondaryLabelColor
             b.toolTip = tip
             b.target = self
             b.action = action
@@ -567,9 +567,25 @@ final class MergeGutterCell: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
 
-    func configure(visible: Bool) {
+    func configure(visible: Bool, kind: TextRows.Kind?) {
         right.isHidden = !visible
         left.isHidden = !visible
+        let color: NSColor
+        switch kind {
+        case .removed: color = .systemRed
+        case .added: color = .systemGreen
+        default: color = NSColor(calibratedRed: 0.86, green: 0.55, blue: 0.05, alpha: 1)
+        }
+        for b in [right, left] { b.contentTintColor = color }
+    }
+
+    /// 左右の間の「背骨」。地色で区切り、両脇に細い線を引いて、ペインの境をはっきりさせる。
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.windowBackgroundColor.withAlphaComponent(0.85).setFill()
+        bounds.fill()
+        NSColor.separatorColor.setFill()
+        NSRect(x: 0, y: 0, width: 1, height: bounds.height).fill()
+        NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
     }
 
     @objc private func tapRight() { onRight?() }
