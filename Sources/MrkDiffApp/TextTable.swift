@@ -24,7 +24,11 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     /// 一致するパスが無い hunk は nil のまま ── その添字は既定のラベルに戻る。
     var structuredLabels: [String?]?
     /// merge を出してよいか（`MainWindowController` が生のテキスト diff のときだけ立てる）。
-    var isMergeable = false
+    var isMergeable = false { didSet { if oldValue != isMergeable { updateGutterVisibility() } } }
+    /// 差分の横の [→][←] が押されたとき（違いの添字、書き換える側）。窓が、既存の適用に渡す。
+    var onApply: ((Int, TextRows.MergeTarget) -> Void)?
+    /// 表の行 → その行から始まる違い（[→][←] は違いの先頭行にだけ出す）。
+    private lazy var hunkAtRow: [Int: Int] = Dictionary(uniqueKeysWithValues: rows.hunks.enumerated().map { ($1.row, $0) })
     var textRows: TextRows { rows }
     var currentHunkIndex: Int? { currentSpot }
     private var currentSpot: Int? { didSet { map.currentSpan = currentSpot } }
@@ -60,7 +64,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     }
 
     enum Column: String, CaseIterable {
-        case numA, textA, numB, textB
+        case numA, textA, gutter, numB, textB
     }
 
     init(rows: TextRows) {
@@ -73,6 +77,12 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
                 col.title = ""
                 col.width = Self.numberWidth
                 col.minWidth = Self.numberWidth
+                col.resizingMask = []
+            case .gutter:
+                col.title = ""
+                col.width = MergeGutterCell.width
+                col.minWidth = MergeGutterCell.width
+                col.maxWidth = MergeGutterCell.width
                 col.resizingMask = []
             case .textA:
                 col.title = S.left
@@ -176,6 +186,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         tableView.reloadData()
         // 統合表示は 行番号（左）| 行番号（右）| 文字。文字の列は右の列を使い、左の文字の列は隠す。
         tableView.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(Column.textA.rawValue))?.isHidden = isUnified
+        updateGutterVisibility()
         // 統合表示は列の見出し（左／右）が要らない ── 左右はヘッダの「− 左」「+ 右」が言う。
         tableView.headerView = isUnified ? nil : NSTableHeaderView()
         tableView.rowHeight = (Settings.fontSize * 1.6).rounded()
@@ -396,7 +407,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             switch column {
             case .numA: cell.attributedStringValue = number(hasLeft ? r.left : nil)
             case .numB: cell.attributedStringValue = number(hasRight ? r.right : nil)
-            case .textA: cell.attributedStringValue = NSAttributedString(string: "")
+            case .textA, .gutter: cell.attributedStringValue = NSAttributedString(string: "")
             case .textB:
                 cell.attributedStringValue = u.side == .left
                     ? line(rows.leftText(r), ranges: l, mark: Tint.inlineRemoved)
@@ -411,6 +422,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             return cell
         }
         switch column {
+        case .gutter: return gutterCell(row: row)
         case .numA: cell.attributedStringValue = number(r.left)
         case .numB: cell.attributedStringValue = number(r.right)
         case .textA:
@@ -420,6 +432,25 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             let (_, rr) = rows.inlineRanges(r)
             cell.attributedStringValue = line(rows.rightText(r), ranges: rr)
         }
+        return cell
+    }
+
+    // MARK: - 差分の横の [→][←]
+
+    /// 左右表示で、生の中身のときだけ出す（統合表示・整形し直した表示は書き戻せない）。
+    private func updateGutterVisibility() {
+        tableView.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(Column.gutter.rawValue))?.isHidden = isUnified || !isMergeable
+    }
+
+    private func gutterCell(row: Int) -> NSView {
+        let id = NSUserInterfaceItemIdentifier("gutterCell")
+        let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? MergeGutterCell) ?? {
+            let c = MergeGutterCell(); c.identifier = id; return c
+        }()
+        let hunk = isMergeable && !isUnified && rows.rows[row].collapsedCount == nil ? hunkAtRow[row] : nil
+        cell.configure(visible: hunk != nil)
+        cell.onRight = { [weak self] in if let hunk { self?.onApply?(hunk, .right) } }
+        cell.onLeft = { [weak self] in if let hunk { self?.onApply?(hunk, .left) } }
         return cell
     }
 
@@ -503,4 +534,44 @@ final class TextRowView: OutlineRowView {
             NSRect(x: leftEnd, y: 0, width: bounds.width - leftEnd, height: bounds.height).fill()
         }
     }
+}
+
+/// 左右の文字の間の細い列。違いの先頭行に [→][←]（左を右へ・右を左へ適用）を出す。
+@MainActor
+final class MergeGutterCell: NSView {
+    static let width: CGFloat = 40
+    var onRight: (() -> Void)?
+    var onLeft: (() -> Void)?
+    private let right = NSButton()
+    private let left = NSButton()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        for (b, symbol, tip, action) in [(right, "arrow.right", S.menuApplyToRight, #selector(tapRight)),
+                                         (left, "arrow.left", S.menuApplyToLeft, #selector(tapLeft))] {
+            b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
+            b.imagePosition = .imageOnly
+            b.isBordered = false
+            b.contentTintColor = .secondaryLabelColor
+            b.toolTip = tip
+            b.target = self
+            b.action = action
+            b.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(b)
+            b.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
+            b.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        }
+        left.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1).isActive = true
+        right.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1).isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
+
+    func configure(visible: Bool) {
+        right.isHidden = !visible
+        left.isHidden = !visible
+    }
+
+    @objc private func tapRight() { onRight?() }
+    @objc private func tapLeft() { onLeft?() }
 }

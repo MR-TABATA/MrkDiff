@@ -743,6 +743,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             t.isMergeable = raw && !session.hasRemote    // ssh 先へは書き戻さない
             t.structuredLabels = structuredLabels
             t.onSpotSelected = { [weak self] i in if let i { self?.spots.select(i) } }
+            t.onApply = { [weak self] index, target in self?.applyFromGutter(index, into: target) }
             pane = t
             sizeA = a; sizeB = b
         case .image(let ia, let ib, let a, let b):
@@ -1240,6 +1241,43 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
     }
 
+    // MARK: - 見出しの「⋯」（左右を選び直す・エディタで開く）
+
+    private let moreA = NSButton()
+    private let moreB = NSButton()
+
+    private func nameHead(label: NSTextField, button: NSButton, side: Selector) -> NSStackView {
+        button.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: S.t("メニュー", "Menu"))
+        button.imagePosition = .imageOnly
+        button.isBordered = false
+        button.contentTintColor = .secondaryLabelColor
+        button.toolTip = S.t("このファイルの操作", "Actions for this file")
+        button.target = self
+        button.action = side
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let head = NSStackView(views: [label, button])
+        head.orientation = .horizontal
+        head.spacing = 6
+        return head
+    }
+
+    @objc private func showMoreA(_ sender: NSButton) { popMore(for: sender, replace: #selector(replaceA(_:)), editor: #selector(openLeftInEditor(_:)), isA: true) }
+    @objc private func showMoreB(_ sender: NSButton) { popMore(for: sender, replace: #selector(replaceB(_:)), editor: #selector(openRightInEditor(_:)), isA: false) }
+
+    /// 有効・無効は、メニューバーと同じ `validateMenuItem` が決める（同じ操作に、別の条件を持たない）。
+    private func popMore(for button: NSButton, replace: Selector, editor: Selector, isA: Bool) {
+        let menu = NSMenu()
+        for (title, action) in [(isA ? S.menuReplaceA : S.menuReplaceB, replace),
+                                (isA ? S.menuOpenEditorA : S.menuOpenEditorB, editor)] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 2), in: button)
+    }
+
     // MARK: - Merge（片方をもう片方へ適用。3-Way Merge とは別の単純な merge）
 
     /// いま選ばれている違い。テキスト diff（生の中身のときだけ）でなければ nil。
@@ -1247,6 +1285,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         guard let merge = pane as? TextMergeCapable, merge.isMergeable,
               let index = merge.currentHunkIndex else { return nil }
         return (merge.textRows, index)
+    }
+
+    /// 差分の横の [→][←]。その違いを選んでから、メニューと同じ適用に渡す
+    /// （クリップボード側へは書かない、というメニューの検査も同じに通す）。
+    private func applyFromGutter(_ index: Int, into target: TextRows.MergeTarget) {
+        guard mayUse, let table = pane as? TextTable,
+              !(target == .right ? current.isClipboardB : current.isClipboardA),
+              let spot = table.selectSpot(index) else { NSSound.beep(); return }
+        spots.select(spot)
+        applyMerge(into: target)
     }
 
     @objc func applyLeftToRight(_ sender: Any?) { applyMerge(into: .right) }
@@ -1606,7 +1654,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         hintStack.addArrangedSubview(hintAlt)
         hintStack.addArrangedSubview(recentBlock)
 
-        let names = NSStackView(views: [labelA, labelB])
+        let names = NSStackView(views: [nameHead(label: labelA, button: moreA, side: #selector(showMoreA(_:))),
+                                        nameHead(label: labelB, button: moreB, side: #selector(showMoreB(_:)))])
         names.orientation = .horizontal
         names.distribution = .fillEqually
         names.spacing = 16
