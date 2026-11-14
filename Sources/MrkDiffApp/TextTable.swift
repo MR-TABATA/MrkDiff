@@ -61,6 +61,12 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         /// 直前のマージで持ってきた行（青。差分の赤・緑・橙と混ざらない色）。
         static let merged = NSColor.systemBlue.withAlphaComponent(0.20)
         static let collapsed = NSColor(calibratedWhite: 0.5, alpha: 0.08)
+        /// 変わった行の文字色（Beyond Compare と同じく、赤み）。行内の変わった範囲は、さらに濃く太く。
+        static let changedText = NSColor(name: nil) { a in
+            a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor(calibratedRed: 1.0, green: 0.62, blue: 0.58, alpha: 1)
+                : NSColor(calibratedRed: 0.70, green: 0.10, blue: 0.10, alpha: 1)
+        }
     }
 
     enum Column: String, CaseIterable {
@@ -189,7 +195,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         updateGutterVisibility()
         // 統合表示は列の見出し（左／右）が要らない ── 左右はヘッダの「− 左」「+ 右」が言う。
         tableView.headerView = isUnified ? nil : NSTableHeaderView()
-        tableView.rowHeight = (Settings.fontSize * 1.6).rounded()
+        tableView.rowHeight = (Settings.fontSize * 1.4).rounded()
         // 背景色。指定があれば縞をやめて一色に（縞は色を持たない前提の飾り）。
         if let bg = Settings.background {
             tableView.backgroundColor = bg
@@ -427,10 +433,10 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         case .numB: cell.attributedStringValue = number(r.right)
         case .textA:
             let (l, _) = rows.inlineRanges(r)
-            cell.attributedStringValue = line(rows.leftText(r), ranges: l)
+            cell.attributedStringValue = line(rows.leftText(r), ranges: l, changed: r.kind == .changed)
         case .textB:
             let (_, rr) = rows.inlineRanges(r)
-            cell.attributedStringValue = line(rows.rightText(r), ranges: rr)
+            cell.attributedStringValue = line(rows.rightText(r), ranges: rr, changed: r.kind == .changed)
         }
         return cell
     }
@@ -482,10 +488,12 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     /// タブは 4 桁に開く（NSTextField はタブ幅を持たないので、開かないと詰まって見える）。
     /// `Settings.showInvisibles` が立っていれば、開いたタブの頭を `→`、スペースを `·` にする
     /// ── どちらも幅は変えない（1 文字 → 1 文字）ので、下の行内ハイライトの位置計算に影響しない。
-    private func line(_ text: String?, ranges: [Range<Int>], mark: NSColor = Tint.inline) -> NSAttributedString {
+    private func line(_ text: String?, ranges: [Range<Int>], mark: NSColor = Tint.inline,
+                      changed: Bool = false) -> NSAttributedString {
         guard let text else { return NSAttributedString(string: "") }
         let out = NSMutableAttributedString(string: Self.displayText(text),
-                                            attributes: [.font: font, .foregroundColor: Settings.text])
+                                            attributes: [.font: font,
+                                                         .foregroundColor: changed ? Tint.changedText : Settings.text])
         guard !ranges.isEmpty, !text.contains("\t") else { return out }
         // 範囲は Character 単位（CharDiff の約束）。NSString の UTF-16 の位置へ写す。
         let chars = Array(text)
@@ -494,7 +502,11 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             guard hi > lo else { continue }
             let start = String(chars[0..<lo]).utf16.count
             let len = String(chars[lo..<hi]).utf16.count
-            out.addAttribute(.backgroundColor, value: mark, range: NSRange(location: start, length: len))
+            let range = NSRange(location: start, length: len)
+            out.addAttribute(.backgroundColor, value: mark, range: range)
+            if changed {   // 変わった範囲は太く（等幅なので、桁はずれない）
+                out.addAttribute(.font, value: Settings.font(weight: .bold), range: range)
+            }
         }
         return out
     }

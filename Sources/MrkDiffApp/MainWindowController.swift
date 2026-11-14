@@ -1658,7 +1658,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                                         nameHead(label: labelB, button: moreB, side: #selector(showMoreB(_:)))])
         names.orientation = .horizontal
         names.distribution = .fillEqually
-        names.spacing = 16
 
         accessNote.font = .systemFont(ofSize: 11)
         accessNote.textColor = .secondaryLabelColor
@@ -1734,6 +1733,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             lock.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
 
+        // 見出しを、左右の文字の列の真上へ（TextTable の並び: 行番号 56｜文字｜矢印の列 40｜行番号 56｜文字｜地図 16）。
+        names.translatesAutoresizingMaskIntoConstraints = false
+        names.spacing = 112
+        NSLayoutConstraint.activate([
+            names.leadingAnchor.constraint(equalTo: paneHost.leadingAnchor, constant: 62),
+            names.trailingAnchor.constraint(equalTo: paneHost.trailingAnchor, constant: -(DiffMapView.width + 6)),
+        ])
         NSLayoutConstraint.activate([
             root.leadingAnchor.constraint(equalTo: tabs.scrollView.trailingAnchor),
             root.trailingAnchor.constraint(equalTo: content.trailingAnchor),
