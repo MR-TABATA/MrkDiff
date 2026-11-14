@@ -1,0 +1,161 @@
+import AppKit
+import MrDiffCore
+
+/// ロケーションペイン。**ファイル全体のどこに違いがあるか**を、細い縦の帯で見渡す
+/// （WinMerge の左端の地図と同じ考え方。1,000 万行でも、塊の数しか描かない）。
+///
+/// - 赤＝左にだけある（消えた）、緑＝右にだけある（足された）、橙＝変わった。
+/// - 枠＝いま画面に見えている範囲。いま選んでいる違いは、アクセント色で囲む。
+/// - 帯をクリック（ドラッグ）すると、その位置へ移る。
+///
+/// 位置の計算は、画面に依らない純関数（`Geometry`）にしてあり、テストで固定している。
+@MainActor
+final class DiffMapView: NSView {
+
+    /// 地図に描く塊。`start` ..< `end` は、表の行（いま見えている並びの行）の添字。
+    struct Span: Equatable {
+        enum Kind: Equatable { case added, removed, changed }
+        let start: Int
+        let end: Int
+        let kind: Kind
+    }
+
+    static let width: CGFloat = 16
+
+    var spans: [Span] = [] { didSet { if oldValue != spans { needsDisplay = true } } }
+    /// 表の行の総数（地図の縦の長さに当たる）。
+    var totalRows = 0 { didSet { if oldValue != totalRows { needsDisplay = true } } }
+    /// いま画面に見えている範囲（表の行）。
+    var visible: Range<Int>? { didSet { if oldValue != visible { needsDisplay = true } } }
+    /// いま選んでいる違い（`spans` の添字）。
+    var currentSpan: Int? { didSet { if oldValue != currentSpan { needsDisplay = true } } }
+    /// 帯のクリック・ドラッグで、その位置の表の行へ移したいとき。
+    var onJump: ((Int) -> Void)?
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: Self.width, height: NSView.noIntrinsicMetric) }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        toolTip = S.t("違いの地図（クリックで、その位置へ）", "Diff map (click to jump)")
+        setAccessibilityLabel(S.t("違いの地図", "Diff map"))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
+
+    // MARK: - 位置の計算（画面に依らない）
+
+    enum Geometry {
+        /// 塊が薄くなりすぎて見えなくならないための最小の高さ。
+        static let minimumSpanHeight: CGFloat = 2
+        /// 見えている範囲の枠の最小の高さ。
+        static let minimumViewportHeight: CGFloat = 6
+
+        /// 表の行 `row` の上端が、高さ `height` の地図の、どの縦の位置か。
+        static func y(forRow row: Int, totalRows: Int, height: CGFloat) -> CGFloat {
+            guard totalRows > 0 else { return 0 }
+            return CGFloat(min(max(row, 0), totalRows)) / CGFloat(totalRows) * height
+        }
+
+        /// 地図の縦の位置 `y` が指す、表の行（範囲の外は端の行）。
+        static func row(forY y: CGFloat, totalRows: Int, height: CGFloat) -> Int {
+            guard totalRows > 0, height > 0 else { return 0 }
+            let r = Int((y / height * CGFloat(totalRows)).rounded(.down))
+            return min(max(r, 0), totalRows - 1)
+        }
+
+        /// 塊 `span` を描く縦の範囲（上端・高さ）。薄くなりすぎないよう最小の高さを保つ。
+        static func band(for span: Span, totalRows: Int, height: CGFloat) -> (y: CGFloat, height: CGFloat) {
+            let top = y(forRow: span.start, totalRows: totalRows, height: height)
+            let bottom = y(forRow: span.end, totalRows: totalRows, height: height)
+            let h = max(minimumSpanHeight, bottom - top)
+            // 最小の高さで下へはみ出すなら、上へずらして、地図の中に収める。
+            return (y: min(top, max(0, height - h)), height: h)
+        }
+
+        /// 見えている範囲の枠（上端・高さ）。
+        static func viewport(_ range: Range<Int>, totalRows: Int, height: CGFloat) -> (y: CGFloat, height: CGFloat) {
+            let top = y(forRow: range.lowerBound, totalRows: totalRows, height: height)
+            let bottom = y(forRow: range.upperBound, totalRows: totalRows, height: height)
+            let h = max(minimumViewportHeight, bottom - top)
+            return (y: min(top, max(0, height - h)), height: h)
+        }
+    }
+
+    /// 違いの塊（`TextRows.Hunk`）から、地図の塊を作る。`visualStart` は、`rows` の添字が、
+    /// 表のどの行から始まるか（左右表示なら同じ値、1 列表示なら、開いた行の位置）。
+    /// `rows.count` を渡したときは、表の行の総数を返すこと。
+    static func spans(from hunks: [TextRows.Hunk], visualStart: (Int) -> Int) -> [Span] {
+        hunks.compactMap { h in
+            let kind: Span.Kind
+            switch h.kind {
+            case .added: kind = .added
+            case .removed: kind = .removed
+            case .changed: kind = .changed
+            case .equal: return nil
+            }
+            let start = visualStart(h.row)
+            return Span(start: start, end: max(start + 1, visualStart(h.row + h.rows)), kind: kind)
+        }
+    }
+
+    // MARK: - 描画
+
+    private static func color(_ kind: Span.Kind) -> NSColor {
+        switch kind {
+        case .added: return NSColor.systemGreen
+        case .removed: return NSColor.systemRed
+        case .changed: return NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 1)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let h = bounds.height
+        NSColor.controlBackgroundColor.setFill()
+        bounds.fill()
+        NSColor.separatorColor.setFill()
+        NSRect(x: 0, y: 0, width: 1, height: h).fill()   // 地図の左の細い線（ペインとの境）
+        guard totalRows > 0, h > 0 else { return }
+
+        let inner = NSRect(x: 3, y: 0, width: max(2, bounds.width - 6), height: h)
+        for span in spans {
+            let band = Geometry.band(for: span, totalRows: totalRows, height: h)
+            Self.color(span.kind).withAlphaComponent(0.85).setFill()
+            NSRect(x: inner.minX, y: band.y, width: inner.width, height: band.height).fill()
+        }
+        if let current = currentSpan, spans.indices.contains(current) {
+            let band = Geometry.band(for: spans[current], totalRows: totalRows, height: h)
+            let rect = NSRect(x: inner.minX - 1.5, y: band.y - 1, width: inner.width + 3, height: band.height + 2)
+            NSColor.controlAccentColor.setStroke()
+            let path = NSBezierPath(roundedRect: rect, xRadius: 2, yRadius: 2)
+            path.lineWidth = 1.5
+            path.stroke()
+        }
+        if let visible, !visible.isEmpty {
+            let band = Geometry.viewport(visible, totalRows: totalRows, height: h)
+            let rect = NSRect(x: 0.5, y: band.y, width: bounds.width - 1, height: band.height)
+            NSColor.labelColor.withAlphaComponent(0.10).setFill()
+            rect.fill()
+            NSColor.labelColor.withAlphaComponent(0.45).setStroke()
+            let path = NSBezierPath(rect: rect.insetBy(dx: 0.5, dy: 0.5))
+            path.lineWidth = 1
+            path.stroke()
+        }
+    }
+
+    // MARK: - クリック・ドラッグで移る
+
+    override func mouseDown(with event: NSEvent) { jump(to: event) }
+    override func mouseDragged(with event: NSEvent) { jump(to: event) }
+
+    private func jump(to event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        onJump?(Geometry.row(forY: p.y, totalRows: totalRows, height: bounds.height))
+    }
+
+    // 試験用の読み口。
+    var spanCountForTesting: Int { spans.count }
+    func jumpForTesting(y: CGFloat) {
+        onJump?(Geometry.row(forY: y, totalRows: totalRows, height: bounds.height))
+    }
+}

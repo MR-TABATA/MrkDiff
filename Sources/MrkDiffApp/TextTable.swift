@@ -11,7 +11,10 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
 
     let tableView = NSTableView()
     let scrollView = NSScrollView()
-    var view: NSView { scrollView }
+    /// 表の右に、違いの地図（ロケーションペイン）を並べた入れ物。
+    private let container = NSView()
+    let map = DiffMapView()
+    var view: NSView { container }
 
     let rows: TextRows
     /// 要約に添える 1 句（Word の「本文以外の部品が N 個違う」）。
@@ -24,7 +27,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     var isMergeable = false
     var textRows: TextRows { rows }
     var currentHunkIndex: Int? { currentSpot }
-    private var currentSpot: Int?
+    private var currentSpot: Int? { didSet { map.currentSpan = currentSpot } }
     /// 表の行をクリックして違いが選ばれたとき（右の一覧の選択を合わせるため）。違いの外なら nil。
     var onSpotSelected: ((Int?) -> Void)?
     private var selectingProgrammatically = false
@@ -100,6 +103,53 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
         scrollView.borderType = .noBorder
+        buildMap()
+    }
+
+    // MARK: - 違いの地図
+
+    private func buildMap() {
+        for v in [scrollView, map] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            scrollView.topAnchor.constraint(equalTo: container.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: map.leadingAnchor),
+            map.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            map.topAnchor.constraint(equalTo: container.topAnchor),
+            map.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            map.widthAnchor.constraint(equalToConstant: DiffMapView.width),
+        ])
+        map.onJump = { [weak self] row in
+            guard let self, self.visualRowCount > 0 else { return }
+            self.tableView.scrollRowToCenter(min(row, self.visualRowCount - 1))
+        }
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
+                                               object: scrollView.contentView, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateMapViewport() }
+        }
+        updateMapSpans()
+    }
+
+    /// 塊の位置と総行数を取り直す（見せ方が変わって、表の行の並びが変わったとき）。
+    private func updateMapSpans() {
+        let total = visualRowCount
+        map.totalRows = total
+        map.spans = DiffMapView.spans(from: rows.hunks) { row in
+            guard isUnified else { return row }
+            return unifiedFirstLine.indices.contains(row) ? unifiedFirstLine[row] : total
+        }
+        map.currentSpan = currentSpot
+        updateMapViewport()
+    }
+
+    private func updateMapViewport() {
+        let r = tableView.rows(in: scrollView.contentView.bounds)
+        map.visible = r.length > 0 ? r.location..<(r.location + r.length) : nil
     }
 
     /// 自動のとき、幅で並べ方が変わるなら組み直す。違いの選択（今の違い）は残す。
@@ -138,6 +188,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             tableView.usesAlternatingRowBackgroundColors = false
         }
         tableView.reloadData()
+        updateMapSpans()
         if isUnified != wasUnified { onLayoutChanged?() }
     }
 

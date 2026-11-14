@@ -1458,7 +1458,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: - 先頭／末尾へ（⌘↑ ⌘↓）
 
     /// 表が入っているスクロールビュー（Hex・テキスト・一覧・フォント）。画像・PDF は自前の見方なので nil。
-    private var paneScrollView: NSScrollView? { pane?.view as? NSScrollView }
+    private var paneScrollView: NSScrollView? {
+        (pane as? TextTable)?.scrollView ?? pane?.view as? NSScrollView   // TextTable は地図との入れ物が view
+    }
 
     @objc func scrollToTop(_ sender: Any?) { scrollPane(toBottom: false) }
     @objc func scrollToBottom(_ sender: Any?) { scrollPane(toBottom: true) }
