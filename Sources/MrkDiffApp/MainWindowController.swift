@@ -780,8 +780,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             pane = t
             sizeA = a; sizeB = b
         case .list(let d, let roots, let kind, let a, let b):
-            let l = ListPane(diff: d, roots: roots, kind: kind)
+            // コピー・ゴミ箱のあとの作り直しでは、絞り込みと開閉を引き継ぐ。
+            let l = ListPane(diff: d, roots: roots, kind: kind, restoring: (session.pane as? ListPane)?.currentState)
             l.onOpenPair = { [weak self] x, y in self?.openNewEndpoints(a: x, b: y) }
+            l.onChanged = { [weak self] in
+                guard let self, let a = self.urlA, let b = self.urlB else { return }
+                self.load(a: a, b: b)
+            }
             pane = l
             sizeA = a; sizeB = b
         case .font(let da, let db, let comparison):
@@ -1507,7 +1512,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 表が入っているスクロールビュー（Hex・テキスト・一覧・フォント）。画像・PDF は自前の見方なので nil。
     private var paneScrollView: NSScrollView? {
-        (pane as? TextTable)?.scrollView ?? pane?.view as? NSScrollView   // TextTable は地図との入れ物が view
+        (pane as? TextTable)?.scrollView ?? (pane as? ListPane)?.scrollView ?? pane?.view as? NSScrollView   // TextTable は地図との入れ物が view
     }
 
     @objc func scrollToTop(_ sender: Any?) { scrollPane(toBottom: false) }
