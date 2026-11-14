@@ -10,7 +10,7 @@ import MrDiffCore
 ///
 /// 手順 1（いまここ）は、見るだけ。見た目を `TextTable` と同じにして、左右を同期スクロールする。
 @MainActor
-final class TextEditPane: NSObject, DiffPane {
+final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
 
     private let container = NSView()
     private let leftScroll = NSScrollView()
@@ -24,7 +24,15 @@ final class TextEditPane: NSObject, DiffPane {
     var view: NSView { container }
     var scrollView: NSScrollView { rightScroll }
 
-    let rows: TextRows
+    /// ゴースト行の目印（ゴーストの改行の文字に付ける）。
+    nonisolated static let ghostKey = NSAttributedString.Key("mrkdiff.ghost")
+
+    private(set) var rows: TextRows
+    /// 入力が止まってから、比較をやり直すまでの待ち。
+    private var settleTimer: Timer?
+    static let settleDelay: TimeInterval = 0.3
+    private var rebuilding = false
+    private var baseAttributes: [NSAttributedString.Key: Any] = [:]
     private var currentSpot: Int? { didSet { map.currentSpan = currentSpot } }
     private var syncing = false
 
@@ -47,10 +55,11 @@ final class TextEditPane: NSObject, DiffPane {
     // MARK: - 組み立て
 
     private func configure(_ tv: LineBandTextView, in scroll: NSScrollView, showsVerticalScroller: Bool) {
-        tv.isEditable = false
+        tv.isEditable = true
         tv.isSelectable = true
+        tv.delegate = self
         tv.isRichText = true
-        tv.allowsUndo = false
+        tv.allowsUndo = false     // 標準の取り消しは、ゴースト行の入れ直しで壊れる（自前の履歴は手順 3）
         tv.usesFontPanel = false
         tv.isAutomaticQuoteSubstitutionEnabled = false
         tv.isAutomaticDashSubstitutionEnabled = false
@@ -142,6 +151,8 @@ final class TextEditPane: NSObject, DiffPane {
         style.maximumLineHeight = rowHeight
         style.lineBreakMode = .byClipping
         let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Settings.text, .paragraphStyle: style]
+        baseAttributes = base
+        for tv in [leftText, rightText] { tv.typingAttributes = base }
         let bg = Settings.background ?? .textBackgroundColor
         for tv in [leftText, rightText] { tv.backgroundColor = bg; tv.insertionPointColor = Settings.text }
 
@@ -166,6 +177,9 @@ final class TextEditPane: NSObject, DiffPane {
                         if changed { line.addAttribute(.font, value: bold, range: ns) }
                     }
                 }
+                if text == nil {   // ゴースト行：改行の文字に目印
+                    line.addAttribute(Self.ghostKey, value: true, range: NSRange(location: line.length - 1, length: 1))
+                }
                 out.append(line)
                 ghosts.append(text == nil)
                 tints.append(TextTable.tint(for: r.kind, side: side))
@@ -174,8 +188,10 @@ final class TextEditPane: NSObject, DiffPane {
             return (out, tints, ghosts, starts, labels)
         }
         let l = build(side: .left), r = build(side: .right)
+        rebuilding = true
         leftText.textStorage?.setAttributedString(l.0)
         rightText.textStorage?.setAttributedString(r.0)
+        rebuilding = false
         leftText.layout(tints: l.1, ghosts: l.2, starts: l.3)
         rightText.layout(tints: r.1, ghosts: r.2, starts: r.3)
         leftGhost = l.2; rightGhost = r.2
@@ -191,6 +207,126 @@ final class TextEditPane: NSObject, DiffPane {
         let rect = rightText.visibleRect
         let visible = rightText.paragraphs(in: rect)
         map.visible = visible.first.flatMap { f in visible.last.map { f.index..<($0.index + 1) } }
+    }
+
+    // MARK: - 編集
+
+    func textDidChange(_ notification: Notification) {
+        guard !rebuilding else { return }
+        // 行の位置（段落の先頭）は、打つたびに取り直す。行数が変わったら、帯と番号は、組み直すまで出さない。
+        for (tv, numbers) in [(leftText, leftNumbers), (rightText, rightNumbers)] {
+            if tv.refreshStarts() { numbers.labels = []; spine.kinds = [] }
+        }
+        scheduleSettle()
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard !rebuilding, let tv = notification.object as? LineBandTextView else { return }
+        tv.typingAttributes = baseAttributes   // 隣の行の目印・太字・背景を、打つ文字に引き継がない
+    }
+
+    private func scheduleSettle() {
+        settleTimer?.invalidate()
+        settleTimer = Timer.scheduledTimer(withTimeInterval: Self.settleDelay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.settle() }
+        }
+    }
+
+    /// 入力が止まって、変換中でもないとき：左右の本文から比較をやり直し、ゴースト行を入れ直す。
+    /// カーソルと、縦横のスクロール位置は保つ。
+    func settle() {
+        settleTimer?.invalidate()
+        guard !leftText.hasMarkedText(), !rightText.hasMarkedText() else { scheduleSettle(); return }
+        let carets = [(leftText, Self.carets(of: leftText)), (rightText, Self.carets(of: rightText))]
+        let scrolls = [leftScroll.contentView.bounds.origin, rightScroll.contentView.bounds.origin]
+        rows = TextRows(diff: compareText(Self.realText(of: leftText), Self.realText(of: rightText)), collapseIdentical: false)
+        currentSpot = nil
+        rebuild()
+        syncing = true
+        for (clip, o) in zip([leftScroll.contentView, rightScroll.contentView], scrolls) {
+            clip.scroll(to: o)
+            (clip.superview as? NSScrollView)?.reflectScrolledClipView(clip)
+        }
+        syncing = false
+        for (tv, c) in carets { restore(c, in: tv, side: tv === leftText ? .left : .right) }
+        spine.needsDisplay = true
+        leftNumbers.needsDisplay = true
+        rightNumbers.needsDisplay = true
+        updateMapViewport()
+        onChanged?()
+    }
+
+    /// 編集で比較が組み直されたとき（窓が、要約・違いの一覧を取り直す）。
+    var onChanged: (() -> Void)?
+
+    /// 本文の段落を数える。`ghost` は「空で、改行に目印がある行」だけ。
+    /// 戻りは、各段落の（先頭の位置, ゴーストか）。末尾の改行の後ろの空は、段落に数えない。
+    nonisolated static func scan(_ storage: NSTextStorage) -> [(start: Int, ghost: Bool)] {
+        let ns = storage.string as NSString
+        var out: [(Int, Bool)] = []
+        var start = 0
+        while start < ns.length {
+            let nl = ns.range(of: "\n", options: [], range: NSRange(location: start, length: ns.length - start))
+            if nl.location == NSNotFound { out.append((start, false)); break }
+            let ghost = nl.location == start && storage.attribute(ghostKey, at: nl.location, effectiveRange: nil) != nil
+            out.append((start, ghost))
+            start = nl.location + 1
+        }
+        return out
+    }
+
+    /// 段落 `i` の中身の終わり（改行を含まない）。最後の段落は、末尾の改行があればそれも除く。
+    nonisolated static func contentEnd(_ i: Int, _ paragraphs: [(start: Int, ghost: Bool)], _ ns: NSString) -> Int {
+        if i + 1 < paragraphs.count { return paragraphs[i + 1].start - 1 }
+        return ns.length > 0 && ns.character(at: ns.length - 1) == 0x0A ? ns.length - 1 : ns.length
+    }
+
+    /// ゴースト行を除いた、そのファイルの本文（各行の後ろに改行）。
+    static func realText(of tv: NSTextView) -> String {
+        guard let storage = tv.textStorage else { return "" }
+        let ns = storage.string as NSString
+        let paragraphs = scan(storage)
+        var out = ""
+        for (i, p) in paragraphs.enumerated() where !p.ghost {
+            let end = contentEnd(i, paragraphs, ns)
+            out += ns.substring(with: NSRange(location: p.start, length: max(0, end - p.start))) + "\n"
+        }
+        return out
+    }
+
+    /// カーソル（選択の始まりと終わり）を、「本物の何行目の何文字目か」で控える。
+    private struct Caret { var line: Int; var column: Int }
+    private static func carets(of tv: NSTextView) -> (Caret, Caret) {
+        guard let storage = tv.textStorage else { return (Caret(line: 0, column: 0), Caret(line: 0, column: 0)) }
+        let paragraphs = scan(storage)
+        let sel = tv.selectedRange()
+        func caret(at location: Int) -> Caret {
+            var p = 0
+            for (i, para) in paragraphs.enumerated() where para.start <= location { p = i }
+            guard paragraphs.indices.contains(p) else { return Caret(line: paragraphs.filter { !$0.ghost }.count, column: 0) }
+            let realBefore = paragraphs[..<p].filter { !$0.ghost }.count
+            // ゴースト行にいたら、次の本物の行の頭へ。
+            return paragraphs[p].ghost ? Caret(line: realBefore, column: 0)
+                                       : Caret(line: realBefore, column: location - paragraphs[p].start)
+        }
+        return (caret(at: sel.location), caret(at: sel.location + sel.length))
+    }
+
+    private func restore(_ carets: (Caret, Caret), in tv: LineBandTextView, side: TextTable.Side) {
+        guard let storage = tv.textStorage else { return }
+        var rowOfLine: [Int: Int] = [:]
+        for (k, r) in rows.rows.enumerated() { if let n = side == .left ? r.left : r.right { rowOfLine[n] = k } }
+        let paragraphs = Self.scan(storage)
+        func location(_ c: Caret) -> Int {
+            guard let row = rowOfLine[c.line], paragraphs.indices.contains(row) else { return storage.length }
+            let end = Self.contentEnd(row, paragraphs, storage.string as NSString)
+            return paragraphs[row].start + min(c.column, max(0, end - paragraphs[row].start))
+        }
+        let a = location(carets.0), b = location(carets.1)
+        rebuilding = true
+        tv.setSelectedRange(NSRange(location: min(a, b), length: abs(b - a)))
+        rebuilding = false
+        tv.typingAttributes = baseAttributes
     }
 
     // MARK: - DiffPane
@@ -235,6 +371,8 @@ final class TextEditPane: NSObject, DiffPane {
     var leftString: String { leftText.string }
     var rightString: String { rightText.string }
     var lineCountForTesting: Int { rows.rowCount }
+    var leftTextView: NSTextView { leftText }
+    var rightTextView: NSTextView { rightText }
 }
 
 // MARK: - 行の帯を描く NSTextView
@@ -261,6 +399,28 @@ final class LineBandTextView: NSTextView {
     func layout(tints: [NSColor?], ghosts: [Bool], starts: [Int]) {
         self.tints = tints; self.ghosts = ghosts; self.starts = starts
         needsDisplay = true
+    }
+
+    /// 打ったあとに、段落の先頭の位置を取り直す。行数が変わっていたら、帯と番号は古くなるので捨てる（戻り値 true）。
+    @discardableResult
+    func refreshStarts() -> Bool {
+        guard let storage = textStorage else { return false }
+        let paragraphs = TextEditPane.scan(storage)
+        let changed = paragraphs.count != starts.count
+        starts = paragraphs.map(\.start)
+        if changed { tints = []; ghosts = [] }
+        needsDisplay = true
+        return changed
+    }
+
+    /// 貼り付けは、書式なしで。改行の種類（CR・CRLF・U+2028/9）は、LF にそろえる（行の数え方が、ずれないように）。
+    override func paste(_ sender: Any?) {
+        guard let raw = NSPasteboard.general.string(forType: .string) else { return }
+        let text = raw.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{2028}", with: "\n")
+            .replacingOccurrences(of: "\u{2029}", with: "\n")
+        insertText(text, replacementRange: selectedRange())
     }
 
     /// 段落 `index` の行の外枠（このビューの座標）。
@@ -305,7 +465,7 @@ final class LineBandTextView: NSTextView {
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         for (i, r) in paragraphs(in: rect) where tints.indices.contains(i) {
-            if ghosts[i] {
+            if ghosts.indices.contains(i), ghosts[i] {
                 NSColor.secondaryLabelColor.withAlphaComponent(0.10).setFill()
                 r.fill()
             } else if let tint = tints[i] {

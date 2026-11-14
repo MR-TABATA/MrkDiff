@@ -750,7 +750,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case .text(let rows, let a, let b, let raw, let structuredLabels):
             if session.editMode, raw, a + b <= Self.editableByteLimit {
                 // 編集モード：折り畳みなしの全行を、編集できる左右の画面に。
-                pane = TextEditPane(rows: TextRows(diff: rows.diff, marks: rows.marks, collapseIdentical: false))
+                let editor = TextEditPane(rows: TextRows(diff: rows.diff, marks: rows.marks, collapseIdentical: false))
+                // 編集で比較が組み直されたら、要約と違いの一覧を取り直す。
+                editor.onChanged = { [weak self, weak editor] in
+                    guard let self, let editor else { return }
+                    self.spots.titles = editor.spotTitles
+                    self.summary.stringValue = editor.summary
+                }
+                pane = editor
                 sizeA = a; sizeB = b
                 break
             }
