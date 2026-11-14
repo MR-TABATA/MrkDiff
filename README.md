@@ -50,8 +50,8 @@ swift test
 
 配布用（universal・.dmg）は `sh scripts/make_dmg.sh`。正式配布は有効期限が長い方の
 Developer ID 証明書を SHA-1 ハッシュで指定し、`NOTARY_PROFILE=mrkdiff` で公証する。
-公開先は `MR-TABATA/MrkAppRelease`、タグは `mrkdiff-hex-v<version>`、成果物名は
-`MrkDiff-Hex-<version>.dmg`。1.0.0 は app・DMG とも公証・staple・Gatekeeper 検証済み。
+公開先は `MR-TABATA/MrkAppRelease`、タグは `mrkdiff-v<version>`（1.5.1 までは `mrkdiff-hex-v<version>`）、
+成果物名は `MrkDiff-<version>.dmg`（同じく `MrkDiff-Hex-<version>.dmg`）。1.0.0 は app・DMG とも公証・staple・Gatekeeper 検証済み。
 
 ### リリース
 
