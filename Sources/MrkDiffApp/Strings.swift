@@ -110,16 +110,8 @@ enum S {
     // MARK: - ツールバー
 
     static let toolOpen         = t("開く", "Open")
-    static let toolChangeA      = t("左を選び直す", "Choose Another Left")
-    static let toolChangeB      = t("右を選び直す", "Choose Another Right")
     static let toolPrevious     = t("前の違い", "Previous")
     static let toolNext         = t("次の違い", "Next")
-    static let toolClear        = t("消す", "Clear")
-    static let toolEditorA      = t("左をエディタ", "Left in Editor")
-    static let toolEditorB      = t("右をエディタ", "Right in Editor")
-    static let toolApplyToRight = t("右へ適用", "Apply to Right")
-    static let toolApplyToLeft  = t("左へ適用", "Apply to Left")
-    static let toolUndoMerge    = t("適用を戻す", "Undo Apply")
     static let toolTimeMachine  = t("タイムマシン", "Time Machine")
 
     // MARK: - タイムマシン

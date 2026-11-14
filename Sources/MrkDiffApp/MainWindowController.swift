@@ -1494,55 +1494,34 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 窓の上のボタン。メニューと同じ命令に絵を付けただけ（中身はメニューの action）。
     /// 初めて開いた人が、ドロップ以外の入口を見つけられるように。
+    /// ツールバーに出すのは、この 4 つだけ。ほかの操作（左右を替える・外部エディタで開く・適用・
+    /// 元に戻す・閉じる）は、メニューとショートカットにあり、差分の横の小さな操作にも出す。
+    /// アイコンを並べない（WinMerge の好きなところは機能で、アイコンの行列ではない）。
     private enum Tool: String, CaseIterable {
-        case open, changeA, changeB, editorA, editorB, applyToRight, applyToLeft, undoMerge, timeMachine, previous, next, clear
+        case open, timeMachine, previous, next
         var id: NSToolbarItem.Identifier { NSToolbarItem.Identifier(rawValue) }
         var label: String {
             switch self {
-            case .open:         return S.toolOpen
-            case .changeA:      return S.toolChangeA
-            case .changeB:      return S.toolChangeB
-            case .editorA:      return S.toolEditorA
-            case .editorB:      return S.toolEditorB
-            case .applyToRight: return S.toolApplyToRight
-            case .applyToLeft:  return S.toolApplyToLeft
-            case .undoMerge:    return S.toolUndoMerge
-            case .timeMachine:  return S.toolTimeMachine
-            case .previous:     return S.toolPrevious
-            case .next:         return S.toolNext
-            case .clear:        return S.toolClear
+            case .open:        return S.toolOpen
+            case .timeMachine: return S.toolTimeMachine
+            case .previous:    return S.toolPrevious
+            case .next:        return S.toolNext
             }
         }
         var symbol: String {
             switch self {
-            case .open:         return "folder"
-            case .changeA:      return "rectangle.lefthalf.inset.filled"
-            case .changeB:      return "rectangle.righthalf.inset.filled"
-            case .editorA:      return "square.and.pencil"
-            case .editorB:      return "square.and.pencil"
-            case .applyToRight: return "arrow.right"
-            case .applyToLeft:  return "arrow.left"
-            case .undoMerge:    return "arrow.uturn.backward"
-            case .timeMachine:  return "clock.arrow.circlepath"
-            case .previous:     return "chevron.up"
-            case .next:         return "chevron.down"
-            case .clear:        return "xmark.circle"
+            case .open:        return "folder"
+            case .timeMachine: return "clock.arrow.circlepath"
+            case .previous:    return "chevron.up"
+            case .next:        return "chevron.down"
             }
         }
         var action: Selector {
             switch self {
-            case .open:         return #selector(AppDelegate.openTwoFiles(_:))
-            case .changeA:      return #selector(MainWindowController.replaceA(_:))
-            case .changeB:      return #selector(MainWindowController.replaceB(_:))
-            case .editorA:      return #selector(MainWindowController.openLeftInEditor(_:))
-            case .editorB:      return #selector(MainWindowController.openRightInEditor(_:))
-            case .applyToRight: return #selector(MainWindowController.applyLeftToRight(_:))
-            case .applyToLeft:  return #selector(MainWindowController.applyRightToLeft(_:))
-            case .undoMerge:    return #selector(MainWindowController.undoMerge(_:))
-            case .timeMachine:  return #selector(MainWindowController.openTimeMachineSnapshot(_:))
-            case .previous:     return #selector(MainWindowController.previousSpot(_:))
-            case .next:         return #selector(MainWindowController.nextSpot(_:))
-            case .clear:        return #selector(MainWindowController.clearComparison(_:))
+            case .open:        return #selector(AppDelegate.openTwoFiles(_:))
+            case .timeMachine: return #selector(MainWindowController.openTimeMachineSnapshot(_:))
+            case .previous:    return #selector(MainWindowController.previousSpot(_:))
+            case .next:        return #selector(MainWindowController.nextSpot(_:))
             }
         }
     }
@@ -1557,10 +1536,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Tool.open.id, Tool.changeA.id, Tool.changeB.id, .space,
-         Tool.editorA.id, Tool.editorB.id, .space,
-         Tool.applyToRight.id, Tool.applyToLeft.id, Tool.undoMerge.id, Tool.timeMachine.id, .space,
-         Tool.previous.id, Tool.next.id, .flexibleSpace, Tool.clear.id]
+        [Tool.open.id, .space, Tool.previous.id, Tool.next.id, .flexibleSpace, Tool.timeMachine.id]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -1580,29 +1556,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         return item
     }
 
-    /// ボタンのヒント。どのファイルを指すかを添える（左右のどちらか迷わないように）。
-    private static func tip(_ label: String, _ url: URL?) -> String {
-        url.map { label + " — " + $0.lastPathComponent } ?? label
-    }
-
-    /// 組が無いときは「左右を選び直す」「前へ／次へ」を灰色に。「開く」だけは常に。
-    /// 「消す」はタブが 2 つ以上あるか、今のタブに中身があるときだけ。
+    /// 組が無いときは「前へ／次へ」を灰色に。「開く」だけは常に。
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
         switch Tool(rawValue: item.itemIdentifier.rawValue) {
         case .open, .none: return mayUse
-        case .changeA: item.toolTip = Self.tip(S.toolChangeA, urlA); return mayUse
-        case .changeB: item.toolTip = Self.tip(S.toolChangeB, urlB); return mayUse
-        case .editorA:
-            item.toolTip = Self.tip(S.toolEditorA, urlA)
-            return mayUse && urlA != nil && canOpenInEditor && current.remoteA == nil
-        case .editorB:
-            item.toolTip = Self.tip(S.toolEditorB, urlB)
-            return mayUse && urlB != nil && canOpenInEditor && current.remoteB == nil
-        case .applyToRight, .applyToLeft: return mayUse && currentMergeHunk != nil
-        case .undoMerge: return canUndoMerge
         case .timeMachine: return mayUse && (urlA != nil || urlB != nil)
         case .previous, .next: return pane != nil && mayUse
-        case .clear: return mayUse && (sessions.count > 1 || pane != nil)
         }
     }
 
