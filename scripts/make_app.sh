@@ -1,5 +1,5 @@
 #!/bin/sh
-# 「MrkDiff Hex.app」を作る。
+# 「MrkDiff.app」を作る。
 #
 #   sh scripts/make_app.sh [debug|release]
 #   SIGN_IDENTITY=<SHA-1> sh scripts/make_app.sh release   # 正式署名（証明書は MrEditor と同じ）
@@ -9,7 +9,7 @@
 set -e
 
 CONFIG="${1:-debug}"
-APP_NAME="${APP_NAME:-MrkDiff Hex}"
+APP_NAME="${APP_NAME:-MrkDiff}"
 BUNDLE_ID="${BUNDLE_ID:-com.aaedit.MrkDiff}"
 EXECUTABLE="MrkDiff"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

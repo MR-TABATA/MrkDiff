@@ -2,14 +2,14 @@ import XCTest
 @testable import MrkDiffApp
 
 /// Fork / Sourcetree はコマンドをシェル経由で実行しており、パスにスペースがあると
-/// 単語分割されて起動に失敗する（実機で確認済み。配布版アプリ名 "MrkDiff Hex" 自体に
-/// スペースがある）。回避策のシンボリックリンク作成ロジックのテスト。
+/// 単語分割されて起動に失敗する（実機で確認済み。旧アプリ名 "MrkDiff Hex" 自体に
+/// スペースがあった。いまも置き場所にスペースがあれば起きる）。回避策のシンボリックリンク作成ロジックのテスト。
 final class StableExecutableLinkTests: XCTestCase {
 
     func testCreatesLinkPointingAtTarget() throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let target = "/Applications/MrkDiff Hex.app/Contents/MacOS/MrkDiff"
+        let target = "/Applications/My Tools/MrkDiff.app/Contents/MacOS/MrkDiff"
 
         let path = try StableExecutableLink.ensure(target: target, directory: dir)
 
@@ -20,8 +20,8 @@ final class StableExecutableLinkTests: XCTestCase {
     func testReplacesStaleLinkWhenTargetChanges() throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let oldTarget = "/Applications/MrkDiff Hex.app/Contents/MacOS/MrkDiff"
-        let newTarget = "/Users/tester/Applications/MrkDiff Hex.app/Contents/MacOS/MrkDiff"
+        let oldTarget = "/Applications/My Tools/MrkDiff.app/Contents/MacOS/MrkDiff"
+        let newTarget = "/Users/tester/My Apps/MrkDiff.app/Contents/MacOS/MrkDiff"
 
         let path1 = try StableExecutableLink.ensure(target: oldTarget, directory: dir)
         let path2 = try StableExecutableLink.ensure(target: newTarget, directory: dir)
@@ -33,7 +33,7 @@ final class StableExecutableLinkTests: XCTestCase {
     func testIsIdempotentWhenTargetUnchanged() throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let target = "/Applications/MrkDiff Hex.app/Contents/MacOS/MrkDiff"
+        let target = "/Applications/My Tools/MrkDiff.app/Contents/MacOS/MrkDiff"
 
         _ = try StableExecutableLink.ensure(target: target, directory: dir)
         let path = try StableExecutableLink.ensure(target: target, directory: dir)

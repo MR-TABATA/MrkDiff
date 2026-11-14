@@ -57,7 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         if !CaptureMode.isEnabled { license.activate() }
         NSApp.activate(ignoringOtherApps: true)
 
-        // 引数に 2 つ来ていればそれを開く（`open -a "MrkDiff Hex" a.bin b.bin` と、開発中の直起動）。
+        // 引数に 2 つ来ていればそれを開く（`open -a "MrkDiff" a.bin b.bin` と、開発中の直起動）。
         // `--tolerance=N` は CLI と同じ意味（画像のしきい値の初期値）。
         if let raw = CommandLine.arguments.first(where: { $0.hasPrefix("--tolerance=") })?.dropFirst("--tolerance=".count),
            let n = Int(raw), n >= 0 {
@@ -67,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
             !arg.hasPrefix("-") && (FileManager.default.fileExists(atPath: arg) || arg.contains(":"))
         }
         if args.count == 2 {
-            // `MrkDiff Hex a.txt host:/path/a.txt` のように、ssh 先も渡せる（CLI の `mrdiff` と同じ書き方）。
+            // `MrkDiff a.txt host:/path/a.txt` のように、ssh 先も渡せる（CLI の `mrdiff` と同じ書き方）。
             let sides = args.map { arg -> Endpoint in
                 PathInput.parseRemote(arg).map { .remote($0) } ?? .local(URL(fileURLWithPath: arg))
             }
@@ -431,7 +431,7 @@ final class LicenseController {
         var now = Date()
         #if DEBUG
         // 試用切れの画面を見るための逃げ道。配布ビルドには存在しない。
-        //   MRKDIFF_TRIAL_DAYS_AGO=20 open -a "MrkDiff Hex"
+        //   MRKDIFF_TRIAL_DAYS_AGO=20 open -a "MrkDiff"
         if let raw = ProcessInfo.processInfo.environment["MRKDIFF_TRIAL_DAYS_AGO"], let days = Double(raw) {
             now = trialStore.trial().start.addingTimeInterval(days * 86_400)
         }

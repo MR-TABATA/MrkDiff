@@ -39,7 +39,7 @@ final class AboutWindowController: NSWindowController {
         ])
         icon.onOptionClick = { [weak self] in self?.showEasterEgg() }
 
-        let name = NSTextField(labelWithString: "MrkDiff Hex")
+        let name = NSTextField(labelWithString: "MrkDiff")
         name.font = .systemFont(ofSize: 24, weight: .semibold)
         name.alignment = .center
 

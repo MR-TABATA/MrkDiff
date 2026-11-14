@@ -1,10 +1,10 @@
-# MrkDiff Hex End-User License Agreement
+# MrkDiff End-User License Agreement (formerly MrkDiff Hex)
 
 Last updated: 2026-10-21
 
 This End-User License Agreement ("Agreement") is a legal agreement between you
 (an individual or a single organization, "Licensee") and TABATA Hitoshi
-("Licensor"), the developer of MrkDiff Hex, for the software product identified
+("Licensor"), the developer of MrkDiff, for the software product identified
 above, including any associated media and documentation (the "Software").
 
 The Software is sold through [Polar.sh](https://polar.sh), which acts as the
@@ -106,4 +106,4 @@ District Court as the court of first instance.
 ## 11. Contact
 
 Questions about this Agreement can be sent to the address listed on the
-[MrkDiff Hex](https://polar.sh/tabata) storefront.
+[MrkDiff](https://polar.sh/tabata) storefront.

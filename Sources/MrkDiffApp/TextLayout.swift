@@ -10,7 +10,7 @@ enum TextLayout: String, CaseIterable {
     static var breakpoint: CGFloat {
         #if DEBUG
         // 小さい画面でも切り替えを見られるようにする逃げ道。配布ビルドには存在しない。
-        //   MRKDIFF_AUTO_BREAKPOINT=780 open -a "MrkDiff Hex"
+        //   MRKDIFF_AUTO_BREAKPOINT=780 open -a "MrkDiff"
         if let raw = ProcessInfo.processInfo.environment["MRKDIFF_AUTO_BREAKPOINT"], let v = Double(raw), v > 0 {
             return CGFloat(v)
         }
