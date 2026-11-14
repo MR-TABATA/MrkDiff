@@ -448,7 +448,9 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             let c = MergeGutterCell(); c.identifier = id; return c
         }()
         let hunk = isMergeable && !isUnified && rows.rows[row].collapsedCount == nil ? hunkAtRow[row] : nil
-        cell.configure(visible: hunk != nil, kind: hunk.map { rows.hunks[$0].kind })
+        let r = rows.rows[row]
+        let band: TextRows.Kind? = (r.collapsedCount == nil && r.kind != .equal) ? r.kind : nil
+        cell.configure(visible: hunk != nil, kind: hunk.map { rows.hunks[$0].kind }, band: band)
         cell.onRight = { [weak self] in if let hunk { self?.onApply?(hunk, .right) } }
         cell.onLeft = { [weak self] in if let hunk { self?.onApply?(hunk, .left) } }
         return cell
@@ -567,7 +569,17 @@ final class MergeGutterCell: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
 
-    func configure(visible: Bool, kind: TextRows.Kind?) {
+    /// 差分の行では、背骨を種類の色で塗る（左右の差分が、帯でつながって見える）。
+    private var band: NSColor?
+
+    func configure(visible: Bool, kind: TextRows.Kind?, band: TextRows.Kind?) {
+        switch band {
+        case .removed: self.band = NSColor.systemRed.withAlphaComponent(0.32)
+        case .added: self.band = NSColor.systemGreen.withAlphaComponent(0.34)
+        case .changed: self.band = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.38)
+        default: self.band = nil
+        }
+        needsDisplay = true
         right.isHidden = !visible
         left.isHidden = !visible
         let color: NSColor
@@ -583,6 +595,7 @@ final class MergeGutterCell: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor.windowBackgroundColor.withAlphaComponent(0.85).setFill()
         bounds.fill()
+        if let band { band.setFill(); bounds.fill() }
         NSColor.separatorColor.setFill()
         NSRect(x: 0, y: 0, width: 1, height: bounds.height).fill()
         NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
