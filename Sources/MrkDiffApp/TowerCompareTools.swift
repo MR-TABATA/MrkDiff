@@ -17,8 +17,8 @@ enum TowerCompareTools {
     static func ourEntry(applicationIdentifier: String) -> [String: Any] {
         [
             "ApplicationIdentifier": applicationIdentifier,
-            "ApplicationName": "MrkDiff Hex",
-            "DisplayName": "MrkDiff Hex",
+            "ApplicationName": "MrkDiff",
+            "DisplayName": "MrkDiff",
             "LaunchScript": scriptFilename,
             "Identifier": identifier,
             "SupportsMergeTool": false,

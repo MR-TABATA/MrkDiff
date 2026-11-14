@@ -211,6 +211,6 @@ final class LicenseWindowController: NSWindowController {
 
     /// 表示名はバンドルから引く（core の `AppInfo` は internal で見えない）。
     private func productName() -> String {
-        (Bundle.main.infoDictionary?["CFBundleName"] as? String) ?? "MrkDiff Hex"
+        (Bundle.main.infoDictionary?["CFBundleName"] as? String) ?? "MrkDiff"
     }
 }

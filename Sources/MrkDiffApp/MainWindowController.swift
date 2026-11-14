@@ -125,7 +125,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         var labelAText = S.left
         var labelBText = S.right
         var summaryText = ""
-        var windowTitle = "MrkDiff Hex"
+        var windowTitle = "MrkDiff"
         var loadError: String?
         /// 「適用」で書いたファイルの、書く前と書いた後の中身（新しい順に積む。⌘Z で 1 つずつ戻す）。
         var mergeHistory: [MergeRecord] = []
@@ -183,7 +183,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let window = ComparisonWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 680),
                                       styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                       backing: .buffered, defer: false)
-        window.title = "MrkDiff Hex"
+        window.title = "MrkDiff"
         window.minSize = NSSize(width: 1220, height: 400)
         window.isReleasedWhenClosed = false
         super.init(window: window)
@@ -391,7 +391,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         session.labelAText = S.left + "  " + a.display
         session.labelBText = S.right + "  " + b.display
         session.summaryText = S.remoteConnecting
-        session.windowTitle = "\(a.shortName) ↔ \(b.shortName) — MrkDiff Hex"
+        session.windowTitle = "\(a.shortName) ↔ \(b.shortName) — MrkDiff"
         // 前の取得の写しは、このタブでは使わない（取り直す）。
         if let old = session.tempRoot { try? FileManager.default.removeItem(at: old); session.tempRoot = nil }
         let root = RemoteScratch.newRoot()
@@ -593,7 +593,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         session.labelAText = S.left + "  " + displayA
         session.labelBText = S.right + "  " + displayB
         session.summaryText = S.working
-        session.windowTitle = "\(nameA) ↔ \(nameB) — MrkDiff Hex"
+        session.windowTitle = "\(nameA) ↔ \(nameB) — MrkDiff"
         reloadTabs()
         renderActiveSession()
 
@@ -886,7 +886,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         refreshNameLabels()
         summary.stringValue = session.loadError ?? session.summaryText
-        window?.title = session.pane != nil ? session.windowTitle : "MrkDiff Hex"
+        window?.title = session.pane != nil ? session.windowTitle : "MrkDiff"
     }
 
     /// 左右のファイル名。テキストを 1 列（統合表示）で見ているときだけ、行の色と同じ印を頭に付ける

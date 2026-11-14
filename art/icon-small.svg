@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100">
-  <!-- MrkDiff Hex アイコン（16 / 32px 用の簡略版）。gloss・影・内枠は小さいと消えるだけなので外す。
+  <!-- MrkDiff アイコン（旧 MrkDiff Hex）（16 / 32px 用の簡略版）。gloss・影・内枠は小さいと消えるだけなので外す。
        線を太く、ずらし幅を広げて、16px でも重なりと「手前が塗ってある」が残るようにしてある。 -->
   <defs>
     <linearGradient id="blk" x1="0" y1="0" x2="0" y2="1">

@@ -7,8 +7,8 @@ final class GitIntegrationTests: XCTestCase {
 
     func testCommandStringQuotesThePath() {
         XCTAssertEqual(
-            GitConfigTool.commandString(executablePath: "/Applications/MrkDiff Hex.app/Contents/MacOS/MrkDiff"),
-            "\"/Applications/MrkDiff Hex.app/Contents/MacOS/MrkDiff\" \"$LOCAL\" \"$REMOTE\""
+            GitConfigTool.commandString(executablePath: "/Applications/My Tools/MrkDiff.app/Contents/MacOS/MrkDiff"),
+            "\"/Applications/My Tools/MrkDiff.app/Contents/MacOS/MrkDiff\" \"$LOCAL\" \"$REMOTE\""
         )
     }
 
@@ -66,7 +66,7 @@ final class GitIntegrationTests: XCTestCase {
         XCTAssertEqual(result.count, 2)
         XCTAssertEqual(result[0]["Identifier"] as? String, "kaleidoscope", "他のツールの並び・中身は触らない")
         XCTAssertEqual(result[0]["SupportsMergeTool"] as? Bool, true)
-        XCTAssertEqual(result[1]["DisplayName"] as? String, "MrkDiff Hex", "自分のエントリはその場で更新される")
+        XCTAssertEqual(result[1]["DisplayName"] as? String, "MrkDiff", "自分のエントリはその場で更新される")
     }
 
     func testEncodeDecodeRoundTrip() throws {
@@ -90,7 +90,7 @@ final class GitIntegrationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let registrar = TowerRegistrar(
             compareToolsDirectory: dir,
-            executablePath: "/Applications/MrkDiff Hex.app/Contents/MacOS/MrkDiff",
+            executablePath: "/Applications/My Tools/MrkDiff.app/Contents/MacOS/MrkDiff",
             bundleIdentifier: "com.mr-tabata.MrkDiffHex"
         )
         XCTAssertFalse(registrar.isRegistered)
@@ -122,7 +122,7 @@ final class GitIntegrationTests: XCTestCase {
 
         let registrar = TowerRegistrar(
             compareToolsDirectory: dir,
-            executablePath: "/Applications/MrkDiff Hex.app/Contents/MacOS/MrkDiff",
+            executablePath: "/Applications/My Tools/MrkDiff.app/Contents/MacOS/MrkDiff",
             bundleIdentifier: "com.mr-tabata.MrkDiffHex"
         )
         try registrar.register()
@@ -141,7 +141,7 @@ final class GitIntegrationTests: XCTestCase {
 
         let registrar = TowerRegistrar(
             compareToolsDirectory: dir,
-            executablePath: "/Applications/MrkDiff Hex.app/Contents/MacOS/MrkDiff",
+            executablePath: "/Applications/My Tools/MrkDiff.app/Contents/MacOS/MrkDiff",
             bundleIdentifier: "com.mr-tabata.MrkDiffHex"
         )
         XCTAssertThrowsError(try registrar.register())

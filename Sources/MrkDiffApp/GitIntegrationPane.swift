@@ -137,7 +137,7 @@ private final class GitClientRow: NSObject {
     private func showInstructions() {
         // Fork / Sourcetree はコマンドをシェル経由で組み立てて実行しており、
         // パスにスペースがあると単語分割されて起動に失敗する（実機で確認済み）。
-        // 配布版のアプリ名自体が "MrkDiff Hex"（スペース入り）なので、
+        // 旧アプリ名は "MrkDiff Hex"（スペース入り）だった。置き場所にスペースがあることもあるので、
         // スペースを含まない安定したシンボリックリンクを作ってそちらを案内する。
         let path: String
         do {

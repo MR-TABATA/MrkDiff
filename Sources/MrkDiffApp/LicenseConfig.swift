@@ -18,13 +18,13 @@ public struct LicenseConfig: Sendable {
 
     /// 出荷時の設定。
     ///
-    /// 2026-09-17、MrkDiff Hex の商品作成に伴い Organization ID を設定（Polar dashboard の
+    /// 2026-09-17、MrkDiff の商品作成に伴い Organization ID を設定（Polar dashboard の
     /// Identifier）。Product ID（`b79459f4-f76e-457c-abf2-fe8fa57072b8`、秘密ではないがここでは
-    /// 未使用）とは別物。`purchaseURL` は MrkDiff Hex 専用の Checkout Link（同日、Products >
+    /// 未使用）とは別物。`purchaseURL` は MrkDiff 専用の Checkout Link（同日、Products >
     /// Checkout Links で作成）。
     ///
     /// 動作確認は環境変数で差し替えられる:
-    ///   `MRKDIFF_POLAR_ORG=<uuid> MRKDIFF_POLAR_ENV=sandbox open -a "MrkDiff Hex"`
+    ///   `MRKDIFF_POLAR_ORG=<uuid> MRKDIFF_POLAR_ENV=sandbox open -a "MrkDiff"`
     public static var shipping: LicenseConfig {
         let env = ProcessInfo.processInfo.environment
         return LicenseConfig(

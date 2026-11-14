@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100">
-  <!-- MrkDiff Hex のアイコン。無印 MrkDiff（黒地＋金の線画）と同じ構図で、
+  <!-- MrkDiff のアイコン（旧 MrkDiff Hex）。無印 MrkDiff（黒地＋金の線画）と同じ構図で、
        **手前の丸だけ塗る。** MrkDiff は表面（見た目）を比べ、Hex は中身（バイト）を見る ──
        その差を「中が詰まっている」で言う。
        段の違いを色（銀・銅）で出さないのは、有償の上位が「格」ではなく「何を見るか」の

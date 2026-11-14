@@ -1,4 +1,4 @@
-# MrkDiff Hex — the paid build
+# MrkDiff — the paid build (formerly MrkDiff Hex)
 
 MrDiff（無料 CLI・MIT）の有償 GUI。**fork ではなく依存**で、公開コア `MrDiffCore` を
 SwiftPM 依存として引く。MrkEditor（MrEditor の有償版）と同じ形。
@@ -35,7 +35,7 @@ MrLicense  (private,      ../MrLicense) ──┴─→ MrkDiffApp (library) ─
 | `Sources/MrkDiffApp/App.swift` | 入口・メニュー・ライセンスの状態 |
 | `Sources/MrkDiffApp/LicenseConfig.swift` | Polar の設定 |
 | `Sources/MrkDiffApp/LicenseWindowController.swift` | キー入力 UI（MrkEditor の写し） |
-| `scripts/make_app.sh` | `MrkDiff Hex.app` を包む（`debug` / `release`） |
+| `scripts/make_app.sh` | `MrkDiff.app` を包む（`debug` / `release`） |
 | `scripts/make_dmg.sh` | release ビルド → `.app` → 配布用 `.dmg`。既定は ad-hoc 署名 |
 | `scripts/release.sh` | `../MrkAppRelease` の全製品共通リリースエンジンを呼ぶ入口 |
 | `CHANGELOG.md` | 版ごとの記録（非公開・自分たち用） |
@@ -44,14 +44,14 @@ MrLicense  (private,      ../MrLicense) ──┴─→ MrkDiffApp (library) ─
 
 ```sh
 swift build && sh scripts/make_app.sh debug
-open -n ".build/MrkDiff Hex.app" --args a.bin b.bin
+open -n ".build/MrkDiff.app" --args a.bin b.bin
 swift test
 ```
 
 配布用（universal・.dmg）は `sh scripts/make_dmg.sh`。正式配布は有効期限が長い方の
 Developer ID 証明書を SHA-1 ハッシュで指定し、`NOTARY_PROFILE=mrkdiff` で公証する。
-公開先は `MR-TABATA/MrkAppRelease`、タグは `mrkdiff-hex-v<version>`、成果物名は
-`MrkDiff-Hex-<version>.dmg`。1.0.0 は app・DMG とも公証・staple・Gatekeeper 検証済み。
+公開先は `MR-TABATA/MrkAppRelease`、タグは `mrkdiff-v<version>`（1.5.1 までは `mrkdiff-hex-v<version>`）、
+成果物名は `MrkDiff-<version>.dmg`（同じく `MrkDiff-Hex-<version>.dmg`）。1.0.0 は app・DMG とも公証・staple・Gatekeeper 検証済み。
 
 ### リリース
 
@@ -111,7 +111,7 @@ Hex の 1 行のバイト数（8 / 16 / 32）、画像を開いたときの見�
 **14 日**。初回起動の時刻 ＋ 14 × 24 時間で、その瞬間を過ぎたら比較できなくなる
 （開く・ドロップ・メニューが止まり、表の代わりに「試用が終わりました」の板）。
 鍵を入れれば戻る。始まりの時刻は Keychain に署名付きで置く（`Trial.swift`）。
-試用切れの画面は `MRKDIFF_TRIAL_DAYS_AGO=20 open -a "MrkDiff Hex"`（debug ビルドのみ）。
+試用切れの画面は `MRKDIFF_TRIAL_DAYS_AGO=20 open -a "MrkDiff"`（debug ビルドのみ）。
 
 ## 購入
 

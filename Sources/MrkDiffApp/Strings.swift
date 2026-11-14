@@ -18,7 +18,7 @@ enum S {
 
     // MARK: - メニュー
 
-    static let menuAbout        = t("MrkDiff Hex について", "About MrkDiff Hex")
+    static let menuAbout        = t("MrkDiff について", "About MrkDiff")
     static let menuLicense      = t("ライセンス…", "License…")
     static let menuPreferences  = t("設定…", "Settings…")
     static let prefsTitle       = t("設定", "Settings")
@@ -58,7 +58,7 @@ enum S {
     static let prefsUnlimited      = t("無制限", "Unlimited")
     static func prefsDays(_ n: Int) -> String { n == 0 ? prefsUnlimited : t("\(n) 日間", "\(n) days") }
     static let chooseEditorTitle   = t("エディタを選ぶ", "Choose an Editor")
-    static let menuQuit         = t("MrkDiff Hex を終了", "Quit MrkDiff Hex")
+    static let menuQuit         = t("MrkDiff を終了", "Quit MrkDiff")
     static let menuFile         = t("ファイル", "File")
     static let menuOpen         = t("2 つのファイルを開く…", "Open Two Files…")
     static let menuTimeMachine  = t("過去のスナップショットと比較…", "Compare with Snapshot…")
@@ -351,8 +351,8 @@ enum S {
     static let cancel                = t("キャンセル", "Cancel")
     static let gitOverwriteConfirmTitle = t("上書きしますか？", "Overwrite existing setting?")
     static func gitOverwriteConfirmMessage(_ existing: String) -> String {
-        t("現在 diff.tool には「\(existing)」が設定されています。MrkDiff Hex に置き換えますか？",
-          "diff.tool is currently set to “\(existing)”. Replace it with MrkDiff Hex?")
+        t("現在 diff.tool には「\(existing)」が設定されています。MrkDiff に置き換えますか？",
+          "diff.tool is currently set to “\(existing)”. Replace it with MrkDiff?")
     }
     static let gitOverwriteConfirmOK  = t("置き換える", "Replace")
     static let gitRegisteredTitle     = t("登録しました", "Registered")
