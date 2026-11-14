@@ -217,7 +217,10 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         return extraSummary.map { base + "  ·  " + $0 } ?? base
     }
 
-    var spotTitles: [String] {
+    var spotTitles: [String] { Self.spotTitles(rows: rows, structuredLabels: structuredLabels) }
+
+    /// 右の一覧に並べる違いの見出し。編集画面（`TextEditPane`）と共通。
+    static func spotTitles(rows: TextRows, structuredLabels: [String?]?) -> [String] {
         rows.hunks.enumerated().map { i, h in
             if let labels = structuredLabels, labels.indices.contains(i), let label = labels[i] { return label }
             let r = rows.rows[h.row]
@@ -464,9 +467,9 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
 
     // MARK: - 1 行の組み立て
 
-    private enum Side { case left, right }
+    enum Side { case left, right }
 
-    private static func tint(for kind: TextRows.Kind, side: Side) -> NSColor? {
+    static func tint(for kind: TextRows.Kind, side: Side) -> NSColor? {
         switch kind {
         case .equal:   return nil
         case .changed: return Tint.changed

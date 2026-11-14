@@ -1,0 +1,376 @@
+import AppKit
+import MrDiffCore
+
+/// 編集できる 2 画面のテキスト比較（WinMerge の形）。小さいファイルだけ。
+///
+/// 左右とも `NSTextView`。**行をそろえる**ために、片側にしか無い行の反対側には、本文ではない
+/// 「ゴースト行」（空の 1 行）を入れて、左右の行数を同じにする。行の高さは固定にして、
+/// 日本語などで 1 行だけ高くなって、左右がずれることを防ぐ。
+/// 保存のときは、ゴースト行を除いて書く（`ghostRows`）。
+///
+/// 手順 1（いまここ）は、見るだけ。見た目を `TextTable` と同じにして、左右を同期スクロールする。
+@MainActor
+final class TextEditPane: NSObject, DiffPane {
+
+    private let container = NSView()
+    private let leftScroll = NSScrollView()
+    private let rightScroll = NSScrollView()
+    private let leftText = LineBandTextView()
+    private let rightText = LineBandTextView()
+    private let leftNumbers = LineNumberView()
+    private let rightNumbers = LineNumberView()
+    private let spine = EditSpineView()
+    let map = DiffMapView()
+    var view: NSView { container }
+    var scrollView: NSScrollView { rightScroll }
+
+    let rows: TextRows
+    private var currentSpot: Int? { didSet { map.currentSpan = currentSpot } }
+    private var syncing = false
+
+    /// 表示の行 → ゴースト行か（左・右）。
+    private(set) var leftGhost: [Bool] = []
+    private(set) var rightGhost: [Bool] = []
+
+    init(rows: TextRows) {
+        self.rows = rows
+        super.init()
+        configure(leftText, in: leftScroll, showsVerticalScroller: false)
+        configure(rightText, in: rightScroll, showsVerticalScroller: true)
+        layout()
+        rebuild()
+        NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.rebuild() }
+        }
+    }
+
+    // MARK: - 組み立て
+
+    private func configure(_ tv: LineBandTextView, in scroll: NSScrollView, showsVerticalScroller: Bool) {
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.isRichText = true
+        tv.allowsUndo = false
+        tv.usesFontPanel = false
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isAutomaticTextReplacementEnabled = false
+        tv.isAutomaticSpellingCorrectionEnabled = false
+        tv.isAutomaticLinkDetectionEnabled = false
+        tv.isContinuousSpellCheckingEnabled = false
+        tv.isGrammarCheckingEnabled = false
+        tv.textContainerInset = NSSize(width: 4, height: 0)
+        // 折り返さない（折り返すと、左右の行の高さが変わって、そろわない）。
+        tv.isHorizontallyResizable = true
+        tv.isVerticallyResizable = true
+        tv.autoresizingMask = []
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainer?.widthTracksTextView = false
+        tv.textContainer?.containerSize = NSSize(width: 1_000_000, height: CGFloat.greatestFiniteMagnitude)
+        scroll.documentView = tv
+        scroll.hasVerticalScroller = showsVerticalScroller
+        scroll.hasHorizontalScroller = true
+        scroll.borderType = .noBorder
+        scroll.contentView.postsBoundsChangedNotifications = true
+    }
+
+    private func layout() {
+        leftNumbers.source = leftText
+        rightNumbers.source = rightText
+        for v in [leftNumbers, leftScroll, spine, rightNumbers, rightScroll, map] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            leftNumbers.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            leftNumbers.topAnchor.constraint(equalTo: container.topAnchor),
+            leftNumbers.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            leftNumbers.widthAnchor.constraint(equalToConstant: LineNumberView.width),
+            leftScroll.leadingAnchor.constraint(equalTo: leftNumbers.trailingAnchor),
+            leftScroll.topAnchor.constraint(equalTo: container.topAnchor),
+            leftScroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            spine.leadingAnchor.constraint(equalTo: leftScroll.trailingAnchor),
+            spine.topAnchor.constraint(equalTo: container.topAnchor),
+            spine.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            spine.widthAnchor.constraint(equalToConstant: MergeGutterCell.width),
+            rightNumbers.leadingAnchor.constraint(equalTo: spine.trailingAnchor),
+            rightNumbers.topAnchor.constraint(equalTo: container.topAnchor),
+            rightNumbers.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            rightNumbers.widthAnchor.constraint(equalToConstant: LineNumberView.width),
+            rightScroll.leadingAnchor.constraint(equalTo: rightNumbers.trailingAnchor),
+            rightScroll.topAnchor.constraint(equalTo: container.topAnchor),
+            rightScroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            rightScroll.widthAnchor.constraint(equalTo: leftScroll.widthAnchor),
+            map.leadingAnchor.constraint(equalTo: rightScroll.trailingAnchor),
+            map.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            map.topAnchor.constraint(equalTo: container.topAnchor),
+            map.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            map.widthAnchor.constraint(equalToConstant: DiffMapView.width),
+        ])
+        spine.source = leftText
+        map.onJump = { [weak self] row in self?.scrollTo(row: row, centered: true) }
+        for (clip, other) in [(leftScroll.contentView, rightScroll.contentView), (rightScroll.contentView, leftScroll.contentView)] {
+            NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scrolled(from: clip, to: other) }
+            }
+        }
+    }
+
+    /// 縦は左右で同じ位置に保つ（横は別々）。
+    private func scrolled(from clip: NSClipView, to other: NSClipView) {
+        guard !syncing else { return }
+        if abs(other.bounds.origin.y - clip.bounds.origin.y) > 0.5 {
+            syncing = true
+            other.scroll(to: NSPoint(x: other.bounds.origin.x, y: clip.bounds.origin.y))
+            (other.superview as? NSScrollView)?.reflectScrolledClipView(other)
+            syncing = false
+        }
+        spine.needsDisplay = true
+        leftNumbers.needsDisplay = true
+        rightNumbers.needsDisplay = true
+        updateMapViewport()
+    }
+
+    private var rowHeight: CGFloat { (Settings.fontSize * 1.4).rounded() }
+
+    /// 左右の本文を組み直す。ゴースト行を入れて、行数をそろえる。
+    private func rebuild() {
+        let font = Settings.font(weight: .regular)
+        let bold = Settings.font(weight: .bold)
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = rowHeight
+        style.maximumLineHeight = rowHeight
+        style.lineBreakMode = .byClipping
+        let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Settings.text, .paragraphStyle: style]
+        let bg = Settings.background ?? .textBackgroundColor
+        for tv in [leftText, rightText] { tv.backgroundColor = bg; tv.insertionPointColor = Settings.text }
+
+        func build(side: TextTable.Side) -> (NSAttributedString, [NSColor?], [Bool], [Int], [String]) {
+            let out = NSMutableAttributedString()
+            var tints: [NSColor?] = [], ghosts: [Bool] = [], starts: [Int] = [], labels: [String] = []
+            for r in rows.rows {
+                let text = side == .left ? rows.leftText(r) : rows.rightText(r)
+                let number = side == .left ? r.left : r.right
+                starts.append(out.length)
+                let changed = r.kind == .changed
+                let line = NSMutableAttributedString(string: (text ?? "") + "\n", attributes: base)
+                if changed, text != nil { line.addAttribute(.foregroundColor, value: TextTable.Tint.changedText, range: NSRange(location: 0, length: line.length)) }
+                if let text, !text.isEmpty {
+                    let (l, rr) = rows.inlineRanges(r)
+                    let chars = Array(text)
+                    for range in (side == .left ? l : rr) {
+                        let lo = min(range.lowerBound, chars.count), hi = min(range.upperBound, chars.count)
+                        guard hi > lo else { continue }
+                        let ns = NSRange(location: String(chars[0..<lo]).utf16.count, length: String(chars[lo..<hi]).utf16.count)
+                        line.addAttribute(.backgroundColor, value: TextTable.Tint.inline, range: ns)
+                        if changed { line.addAttribute(.font, value: bold, range: ns) }
+                    }
+                }
+                out.append(line)
+                ghosts.append(text == nil)
+                tints.append(TextTable.tint(for: r.kind, side: side))
+                labels.append(number.map { String($0 + 1) } ?? "")
+            }
+            return (out, tints, ghosts, starts, labels)
+        }
+        let l = build(side: .left), r = build(side: .right)
+        leftText.textStorage?.setAttributedString(l.0)
+        rightText.textStorage?.setAttributedString(r.0)
+        leftText.layout(tints: l.1, ghosts: l.2, starts: l.3)
+        rightText.layout(tints: r.1, ghosts: r.2, starts: r.3)
+        leftGhost = l.2; rightGhost = r.2
+        leftNumbers.labels = l.4
+        rightNumbers.labels = r.4
+        spine.kinds = rows.rows.map(\.kind)
+        map.totalRows = rows.rowCount
+        map.spans = DiffMapView.spans(from: rows.hunks) { $0 }
+        updateMapViewport()
+    }
+
+    private func updateMapViewport() {
+        let rect = rightText.visibleRect
+        let visible = rightText.paragraphs(in: rect)
+        map.visible = visible.first.flatMap { f in visible.last.map { f.index..<($0.index + 1) } }
+    }
+
+    // MARK: - DiffPane
+
+    var summary: String {
+        let d = rows.diff
+        return d.isIdentical ? S.identical : S.textSummary(changed: d.changed, added: d.added, removed: d.removed)
+    }
+
+    var spotTitles: [String] { TextTable.spotTitles(rows: rows, structuredLabels: nil) }
+
+    func reveal(spot index: Int) {
+        guard rows.hunks.indices.contains(index) else { return }
+        currentSpot = index
+        scrollTo(row: rows.hunks[index].row, centered: true)
+    }
+
+    private var topRow: Int { rightText.paragraphs(in: rightText.visibleRect).first?.index ?? 0 }
+
+    func revealNextSpot() -> Int? {
+        let next = currentSpot.map { $0 + 1 < rows.hunks.count ? $0 + 1 : nil } ?? rows.hunks.firstIndex { $0.row >= topRow }
+        guard let next else { return nil }
+        reveal(spot: next); return next
+    }
+
+    func revealPreviousSpot() -> Int? {
+        let prev = currentSpot.map { $0 > 0 ? $0 - 1 : nil } ?? rows.hunks.lastIndex { $0.row < topRow }
+        guard let prev else { return nil }
+        reveal(spot: prev); return prev
+    }
+
+    /// 表示の `row` 行目へ。`centered` なら、画面の真ん中に。
+    private func scrollTo(row: Int, centered: Bool) {
+        guard rows.rowCount > 0, let rect = rightText.rect(ofParagraph: min(max(row, 0), rows.rowCount - 1)) else { return }
+        let clip = rightScroll.contentView
+        let y = max(0, centered ? rect.midY - clip.bounds.height / 2 : rect.minY)
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+        rightScroll.reflectScrolledClipView(clip)
+    }
+
+    // 試験用の読み口。
+    var leftString: String { leftText.string }
+    var rightString: String { rightText.string }
+    var lineCountForTesting: Int { rows.rowCount }
+}
+
+// MARK: - 行の帯を描く NSTextView
+
+/// 段落（＝表示の 1 行）ごとに、行の幅いっぱいの色の帯を描く。ゴースト行は、薄い灰色の地。
+@MainActor
+final class LineBandTextView: NSTextView {
+    private var tints: [NSColor?] = []
+    private var ghosts: [Bool] = []
+    /// 各段落の先頭の文字位置（UTF-16）。
+    private var starts: [Int] = []
+
+    init() {
+        let storage = NSTextStorage()
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 1_000_000, height: CGFloat.greatestFiniteMagnitude))
+        storage.addLayoutManager(manager)
+        manager.addTextContainer(container)
+        super.init(frame: .zero, textContainer: container)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
+
+    func layout(tints: [NSColor?], ghosts: [Bool], starts: [Int]) {
+        self.tints = tints; self.ghosts = ghosts; self.starts = starts
+        needsDisplay = true
+    }
+
+    /// 段落 `index` の行の外枠（このビューの座標）。
+    func rect(ofParagraph index: Int) -> NSRect? {
+        guard let lm = layoutManager, starts.indices.contains(index), lm.numberOfGlyphs > 0 else { return nil }
+        let glyph = lm.glyphIndexForCharacter(at: min(starts[index], max(0, (textStorage?.length ?? 1) - 1)))
+        var r = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        r.origin.x = 0; r.origin.y += textContainerOrigin.y
+        r.size.width = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
+        return r
+    }
+
+    /// 段落 `index` の本文のベースライン（このビューの座標）。行番号を、本文と同じ高さに描くため。
+    func baseline(ofParagraph index: Int) -> CGFloat? {
+        guard let lm = layoutManager, starts.indices.contains(index), lm.numberOfGlyphs > 0 else { return nil }
+        let glyph = lm.glyphIndexForCharacter(at: min(starts[index], max(0, (textStorage?.length ?? 1) - 1)))
+        let line = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        return line.minY + lm.location(forGlyphAt: glyph).y + textContainerOrigin.y
+    }
+
+    /// `rect`（このビューの座標）に掛かっている段落。
+    func paragraphs(in rect: NSRect) -> [(index: Int, rect: NSRect)] {
+        guard !starts.isEmpty, let lm = layoutManager, let tc = textContainer, lm.numberOfGlyphs > 0 else { return [] }
+        var inner = rect; inner.origin.y -= textContainerOrigin.y
+        let glyphs = lm.glyphRange(forBoundingRect: inner, in: tc)
+        let chars = lm.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        // chars.location を含む段落（starts は昇順）。
+        var lo = 0, hi = starts.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if starts[mid] <= chars.location { lo = mid } else { hi = mid - 1 }
+        }
+        var out: [(Int, NSRect)] = []
+        var i = lo
+        while i < starts.count, starts[i] < NSMaxRange(chars) || i == lo {
+            if let r = self.rect(ofParagraph: i) { out.append((i, r)) }
+            i += 1
+        }
+        return out
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        for (i, r) in paragraphs(in: rect) where tints.indices.contains(i) {
+            if ghosts[i] {
+                NSColor.secondaryLabelColor.withAlphaComponent(0.10).setFill()
+                r.fill()
+            } else if let tint = tints[i] {
+                tint.setFill()
+                r.fill()
+            }
+        }
+    }
+}
+
+// MARK: - 行番号
+
+/// 段落ごとの行番号（ゴースト行は空）。本文の横に置く独立の部品（横スクロールしても動かない）。
+@MainActor
+final class LineNumberView: NSView {
+    static let width: CGFloat = 56
+    weak var source: LineBandTextView?
+    var labels: [String] = [] { didSet { needsDisplay = true } }
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        (Settings.background ?? .textBackgroundColor).setFill()
+        bounds.fill()
+        guard let tv = source else { return }
+        let attrs: [NSAttributedString.Key: Any] = [.font: Settings.font(weight: .regular), .foregroundColor: Settings.dimText]
+        for (i, r) in tv.paragraphs(in: tv.visibleRect) where labels.indices.contains(i) && !labels[i].isEmpty {
+            let s = NSAttributedString(string: labels[i], attributes: attrs)
+            let font = Settings.font(weight: .regular)
+            let base = tv.baseline(ofParagraph: i) ?? (r.minY + font.ascender)
+            let y = convert(NSPoint(x: 0, y: base), from: tv).y - font.ascender
+            s.draw(at: NSPoint(x: bounds.width - 8 - s.size().width, y: y))
+        }
+    }
+}
+
+// MARK: - 背骨
+
+/// 左右の間の列。差分の行を、種類の色で塗って、左右をつなぐ（`TextTable` の背骨と同じ見た目）。
+@MainActor
+final class EditSpineView: NSView {
+    weak var source: LineBandTextView?
+    var kinds: [TextRows.Kind] = [] { didSet { needsDisplay = true } }
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.windowBackgroundColor.withAlphaComponent(0.85).setFill()
+        bounds.fill()
+        if let tv = source {
+            for (i, r) in tv.paragraphs(in: tv.visibleRect) where kinds.indices.contains(i) {
+                let color: NSColor
+                switch kinds[i] {
+                case .removed: color = NSColor.systemRed.withAlphaComponent(0.32)
+                case .added: color = NSColor.systemGreen.withAlphaComponent(0.34)
+                case .changed: color = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.38)
+                case .equal: continue
+                }
+                let y = convert(NSPoint(x: 0, y: r.minY), from: tv).y
+                color.setFill()
+                NSRect(x: 0, y: y, width: bounds.width, height: r.height).fill()
+            }
+        }
+        NSColor.separatorColor.setFill()
+        NSRect(x: 0, y: 0, width: 1, height: bounds.height).fill()
+        NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
+    }
+}

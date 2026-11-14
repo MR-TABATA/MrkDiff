@@ -369,6 +369,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         }
         layoutItem.submenu = layoutMenu
         viewMenu.addItem(layoutItem)
+        let editMode = NSMenuItem(title: S.t("編集モード", "Edit Mode"), action: #selector(MainWindowController.toggleEditMode(_:)), keyEquivalent: "e")
+        editMode.keyEquivalentModifierMask = [.command]
+        viewMenu.addItem(editMode)
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
 

@@ -137,6 +137,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         /// 適用で持ってきた行の目印。同じ 2 つのファイルを開いている間は残して、表を読み直すたびに
         /// 塗る（別の組み合わせを開いたら捨てる）。
         var mergeMarks: [TextRows.Mark] = []
+        /// 編集モード（左右をテキストエディタにする）。小さい、生のテキストの比較だけで効く。
+        var editMode: Bool = {
+            #if DEBUG
+            // 動作確認用：編集モードで起動する。配布ビルドには存在しない。
+            //   MRKDIFF_EDIT_MODE=1 open -n ".build/MrkDiff Dev.app" …
+            return ProcessInfo.processInfo.environment["MRKDIFF_EDIT_MODE"] == "1"
+            #else
+            return false
+            #endif
+        }()
 
         /// タブに出す短い名前。
         var tabTitle: String {
@@ -738,6 +748,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             pane = HexTable(rows: rows)
             sizeA = rows.result.sizeA; sizeB = rows.result.sizeB
         case .text(let rows, let a, let b, let raw, let structuredLabels):
+            if session.editMode, raw, a + b <= Self.editableByteLimit {
+                // 編集モード：折り畳みなしの全行を、編集できる左右の画面に。
+                pane = TextEditPane(rows: TextRows(diff: rows.diff, marks: rows.marks, collapseIdentical: false))
+                sizeA = a; sizeB = b
+                break
+            }
             let t = TextTable(rows: rows)
             t.onLayoutChanged = { [weak self] in self?.refreshNameLabels() }
             t.isMergeable = raw && !session.hasRemote    // ssh 先へは書き戻さない
@@ -852,6 +868,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             pane.reveal(spot: 0)
             spots.select(0)
         }
+    }
+
+    /// 編集モードにできる大きさ（左右の合計）。これを超えるものは、軽い表のまま。
+    static let editableByteLimit = 4_000_000
+
+    /// 編集モードの出入り（⌘E）。比較をやり直して、画面を差し替える。
+    @objc func toggleEditMode(_ sender: Any?) {
+        guard mayUse, let a = urlA, let b = urlB, pane is TextTable || pane is TextEditPane else { NSSound.beep(); return }
+        if !current.editMode, let table = pane as? TextTable {
+            let size = table.rows.diff.left.data.count + table.rows.diff.right.data.count
+            guard table.isMergeable, size <= Self.editableByteLimit else {
+                NSSound.beep(); return
+            }
+        }
+        current.editMode.toggle()
+        load(a: a, b: b)
     }
 
     /// 適用・戻す・やり直しの前に、いまの位置を控える（`target` ＝ 書き換える側は行番号がずれるので、反対側で）。
@@ -1113,6 +1145,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return mayUse && !closedComparisons.isEmpty
         case #selector(nextSpot(_:)), #selector(previousSpot(_:)):
             return pane != nil && mayUse
+        case #selector(toggleEditMode(_:)):
+            item.state = current.editMode && pane is TextEditPane ? .on : .off
+            guard mayUse, pane is TextEditPane || pane is TextTable else { return false }
+            if let table = pane as? TextTable {
+                return table.isMergeable && table.rows.diff.left.data.count + table.rows.diff.right.data.count <= Self.editableByteLimit
+            }
+            return true
         case #selector(scrollToTop(_:)), #selector(scrollToBottom(_:)):
             return mayUse && paneScrollView != nil
         case #selector(replaceA(_:)), #selector(replaceB(_:)),
@@ -1512,7 +1551,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 表が入っているスクロールビュー（Hex・テキスト・一覧・フォント）。画像・PDF は自前の見方なので nil。
     private var paneScrollView: NSScrollView? {
-        (pane as? TextTable)?.scrollView ?? (pane as? ListPane)?.scrollView ?? pane?.view as? NSScrollView   // TextTable は地図との入れ物が view
+        (pane as? TextTable)?.scrollView ?? (pane as? TextEditPane)?.scrollView ?? (pane as? ListPane)?.scrollView ?? pane?.view as? NSScrollView   // TextTable は地図との入れ物が view
     }
 
     @objc func scrollToTop(_ sender: Any?) { scrollPane(toBottom: false) }
