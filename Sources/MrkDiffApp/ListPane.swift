@@ -589,7 +589,8 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
 /// 行の右端の操作。選んだ行にだけ出る（常に並べない）。[→] 左を右へ、[←] 右を左へ、[ゴミ箱]。
 @MainActor
 final class ListActionCell: NSView {
-    static let width: CGFloat = 84
+    /// 同時に出るのは最大 2 つ（左だけ＝[→]とゴミ箱、違う＝[←][→]、右だけ＝[←]とゴミ箱）。2 つ分の幅。
+    static let width: CGFloat = 58
     var onCopyRight: (() -> Void)?
     var onCopyLeft: (() -> Void)?
     var onTrash: (() -> Void)?
@@ -604,7 +605,6 @@ final class ListActionCell: NSView {
             (toRight, "arrow.right", S.menuApplyToRight, #selector(tapRight)),
             (bin, "trash", S.t("ゴミ箱へ", "Move to Trash"), #selector(tapTrash)),
         ]
-        var previous: NSLayoutXAxisAnchor = leadingAnchor
         for (b, symbol, tip, action) in items {
             b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)?
                 .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold))
@@ -615,12 +615,19 @@ final class ListActionCell: NSView {
             b.target = self
             b.action = action
             b.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(b)
-            b.leadingAnchor.constraint(equalTo: previous, constant: 4).isActive = true
             b.widthAnchor.constraint(equalToConstant: 24).isActive = true
-            b.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
-            previous = b.trailingAnchor
         }
+        // 出ているものだけを、中央に寄せる（隠したボタンは、場所を取らない）。
+        let stack = NSStackView(views: [toLeft, toRight, bin])
+        stack.orientation = .horizontal
+        stack.spacing = 2
+        stack.detachesHiddenViews = true
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
