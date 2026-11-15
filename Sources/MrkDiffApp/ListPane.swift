@@ -120,6 +120,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
             MainActor.assumeIsolated { self?.applySettings() }
         }
         tableView.intercellSpacing = .zero
+        tableView.style = .plain                         // 左右に約 16pt の余白が付く既定（インセット）をやめ、帯を端から端まで引く
         tableView.allowsMultipleSelection = false
         tableView.selectionHighlightStyle = .none        // 選んだ行は、セルが太い線で示す
         tableView.columnAutoresizingStyle = .noColumnAutoresizing
@@ -398,12 +399,12 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
                 symbol = GridCellView.symbolImage(name, pointSize: 10, weight: .semibold,
                                                   color: NSColor.secondaryLabelColor.withAlphaComponent(0.55))
             }
-        case .padL, .padR, .padEnd:
-            break
+        case .padL: tint = tints.left            // 余白の列にも、その側の色を通す（色の帯が、端から始まる）
+        case .padR, .padEnd: tint = tints.right
         }
         let cell = gridCell("list-grid")
-        // 左と右の半分ずつの間（操作の列）にだけ、縦線。列ごとの線は、引かない。
-        let separator = column == .sizeL || column == .gutter
+        // 縦線は引かない（行の帯を分断して、ごちゃつく）。左右は、真ん中の列で分かれる。
+        let separator = false
         cell.configureMerge(text: text, tint: tint, edgeColor: nil, top: false, bottom: false,
                             rightAligned: rightAligned, dim: dim, current: false, leading: leading, bold: bold, textColor: textColor,
                             thinEmphasis: true, small: small, systemText: true, icon: icon, disclosure: disclosure, symbol: symbol,
