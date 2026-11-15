@@ -233,7 +233,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     private func applySettings() {
         font = Settings.font(weight: .regular)
         tableView.rowHeight = (Settings.fontSize * 1.5).rounded()
-        tableView.backgroundColor = Settings.background ?? .controlBackgroundColor
+        tableView.backgroundColor = Tint.base
         tableView.usesAlternatingRowBackgroundColors = false
         fitColumns()
         tableView.reloadData()
@@ -302,19 +302,34 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     // 行の地は、各セルが自分で描く（選択の見た目も、セルが太い線で示す）。
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { nil }
 
-    /// 一覧の地の色（テキスト比較より、ずっと淡い。行が並ぶので、濃いと、うるさい）。
+    /// 一覧の色は、**青 1 色の濃淡**（Kaleidoscope と同じ）。行は、青みの白と、少し濃い淡青の交互。
+    /// 「違う」行は、色を付けない（違いは、青い文字：新しい日時・違うサイズで示す）。
+    /// 色が付くのは、片側にしか無い行だけ（追加＝緑、削除＝桃）。空欄は、地より少し明るい白。
     enum Tint {
-        static let removed = NSColor.systemRed.withAlphaComponent(0.10)
-        static let added = NSColor.systemGreen.withAlphaComponent(0.12)
-        static let changed = NSColor.systemOrange.withAlphaComponent(0.12)
-        static let ghost = NSColor.secondaryLabelColor.withAlphaComponent(0.055)
-        static let selection = NSColor.controlAccentColor.withAlphaComponent(0.14)
-        /// 1 行おきの縞（Kaleidoscope と同じ）。明るい地でも暗い地でも、見える濃さに。
-        static let stripe = NSColor.controlAccentColor.withAlphaComponent(0.085)
-        /// 色の付いた行（状態の色・空欄）は、縞に隠れて、交互に見えなくなる。奇数行は、色を濃くして、縞を保つ。
+        static func dynamic(light: UInt32, dark: UInt32) -> NSColor {
+            func rgb(_ v: UInt32) -> NSColor {
+                NSColor(srgbRed: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+            }
+            return NSColor(name: nil) { appearance in
+                appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? rgb(dark) : rgb(light)
+            }
+        }
+        /// 偶数行＝地、奇数行＝縞。外観（明・暗）に従う。
+        static let base = dynamic(light: 0xF4F8FD, dark: 0x1F2329)
+        static let stripe = dynamic(light: 0xE9F0FB, dark: 0x262C35)
+        static let removed = NSColor.systemRed.withAlphaComponent(0.11)
+        static let added = NSColor.systemGreen.withAlphaComponent(0.13)
+        /// 空欄（その側に、無い行）：地より少し明るい。
+        static let ghost = NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor.black.withAlphaComponent(0.16) : NSColor.white.withAlphaComponent(0.55)
+        }
+        static let selection = NSColor.controlAccentColor.withAlphaComponent(0.20)
+        /// 色の付いた行（追加・削除）は、縞に隠れて、交互に見えなくなる。奇数行は、色を濃くして、縞を保つ。
         static let oddBoost: CGFloat = 1.7
         static func alternating(_ color: NSColor, odd: Bool) -> NSColor {
-            odd ? color.withAlphaComponent(min(1, color.alphaComponent * oddBoost)) : color
+            guard odd, color.alphaComponent < 1 else { return color }
+            return color.withAlphaComponent(min(1, color.alphaComponent * oddBoost))
         }
     }
 
@@ -328,7 +343,6 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
             switch (r.status, side) {
             case (.onlyLeft, .left): return Tint.alternating(Tint.removed, odd: odd)
             case (.onlyRight, .right): return Tint.alternating(Tint.added, odd: odd)
-            case (.changed, _): return Tint.alternating(Tint.changed, odd: odd)
             default: return nil
             }
         }
@@ -414,7 +428,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
                             rightAligned: rightAligned, dim: dim, current: false, leading: leading, bold: bold, textColor: textColor,
                             thinEmphasis: true, small: small, systemText: true, icon: icon, disclosure: disclosure, symbol: symbol,
                             separator: separator, selectionFill: selected ? Tint.selection : nil,
-                            stripe: row % 2 == 1 ? Tint.stripe : nil)
+                            stripe: row % 2 == 1 ? Tint.stripe : Tint.base)
         cell.toolTip = column == .gutter ? Self.statusLabel(r.status) : nil
         return cell
     }
