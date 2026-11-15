@@ -1648,34 +1648,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 窓の上のボタン。メニューと同じ命令に絵を付けただけ（中身はメニューの action）。
     /// 初めて開いた人が、ドロップ以外の入口を見つけられるように。
-    /// ツールバーに出すのは、この 4 つだけ。ほかの操作（左右を替える・外部エディタで開く・適用・
+    /// ツールバーに出すのは、この 2 つだけ（前へ／次へは、最下部のステータスバーと ⌥↑ ⌥↓）。ほかの操作（左右を替える・外部エディタで開く・適用・
     /// 元に戻す・閉じる）は、メニューとショートカットにあり、差分の横の小さな操作にも出す。
     /// アイコンを並べない（WinMerge の好きなところは機能で、アイコンの行列ではない）。
     private enum Tool: String, CaseIterable {
-        case open, timeMachine, previous, next
+        case open, timeMachine
         var id: NSToolbarItem.Identifier { NSToolbarItem.Identifier(rawValue) }
         var label: String {
             switch self {
             case .open:        return S.toolOpen
             case .timeMachine: return S.toolTimeMachine
-            case .previous:    return S.toolPrevious
-            case .next:        return S.toolNext
             }
         }
         var symbol: String {
             switch self {
             case .open:        return "folder"
             case .timeMachine: return "clock.arrow.circlepath"
-            case .previous:    return "chevron.up"
-            case .next:        return "chevron.down"
             }
         }
         var action: Selector {
             switch self {
             case .open:        return #selector(AppDelegate.openTwoFiles(_:))
             case .timeMachine: return #selector(MainWindowController.openTimeMachineSnapshot(_:))
-            case .previous:    return #selector(MainWindowController.previousSpot(_:))
-            case .next:        return #selector(MainWindowController.nextSpot(_:))
             }
         }
     }
@@ -1690,7 +1684,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Tool.open.id, .space, Tool.previous.id, Tool.next.id, .flexibleSpace, Tool.timeMachine.id]
+        [Tool.open.id, .flexibleSpace, Tool.timeMachine.id]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -1715,7 +1709,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         switch Tool(rawValue: item.itemIdentifier.rawValue) {
         case .open, .none: return mayUse
         case .timeMachine: return mayUse && (urlA != nil || urlB != nil)
-        case .previous, .next: return pane != nil && mayUse
         }
     }
 

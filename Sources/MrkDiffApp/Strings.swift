@@ -110,8 +110,6 @@ enum S {
     // MARK: - ツールバー
 
     static let toolOpen         = t("開く", "Open")
-    static let toolPrevious     = t("前の違い", "Previous")
-    static let toolNext         = t("次の違い", "Next")
     static let toolTimeMachine  = t("タイムマシン", "Time Machine")
 
     // MARK: - タイムマシン
