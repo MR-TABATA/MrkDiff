@@ -1,0 +1,120 @@
+import Foundation
+
+/// ファイルの git の履歴（読み取りだけ）。`git log --follow` と `git show`。
+///
+/// - **git が無い環境で、呼ぶだけでインストールの画面が出ないようにする。** `/usr/bin/git` は、
+///   コマンドラインツールが無いと、その画面を出す。実体が見つかったときだけ呼ぶ。
+/// - ユーザーの git 設定（`~/.gitconfig`）は読まない（どんな設定でも、同じ結果になるように）。
+enum GitHistory {
+
+    struct Entry: Equatable {
+        let hash: String
+        let author: String
+        let date: Date
+        let subject: String
+        /// その版での、リポジトリの根からのパス（改名を追うので、版ごとに違いうる）。
+        let path: String
+
+        var shortHash: String { String(hash.prefix(8)) }
+    }
+
+    // MARK: - git の実体
+
+    /// 使える git。見つからなければ nil（その場合、履歴は出さない。何も呼ばない）。
+    static func locate(fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
+                       commandLineToolsInstalled: () -> Bool = GitHistory.commandLineToolsInstalled) -> URL? {
+        for path in ["/opt/homebrew/bin/git", "/usr/local/bin/git",
+                     "/Library/Developer/CommandLineTools/usr/bin/git",
+                     "/Applications/Xcode.app/Contents/Developer/usr/bin/git"] where fileExists(path) {
+            return URL(fileURLWithPath: path)
+        }
+        // /usr/bin/git は、コマンドラインツールがあるときだけ（無いと、インストールの画面が出る）。
+        if fileExists("/usr/bin/git"), commandLineToolsInstalled() { return URL(fileURLWithPath: "/usr/bin/git") }
+        return nil
+    }
+
+    static func commandLineToolsInstalled() -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        p.arguments = ["-p"]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run(); p.waitUntilExit(); return p.terminationStatus == 0 } catch { return false }
+    }
+
+    // MARK: - 実行
+
+    /// git を実行して、標準出力を返す。失敗（終了コード 0 以外・起動できない）は nil。
+    static func run(_ args: [String], in directory: URL, git: URL? = locate(), timeout: TimeInterval = 15) -> Data? {
+        guard let git else { return nil }
+        let p = Process()
+        p.executableURL = git
+        p.arguments = ["-c", "core.quotepath=false", "-c", "core.pager=cat"] + args
+        p.currentDirectoryURL = directory
+        var env = ProcessInfo.processInfo.environment
+        env["GIT_CONFIG_GLOBAL"] = "/dev/null"          // 利用者の設定を読まない
+        env["GIT_CONFIG_SYSTEM"] = "/dev/null"
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["GIT_OPTIONAL_LOCKS"] = "0"                 // 読むだけで、ロックを取らない
+        env["LC_ALL"] = "C"
+        p.environment = env
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        do { try p.run() } catch { return nil }
+        // 出力が大きいと、読まないとパイプが詰まる。読みながら待つ。
+        var data = Data()
+        let reader = DispatchQueue(label: "mrkdiff.git.read")
+        let group = DispatchGroup()
+        group.enter()
+        reader.async { data = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+        let deadline = Date().addingTimeInterval(timeout)
+        while p.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        if p.isRunning { p.terminate(); _ = group.wait(timeout: .now() + 1); return nil }
+        group.wait()
+        return p.terminationStatus == 0 ? data : nil
+    }
+
+    /// そのファイルが入っているリポジトリの根（無ければ nil）。
+    static func repoRoot(for file: URL, git: URL? = locate()) -> URL? {
+        guard let data = run(["rev-parse", "--show-toplevel"], in: file.deletingLastPathComponent(), git: git),
+              let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else { return nil }
+        return URL(fileURLWithPath: text)
+    }
+
+    /// ファイルの履歴（新しい順）。改名も追う。
+    static func entries(for file: URL, limit: Int = 200, git: URL? = locate()) -> [Entry] {
+        let dir = file.deletingLastPathComponent()
+        let args = ["log", "--follow", "--name-only", "-n", String(limit),
+                    "--format=%x1e%H%x1f%an%x1f%aI%x1f%s", "--", file.lastPathComponent]
+        guard let data = run(args, in: dir, git: git), let text = String(data: data, encoding: .utf8) else { return [] }
+        return parse(text)
+    }
+
+    /// 版の中身。
+    static func content(of entry: Entry, in root: URL, git: URL? = locate()) -> Data? {
+        run(["show", "\(entry.hash):\(entry.path)"], in: root, git: git)
+    }
+
+    // MARK: - 解析（画面にも git にも依らない）
+
+    /// `entries` の出力を読む。1 件は、`\u{1e}` ＋ ハッシュ・作者・日付・件名（`\u{1f}` 区切り）＋ 改行 ＋ パス。
+    /// 壊れた行（欄が足りない・日付が読めない・パスが無い）は、黙って落とさず、その 1 件だけ飛ばす。
+    static func parse(_ output: String) -> [Entry] {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        var out: [Entry] = []
+        for chunk in output.split(separator: "\u{1e}", omittingEmptySubsequences: true) {
+            var lines = chunk.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            guard !lines.isEmpty else { continue }
+            let header = lines.removeFirst().split(separator: "\u{1f}", omittingEmptySubsequences: false).map(String.init)
+            guard header.count >= 4, let date = iso.date(from: header[2]) else { continue }
+            guard let path = lines.first(where: { !$0.isEmpty }) else { continue }
+            out.append(Entry(hash: header[0], author: header[1], date: date,
+                             subject: header[3...].joined(separator: "\u{1f}"), path: path))
+        }
+        return out
+    }
+}

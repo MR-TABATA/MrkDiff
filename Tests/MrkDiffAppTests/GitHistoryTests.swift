@@ -1,0 +1,100 @@
+import XCTest
+@testable import MrkDiffApp
+
+final class GitHistoryTests: XCTestCase {
+
+    // MARK: 解析
+
+    func testParseReadsHeaderAndPath() {
+        let out = "\u{1e}aaaa1111bbbb2222\u{1f}Luke\u{1f}2025-09-23T19:55:00+09:00\u{1f}Conditionally collect\n\nsrc/mod.rs\n" +
+                  "\u{1e}cccc3333dddd4444\u{1f}Niklas\u{1f}2025-09-16T10:00:00+00:00\u{1f}rename fields\n\nsrc/old_name.rs\n"
+        let e = GitHistory.parse(out)
+        XCTAssertEqual(e.count, 2)
+        XCTAssertEqual(e[0].author, "Luke")
+        XCTAssertEqual(e[0].subject, "Conditionally collect")
+        XCTAssertEqual(e[0].path, "src/mod.rs")
+        XCTAssertEqual(e[0].shortHash, "aaaa1111")
+        XCTAssertEqual(e[1].path, "src/old_name.rs", "改名を追うので、版ごとにパスが違いうる")
+        XCTAssertLessThan(e[1].date, e[0].date)
+    }
+
+    func testParseSkipsOnlyTheBrokenEntries() {
+        let good = "\u{1e}h1\u{1f}A\u{1f}2025-01-01T00:00:00+00:00\u{1f}ok\n\nf.txt\n"
+        let badDate = "\u{1e}h2\u{1f}A\u{1f}yesterday\u{1f}x\n\nf.txt\n"
+        let noPath = "\u{1e}h3\u{1f}A\u{1f}2025-01-01T00:00:00+00:00\u{1f}x\n\n"
+        let short = "\u{1e}h4\u{1f}A\n\nf.txt\n"
+        let e = GitHistory.parse(good + badDate + noPath + short + good)
+        XCTAssertEqual(e.map(\.hash), ["h1", "h1"], "壊れた 3 件だけを飛ばし、前後の正しい行は残す")
+    }
+
+    func testSubjectMayContainTheFieldSeparatorAndEmpty() {
+        let e = GitHistory.parse("\u{1e}h\u{1f}A\u{1f}2025-01-01T00:00:00+00:00\u{1f}a\u{1f}b\n\nf\n")
+        XCTAssertEqual(e.first?.subject, "a\u{1f}b")
+        XCTAssertTrue(GitHistory.parse("").isEmpty)
+    }
+
+    // MARK: git の場所
+
+    func testLocatePrefersKnownPathsAndNeverTouchesTheShimWithoutTools() {
+        XCTAssertEqual(GitHistory.locate(fileExists: { $0 == "/opt/homebrew/bin/git" }, commandLineToolsInstalled: { false })?.path,
+                       "/opt/homebrew/bin/git")
+        // /usr/bin/git だけがあって、コマンドラインツールが無い → 呼ばない（インストール画面が出るため）。
+        XCTAssertNil(GitHistory.locate(fileExists: { $0 == "/usr/bin/git" }, commandLineToolsInstalled: { false }))
+        XCTAssertEqual(GitHistory.locate(fileExists: { $0 == "/usr/bin/git" }, commandLineToolsInstalled: { true })?.path, "/usr/bin/git")
+        XCTAssertNil(GitHistory.locate(fileExists: { _ in false }, commandLineToolsInstalled: { true }))
+    }
+
+    // MARK: 本物の git（隔離した一時リポジトリ）
+
+    private var tmp: URL!
+
+    override func setUpWithError() throws {
+        tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mrkdiff-git-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+    }
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: tmp) }
+
+    private func git(_ args: [String]) throws {
+        let g = try XCTUnwrap(GitHistory.locate(), "git が無い")
+        let all = ["-c", "user.name=Tester", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] + args
+        XCTAssertNotNil(GitHistory.run(all, in: tmp, git: g), args.joined(separator: " "))
+    }
+
+    func testRealRepositoryHistoryFollowsRenamesAndReadsOldContent() throws {
+        try XCTSkipIf(GitHistory.locate() == nil, "git が使えない環境")
+        try git(["init", "-q"])
+        let a = tmp.appendingPathComponent("a.txt")
+        try "one\n".write(to: a, atomically: true, encoding: .utf8)
+        try git(["add", "a.txt"]); try git(["commit", "-q", "-m", "first"])
+        try "one\ntwo\n".write(to: a, atomically: true, encoding: .utf8)
+        try git(["commit", "-q", "-am", "second"])
+        try git(["mv", "a.txt", "b.txt"]); try git(["commit", "-q", "-m", "rename"])
+        let b = tmp.appendingPathComponent("b.txt")
+        try "one\ntwo\nthree\n".write(to: b, atomically: true, encoding: .utf8)
+        try git(["commit", "-q", "-am", "third"])
+
+        let root = try XCTUnwrap(GitHistory.repoRoot(for: b))
+        XCTAssertEqual(root.resolvingSymlinksInPath().path, tmp.resolvingSymlinksInPath().path)
+        let e = GitHistory.entries(for: b)
+        XCTAssertEqual(e.map(\.subject), ["third", "rename", "second", "first"], "改名の前まで、さかのぼれる（新しい順）")
+        XCTAssertEqual(e.map(\.path), ["b.txt", "b.txt", "a.txt", "a.txt"], "版ごとのパス")
+        let old = try XCTUnwrap(GitHistory.content(of: e[2], in: root))
+        XCTAssertEqual(String(decoding: old, as: UTF8.self), "one\ntwo\n", "改名前の版の中身")
+        XCTAssertEqual(e.first?.author, "Tester")
+    }
+
+    func testNonRepositoryAndMissingFileGiveNoHistory() throws {
+        try XCTSkipIf(GitHistory.locate() == nil, "git が使えない環境")
+        let f = tmp.appendingPathComponent("plain.txt")
+        try "x".write(to: f, atomically: true, encoding: .utf8)
+        XCTAssertNil(GitHistory.repoRoot(for: f))
+        XCTAssertTrue(GitHistory.entries(for: f).isEmpty)
+    }
+
+    func testUserGitConfigIsNotRead() throws {
+        // 利用者の設定（別名・pager など）が、結果を変えない：隔離の環境変数が効いていること。
+        try XCTSkipIf(GitHistory.locate() == nil, "git が使えない環境")
+        let out = GitHistory.run(["config", "--global", "--list"], in: tmp)
+        XCTAssertTrue(out == nil || out!.isEmpty, "global 設定は空として扱われる")
+    }
+}
