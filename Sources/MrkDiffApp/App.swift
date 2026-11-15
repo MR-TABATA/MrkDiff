@@ -378,6 +378,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let editMode = NSMenuItem(title: S.t("編集モード", "Edit Mode"), action: #selector(MainWindowController.toggleEditMode(_:)), keyEquivalent: "e")
         editMode.keyEquivalentModifierMask = [.command]
         viewMenu.addItem(editMode)
+        let history = NSMenuItem(title: S.t("履歴", "History"), action: #selector(MainWindowController.toggleHistory(_:)), keyEquivalent: "y")
+        history.keyEquivalentModifierMask = [.command]
+        viewMenu.addItem(history)
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
 

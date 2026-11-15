@@ -58,6 +58,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private lazy var pathA = PathBarView(fallback: labelA)
     private lazy var pathB = PathBarView(fallback: labelB)
     private let spotsPopover = NSPopover()
+    private let historyPanel = HistoryPanel()
+    private let bodySplit = NSSplitView()
+    private var historyKey: URL?
+    private var historyToken = UUID()
+    private static let historyVisibleKey = "MrkDiff.historyVisible"
+    private var historyVisible: Bool {
+        get { UserDefaults.standard.object(forKey: Self.historyVisibleKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: Self.historyVisibleKey) }
+    }
     /// 試用が終わったときに表の代わりに出す板。
     private let lock = LockView()
     private let access: () -> Access
@@ -261,6 +270,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         accessNote.textColor = t.chromeSecondaryText
         spots.applyColors()
         statusBar.applyColors(t)
+        historyPanel.applyColors(t)
         tabs.applyColors()
     }
 
@@ -983,6 +993,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 今のタブの状態を画面へ映す（タブ切り替え・読み込み完了・消す、共通の出口）。
     private func renderActiveSession() {
+        if previewPane == nil { historyPanel.setPreviewing(nil) }
+        defer { refreshHistory() }
         paneHost.subviews.forEach { $0.removeFromSuperview() }
         let session = current
         if let pane = session.pane {
@@ -1055,6 +1067,86 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let base = StatusInfo.combine(left: StatusInfo.describe(rows.diff.left.data), right: StatusInfo.describe(rows.diff.right.data))
         if let note = (pane as? TextEditPane)?.notEditableNote { return base + "  ·  🔒 " + note }
         return base
+    }
+
+    // MARK: - 履歴（右サイドバー）
+
+    @objc func toggleHistory(_ sender: Any?) {
+        historyVisible.toggle()
+        historyPanel.isHidden = !historyVisible
+        if historyVisible { refreshHistory(force: true) }
+    }
+
+    /// 選んだ側のファイルの履歴を読み直す（git。手元のファイルだけ）。
+    private func refreshHistory(force: Bool = false) {
+        guard !historyPanel.isHidden else { return }
+        let session = current
+        let left = historyPanel.forLeft
+        let url = left ? session.urlA : session.urlB
+        let remote = left ? session.remoteA : session.remoteB
+        let clip = left ? session.isClipboardA : session.isClipboardB
+        guard session.pane != nil else {
+            historyKey = nil
+            historyPanel.show(message: S.t("比べるファイルを開くと、履歴が出ます。", "Open two files to see the history."))
+            return
+        }
+        var isDir: ObjCBool = false
+        guard let url, remote == nil, !clip,
+              FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+            historyKey = nil
+            historyPanel.show(message: S.t("履歴を出せるのは、手元のファイルだけです。", "History is available for local files only."))
+            return
+        }
+        if !force, historyKey == url { return }
+        historyKey = url
+        historyPanel.show(message: S.t("読み込み中…", "Loading…"))
+        let token = UUID()
+        historyToken = token
+        Task.detached(priority: .utility) { [weak self] in
+            let root = GitHistory.repoRoot(for: url)
+            let entries = root == nil ? [] : GitHistory.entries(for: url)
+            await self?.finishHistory(token: token, root: root, entries: entries)
+        }
+    }
+
+    private func finishHistory(token: UUID, root: URL?, entries: [GitHistory.Entry]) {
+        guard historyToken == token else { return }   // 古い読み込みの結果は捨てる
+        guard let root else {
+            historyPanel.show(message: S.t("git のリポジトリの外にあるか、git が使えません。", "Not in a git repository (or git is unavailable)."))
+            return
+        }
+        let fmt = DateFormatter()
+        fmt.dateStyle = .medium
+        fmt.timeStyle = .short
+        historyPanel.show(items: entries.map { e in
+            HistoryItem(badge: "git", badgeColor: .systemGreen, title: e.subject,
+                        detail: "\(e.author) · \(fmt.string(from: e.date)) · \(e.shortHash)", date: e.date,
+                        load: { GitHistory.content(of: e, in: root) })
+        })
+    }
+
+    /// 履歴の A（左に置く）／B（右に置く）。その版の中身を読んで、もう片側の現在のファイルと比べる。
+    private func pickHistory(_ item: HistoryItem, left: Bool) {
+        guard mayUse, urlA != nil, urlB != nil else { NSSound.beep(); return }
+        let load = item.load, title = item.title, badge = item.badge
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let data = load()
+            await self?.finishPick(data: data, left: left, label: "\(badge) [\(left ? S.left : S.right)]: \(title)")
+        }
+    }
+
+    private func finishPick(data: Data?, left: Bool, label: String) {
+        guard let data else {
+            summary.stringValue = "⚠️ " + S.t("この版の中身を読めませんでした。", "Could not read this version.")
+            return
+        }
+        showPreview(blob: data, isLeft: left, label: label)
+    }
+
+    private func exitHistoryPreview() {
+        previewPane = nil
+        historyPanel.setPreviewing(nil)
+        renderActiveSession()
     }
 
     /// 「違い 2 / 3」を押したとき：違いの一覧を、ポップオーバーで。
@@ -1282,6 +1374,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return mayUse && !closedComparisons.isEmpty
         case #selector(nextSpot(_:)), #selector(previousSpot(_:)):
             return pane != nil && mayUse
+        case #selector(toggleHistory(_:)):
+            item.state = historyVisible ? .on : .off
+            return true
         case #selector(saveEdits(_:)):
             return mayUse && (pane as? TextEditPane)?.isDirty == true
         case #selector(toggleEditMode(_:)):
@@ -1345,8 +1440,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
 
         guard let blob = try? TimeMachineStore.shared.fetchBlob(hash: snapshot.hash) else { return }
-
         let isLeft = targetURL == urlA
+        showPreview(blob: blob, isLeft: isLeft,
+                    label: "Time Machine [\(isLeft ? S.left : S.right)]: \(snapshot.summary)")
+    }
+
+    /// `blob` を、`isLeft` の側の中身として、もう片側の現在のファイルと比べる（読み取り専用のプレビュー）。
+    /// 履歴（git）と、タイムマシンの記録の両方が使う。
+    private func showPreview(blob: Data, isLeft: Bool, label: String) {
+        guard let urlA, let urlB else { return }
         let otherURL = isLeft ? urlB : urlA
         guard let otherData = try? Data(contentsOf: otherURL) else {
             summary.stringValue = "⚠️ " + S.cannotOpen(otherURL.path, S.timeMachineEmpty)
@@ -1388,8 +1490,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             preview.reveal(spot: 0)
             spots.select(0)
         }
-        let sideName = isLeft ? S.left : S.right
-        summary.stringValue = "🕒 Time Machine [\(sideName)]: \(snapshot.summary) — \(preview.summary)"
+        summary.stringValue = "🕒 \(label) — \(preview.summary)"
+        historyPanel.setPreviewing(label)
     }
 
     private func restoreSnapshot(_ snapshot: TimeMachineStore.SnapshotItem, targetURL: URL) {
@@ -1857,13 +1959,27 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             header.bottomAnchor.constraint(equalTo: headerBox.bottomAnchor),
         ])
 
-        paneHost.setContentHuggingPriority(.defaultLow, for: .vertical)
-        paneHost.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        bodySplit.isVertical = true
+        bodySplit.dividerStyle = .thin
+        bodySplit.addArrangedSubview(paneHost)
+        bodySplit.addArrangedSubview(historyPanel)
+        bodySplit.setHoldingPriority(.defaultLow, forSubviewAt: 0)
+        bodySplit.setHoldingPriority(.defaultHigh, forSubviewAt: 1)
+        let minW = historyPanel.widthAnchor.constraint(greaterThanOrEqualToConstant: HistoryPanel.minWidth)
+        let maxW = historyPanel.widthAnchor.constraint(lessThanOrEqualToConstant: 380)
+        minW.priority = .init(999); maxW.priority = .init(999)
+        NSLayoutConstraint.activate([minW, maxW])
+        historyPanel.isHidden = !historyVisible
+        historyPanel.onSideChange = { [weak self] in self?.refreshHistory(force: true) }
+        historyPanel.onPick = { [weak self] item, left in self?.pickHistory(item, left: left) }
+        historyPanel.onExitPreview = { [weak self] in self?.exitHistoryPreview() }
+        bodySplit.setContentHuggingPriority(.defaultLow, for: .vertical)
+        bodySplit.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         statusBar.onShowList = { [weak self] button in self?.showSpotsList(from: button) }
         statusBar.setContentHuggingPriority(.required, for: .vertical)
 
         timelineBar.isHidden = true
-        let root = NSStackView(views: [headerBox, timelineBar, paneHost, statusBar])
+        let root = NSStackView(views: [headerBox, timelineBar, bodySplit, statusBar])
         root.orientation = .vertical
         root.alignment = .leading
         root.spacing = 0
@@ -1916,7 +2032,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             root.topAnchor.constraint(equalTo: content.topAnchor),
             root.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             headerBox.widthAnchor.constraint(equalTo: root.widthAnchor),
-            paneHost.widthAnchor.constraint(equalTo: root.widthAnchor),
+            bodySplit.widthAnchor.constraint(equalTo: root.widthAnchor),
             statusBar.widthAnchor.constraint(equalTo: root.widthAnchor),
             hintStack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             hintStack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
