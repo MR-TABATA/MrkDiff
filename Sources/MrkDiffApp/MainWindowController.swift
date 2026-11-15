@@ -1091,7 +1091,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func refreshHistory(force: Bool = false) {
         guard !historyPanel.isHidden else { return }
         let session = current
-        let left = historyPanel.forLeft
+        historyPanel.setFiles(left: session.urlA?.lastPathComponent, right: session.urlB?.lastPathComponent,
+                              sameFile: session.urlA != nil && session.urlA == session.urlB)
+        let left = historyPanel.forLeft   // 同じファイルのときは、どちらでも同じ
         let url = left ? session.urlA : session.urlB
         let remote = left ? session.remoteA : session.remoteB
         let clip = left ? session.isClipboardA : session.isClipboardB
@@ -1128,11 +1130,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let fmt = DateFormatter()
         fmt.dateStyle = .medium
         fmt.timeStyle = .short
-        historyPanel.show(items: entries.map { e in
+        let items = entries.map { e in
             HistoryItem(id: e.hash, badge: "git", badgeColor: .systemGreen, title: e.subject,
                         detail: "\(e.author) · \(fmt.string(from: e.date)) · \(e.shortHash)", date: e.date,
                         load: { GitHistory.content(of: e, in: root) })
-        })
+        }
+        historyPanel.show(items: items)
+        #if DEBUG
+        // 動作確認用：起動時に、履歴の n 番目の行を押したことにする。配布ビルドには存在しない。
+        //   MRKDIFF_HISTORY_SELECT=1 open -n … 
+        if let raw = ProcessInfo.processInfo.environment["MRKDIFF_HISTORY_SELECT"], let i = Int(raw), items.indices.contains(i),
+           selectedHistoryID == nil {
+            selectHistory(items[i], older: items.indices.contains(i + 1) ? items[i + 1] : nil)
+        }
+        #endif
     }
 
     /// 履歴の行を押した：**その変更の「後」（その版）と「前」（1 つ古い版）を比べる。**

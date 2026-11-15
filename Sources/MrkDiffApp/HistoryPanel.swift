@@ -21,7 +21,7 @@ final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     static let minWidth: CGFloat = 250
 
     private let header = NSTextField(labelWithString: S.t("履歴", "History"))
-    private let side = NSSegmentedControl(labels: [S.left, S.right], trackingMode: .selectOne, target: nil, action: nil)
+    private let side = NSSegmentedControl(labels: ["", ""], trackingMode: .selectOne, target: nil, action: nil)
     private let message = NSTextField(wrappingLabelWithString: "")
     private let previewBar = NSStackView()
     private let previewLabel = NSTextField(labelWithString: "")
@@ -114,6 +114,23 @@ final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
 
     // MARK: - 状態
+
+    /// 履歴を出すファイルの切り替え。**ボタンの文字は、実際のファイル名**（「左／右」では、何を選ぶのか分からない）。
+    /// 同じファイルを開いているときは、切り替えを出さず、名前だけ出す。
+    func setFiles(left: String?, right: String?, sameFile: Bool) {
+        let l = left ?? "—", r = right ?? "—"
+        side.setLabel(Self.shortened(l), forSegment: 0)
+        side.setLabel(Self.shortened(r), forSegment: 1)
+        side.setToolTip(S.t("左のファイル：", "Left file: ") + l, forSegment: 0)
+        side.setToolTip(S.t("右のファイル：", "Right file: ") + r, forSegment: 1)
+        side.isHidden = sameFile
+        header.stringValue = sameFile ? S.t("履歴 — ", "History — ") + r : S.t("履歴", "History")
+        header.lineBreakMode = .byTruncatingMiddle
+    }
+
+    nonisolated static func shortened(_ name: String, limit: Int = 16) -> String {
+        name.count <= limit ? name : String(name.prefix(limit - 1)) + "…"
+    }
 
     func show(items: [HistoryItem]) {
         self.items = items

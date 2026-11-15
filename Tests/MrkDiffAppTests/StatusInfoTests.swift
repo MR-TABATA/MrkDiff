@@ -56,4 +56,12 @@ final class StatusInfoTests: XCTestCase {
         XCTAssertTrue(StatusInfo.previewIsBinary(Data([0x00, 0x01, 0x02]), Data("text".utf8)))
         XCTAssertTrue(StatusInfo.previewIsBinary(Data("text".utf8), Data([0x89, 0x50, 0x00])))
     }
+
+    func testLongJapaneseTextIsNeverTreatedAsBinary() {
+        // 8KB を超える日本語のテキストは、8192 バイトの切れ目が文字の途中でも、テキスト（16 進にしない）。
+        for lead in 0..<6 {
+            let d = Data((String(repeating: "x", count: lead) + String(repeating: "保存・未保存の印", count: 800)).utf8)
+            XCTAssertFalse(StatusInfo.previewIsBinary(d, d), "lead=\(lead)")
+        }
+    }
 }
