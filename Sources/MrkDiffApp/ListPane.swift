@@ -231,7 +231,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
 
     private func applySettings() {
         font = Settings.font(weight: .regular)
-        tableView.rowHeight = (Settings.fontSize * 1.9).rounded()
+        tableView.rowHeight = (Settings.fontSize * 1.5).rounded()
         tableView.backgroundColor = Settings.background ?? .controlBackgroundColor
         tableView.usesAlternatingRowBackgroundColors = false
         fitColumns()
@@ -589,8 +589,9 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
 /// 行の右端の操作。選んだ行にだけ出る（常に並べない）。[→] 左を右へ、[←] 右を左へ、[ゴミ箱]。
 @MainActor
 final class ListActionCell: NSView {
-    /// 同時に出るのは最大 2 つ（左だけ＝[→]とゴミ箱、違う＝[←][→]、右だけ＝[←]とゴミ箱）。2 つ分の幅。
-    static let width: CGFloat = 58
+    /// 同時に出るのは最大 2 つ（左だけ＝[→]とゴミ箱、違う＝[←][→]、右だけ＝[←]とゴミ箱）。
+    /// 幅は、テキスト比較の背骨（40pt）と同じ。ボタンは 2 つで、隙間なしに収める。
+    static let width: CGFloat = 40
     var onCopyRight: (() -> Void)?
     var onCopyLeft: (() -> Void)?
     var onTrash: (() -> Void)?
@@ -607,7 +608,7 @@ final class ListActionCell: NSView {
         ]
         for (b, symbol, tip, action) in items {
             b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)?
-                .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold))
+                .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
             b.imagePosition = .imageOnly
             b.isBordered = false
             b.contentTintColor = .secondaryLabelColor
@@ -615,12 +616,12 @@ final class ListActionCell: NSView {
             b.target = self
             b.action = action
             b.translatesAutoresizingMaskIntoConstraints = false
-            b.widthAnchor.constraint(equalToConstant: 24).isActive = true
+            b.widthAnchor.constraint(equalToConstant: 19).isActive = true
         }
         // 出ているものだけを、中央に寄せる（隠したボタンは、場所を取らない）。
         let stack = NSStackView(views: [toLeft, toRight, bin])
         stack.orientation = .horizontal
-        stack.spacing = 2
+        stack.spacing = 0
         stack.detachesHiddenViews = true
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
