@@ -349,6 +349,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         let v = tableView.makeRowView("textRow") { TextRowView() }
         v.table = tableView
         v.fullTint = nil
+        v.edgeKind = .equal; v.edgeTop = false; v.edgeBottom = false
         if isUnified {
             let u = unifiedLines[row]
             let r = rows.rows[u.row]
@@ -377,8 +378,20 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             let merged = mergedSides(r)
             if merged.left { v.leftTint = Self.Tint.merged }
             if merged.right { v.rightTint = Self.Tint.merged }
+            let e = edge(row: row)
+            v.edgeKind = e.kind; v.edgeTop = e.top; v.edgeBottom = e.bottom
         }
         return v
+    }
+
+    /// 違いの塊の上端・下端か（左右表示のみ。折りたたみ行・マージ済みの行には引かない）。
+    private func edge(row: Int) -> (kind: TextRows.Kind, top: Bool, bottom: Bool) {
+        let r = rows.rows[row]
+        guard r.collapsedCount == nil, r.kind != .equal, !isMerged(r) else { return (.equal, false, false) }
+        func same(_ i: Int) -> Bool {
+            rows.rows.indices.contains(i) && rows.rows[i].kind == r.kind && rows.rows[i].collapsedCount == nil && !isMerged(rows.rows[i])
+        }
+        return (r.kind, !same(row - 1), !same(row + 1))
     }
 
     /// 直前のマージで持ってきた行か（適用したあとは、もう両側で同じ行）。
@@ -460,6 +473,8 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         let hunk = isMergeable && !isUnified && rows.rows[row].collapsedCount == nil ? hunkAtRow[row] : nil
         let r = rows.rows[row]
         let band: TextRows.Kind? = (r.collapsedCount == nil && r.kind != .equal) ? r.kind : nil
+        let e = edge(row: row)
+        cell.edge = (e.kind, e.top, e.bottom)
         cell.configure(visible: hunk != nil, kind: hunk.map { rows.hunks[$0].kind }, band: band)
         cell.onRight = { [weak self] in if let hunk { self?.onApply?(hunk, .right) } }
         cell.onLeft = { [weak self] in if let hunk { self?.onApply?(hunk, .left) } }
@@ -532,9 +547,14 @@ final class TextRowView: OutlineRowView {
     /// 統合表示（1 列）のとき、行ぜんぶを塗る色。
     var fullTint: NSColor?
     weak var table: NSTableView?
+    /// 違いの塊の上端・下端の線（種類の色）。
+    var edgeKind: TextRows.Kind = .equal
+    var edgeTop = false
+    var edgeBottom = false
 
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
+        defer { HunkEdges.draw(in: bounds, kind: edgeKind, top: edgeTop, bottom: edgeBottom) }
         if let fullTint {
             fullTint.setFill()
             bounds.fill()
@@ -587,6 +607,9 @@ final class MergeGutterCell: NSView {
 
     /// 差分の行では、背骨を種類の色で塗る（左右の差分が、帯でつながって見える）。
     private var band: NSColor?
+    var edge: (kind: TextRows.Kind, top: Bool, bottom: Bool) = (.equal, false, false) { didSet { needsDisplay = true } }
+
+    override var isFlipped: Bool { true }
 
     func configure(visible: Bool, kind: TextRows.Kind?, band: TextRows.Kind?) {
         switch band {
@@ -615,6 +638,7 @@ final class MergeGutterCell: NSView {
         NSColor.separatorColor.setFill()
         NSRect(x: 0, y: 0, width: 1, height: bounds.height).fill()
         NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
+        HunkEdges.draw(in: bounds, kind: edge.kind, top: edge.top, bottom: edge.bottom)
     }
 
     @objc private func tapRight() { onRight?() }

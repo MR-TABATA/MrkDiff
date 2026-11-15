@@ -255,8 +255,9 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
         leftText.textStorage?.setAttributedString(l.0)
         rightText.textStorage?.setAttributedString(r.0)
         rebuilding = false
-        leftText.layout(tints: l.1, ghosts: l.2, starts: l.3)
-        rightText.layout(tints: r.1, ghosts: r.2, starts: r.3)
+        let kinds = rows.rows.map(\.kind)
+        leftText.layout(tints: l.1, ghosts: l.2, starts: l.3, kinds: kinds)
+        rightText.layout(tints: r.1, ghosts: r.2, starts: r.3, kinds: kinds)
         leftGhost = l.2; rightGhost = r.2
         leftNumbers.labels = l.4
         rightNumbers.labels = r.4
@@ -567,6 +568,7 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
 final class LineBandTextView: NSTextView {
     private var tints: [NSColor?] = []
     private var ghosts: [Bool] = []
+    private var kinds: [TextRows.Kind] = []
     /// 各段落の先頭の文字位置（UTF-16）。
     private var starts: [Int] = []
 
@@ -581,8 +583,8 @@ final class LineBandTextView: NSTextView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
 
-    func layout(tints: [NSColor?], ghosts: [Bool], starts: [Int]) {
-        self.tints = tints; self.ghosts = ghosts; self.starts = starts
+    func layout(tints: [NSColor?], ghosts: [Bool], starts: [Int], kinds: [TextRows.Kind] = []) {
+        self.tints = tints; self.ghosts = ghosts; self.starts = starts; self.kinds = kinds
         needsDisplay = true
     }
 
@@ -593,7 +595,7 @@ final class LineBandTextView: NSTextView {
         let paragraphs = TextEditPane.scan(storage)
         let changed = paragraphs.count != starts.count
         starts = paragraphs.map(\.start)
-        if changed { tints = []; ghosts = [] }
+        if changed { tints = []; ghosts = []; kinds = [] }
         needsDisplay = true
         return changed
     }
@@ -658,6 +660,11 @@ final class LineBandTextView: NSTextView {
                 r.fill()
             }
         }
+        let edges = HunkEdges.edges(kinds: kinds)
+        for (i, r) in paragraphs(in: rect) where kinds.indices.contains(i) {
+            HunkEdges.draw(in: NSRect(x: 0, y: r.minY, width: bounds.width, height: r.height),
+                           kind: kinds[i], top: edges[i].top, bottom: edges[i].bottom)
+        }
     }
 }
 
@@ -701,6 +708,14 @@ final class EditSpineView: NSView {
         NSColor.windowBackgroundColor.withAlphaComponent(0.85).setFill()
         bounds.fill()
         if let tv = source {
+            let edges = HunkEdges.edges(kinds: kinds)
+            defer {
+                for (i, r) in tv.paragraphs(in: tv.visibleRect) where kinds.indices.contains(i) {
+                    let y = convert(NSPoint(x: 0, y: r.minY), from: tv).y
+                    HunkEdges.draw(in: NSRect(x: 0, y: y, width: bounds.width, height: r.height),
+                                   kind: kinds[i], top: edges[i].top, bottom: edges[i].bottom)
+                }
+            }
             for (i, r) in tv.paragraphs(in: tv.visibleRect) where kinds.indices.contains(i) {
                 let color: NSColor
                 switch kinds[i] {
