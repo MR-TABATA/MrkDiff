@@ -310,7 +310,7 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
         let scrolls = [leftScroll.contentView.bounds.origin, rightScroll.contentView.bounds.origin]
         let leftReal = Self.realText(of: leftText), rightReal = Self.realText(of: rightText)
         recordHistory(EditState(left: leftReal, right: rightReal))
-        rows = TextRows(diff: compareText(leftReal, rightReal), collapseIdentical: false)
+        rows = TextRows(diff: Self.compare(leftReal, rightReal, ignoreWhitespace: Settings.ignoreWhitespace), collapseIdentical: false)
         currentSpot = nil
         rebuild()
         syncing = true
@@ -450,7 +450,7 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
     private func apply(_ state: EditState, from old: EditState) {
         settleTimer?.invalidate()
         let scrolls = [leftScroll.contentView.bounds.origin, rightScroll.contentView.bounds.origin]
-        rows = TextRows(diff: compareText(state.left, state.right), collapseIdentical: false)
+        rows = TextRows(diff: Self.compare(state.left, state.right, ignoreWhitespace: Settings.ignoreWhitespace), collapseIdentical: false)
         currentSpot = nil
         rebuild()
         syncing = true
@@ -474,6 +474,11 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
         let y = b.split(separator: "\n", omittingEmptySubsequences: false)
         for i in 0..<min(x.count, y.count) where x[i] != y[i] { return i }
         return min(x.count, y.count)
+    }
+
+    /// 比べ直す（読み込んだときと同じ、「空白を無視」の設定で）。
+    static func compare(_ left: String, _ right: String, ignoreWhitespace: Bool) -> TextDiff {
+        compareText(TextSource(text: left, ignoreWhitespace: ignoreWhitespace), TextSource(text: right, ignoreWhitespace: ignoreWhitespace))
     }
 
     /// 編集で比較が組み直されたとき（窓が、要約・違いの一覧を取り直す）。

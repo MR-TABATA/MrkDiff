@@ -318,14 +318,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     /// 3-way マージを、新しいタブで開く（自分・共通の元・相手。`output` は、結果を書き出す先）。
-    func openMerge3(mine: URL, base: URL, theirs: URL, output: URL?, waitForExit: Bool = false) {
-        guard mayUse else { NSSound.beep(); return }
+    /// 開けたら true。開けなかったら false（`git mergetool` から呼ばれたときは、呼び出し側が、終了コード 1 で終わる）。
+    @discardableResult
+    func openMerge3(mine: URL, base: URL, theirs: URL, output: URL?, waitForExit: Bool = false) -> Bool {
+        guard mayUse else { NSSound.beep(); return false }
         switch Merge3Pane.load(mine: mine, base: base, theirs: theirs, output: output) {
         case .failure(let error):
-            let alert = NSAlert()
-            alert.messageText = S.t("3-way マージを開けません", "Cannot open the 3-way merge")
-            alert.informativeText = error.message
-            alert.runModal()
+            FileHandle.standardError.write(Data(("MrkDiff: " + error.message + "\n").utf8))
+            #if DEBUG
+            let silent = ProcessInfo.processInfo.environment["MRKDIFF_MERGE3_AUTO"] != nil   // 自動確認では、止まらない
+            #else
+            let silent = false
+            #endif
+            if !silent {
+                let alert = NSAlert()
+                alert.messageText = S.t("3-way マージを開けません", "Cannot open the 3-way merge")
+                alert.informativeText = error.message
+                alert.runModal()
+            }
+            return false
         case .success(let merge):
             closeTimelineBar()
             if current.urlA != nil || current.urlB != nil || current.pendingA != nil || current.hasRemote {
@@ -358,6 +369,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 merge.reveal(spot: first)
                 self.spots.select(first)
             }
+            return true
         }
     }
 
@@ -979,7 +991,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private static func tablePane(session: Session, rows: TextRows, bytes: Int) -> CSVPane? {
         guard bytes <= tableByteLimit, !session.hasRemote, let ua = session.urlA, let ub = session.urlB,
               let delimiter = CSV.delimiter(forExtension: ua.pathExtension),
-              delimiter == CSV.delimiter(forExtension: ub.pathExtension) else { return nil }
+              delimiter == CSV.delimiter(forExtension: ub.pathExtension),
+              CSV.isValidUTF8(rows.diff.left.data), CSV.isValidUTF8(rows.diff.right.data) else { return nil }
         let left = CSV.parse(rows.diff.left.data, delimiter: delimiter)
         let right = CSV.parse(rows.diff.right.data, delimiter: delimiter)
         guard left.count + right.count <= tableRowLimit else { return nil }
@@ -1269,6 +1282,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let clip = left ? session.isClipboardA : session.isClipboardB
         guard session.pane != nil else {
             historyKey = nil
+            historyToken = UUID()   // 読み込み中の古い結果が、あとから、このメッセージを上書きしないように
             historyPanel.show(message: S.t("比べるファイルを開くと、履歴が出ます。", "Open two files to see the history."))
             return
         }
@@ -1276,6 +1290,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         guard let url, remote == nil, !clip,
               FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
             historyKey = nil
+            historyToken = UUID()   // 読み込み中の古い結果が、あとから、このメッセージを上書きしないように
             historyPanel.show(message: S.t("履歴を出せるのは、手元のファイルだけです。", "History is available for local files only."))
             return
         }

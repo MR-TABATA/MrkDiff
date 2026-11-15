@@ -69,8 +69,7 @@ final class Merge3Pane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDe
         configureTable()
         configureResult()
         layout()
-        let initial = merge.merged().map { $0 + "\n" }.joined()
-        setResult(initial, registerUndo: false)
+        setResult(Merge3.text(from: merge.merged()), registerUndo: false)
         if let url = outputURL, let existing = try? String(contentsOf: url, encoding: .utf8) {
             savedText = existing
         }
@@ -88,9 +87,9 @@ final class Merge3Pane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDe
             let start = rows.count
             for k in 0..<h {
                 rows.append(Row(chunk: i, k: k, rows: h,
-                                mine: k < c.mine.count ? merge.mine[c.mine.lowerBound + k] : nil,
-                                base: k < c.base.count ? merge.base[c.base.lowerBound + k] : nil,
-                                theirs: k < c.theirs.count ? merge.theirs[c.theirs.lowerBound + k] : nil,
+                                mine: k < c.mine.count ? Merge3.display(merge.mine[c.mine.lowerBound + k]) : nil,
+                                base: k < c.base.count ? Merge3.display(merge.base[c.base.lowerBound + k]) : nil,
+                                theirs: k < c.theirs.count ? Merge3.display(merge.theirs[c.theirs.lowerBound + k]) : nil,
                                 mineNo: k < c.mine.count ? c.mine.lowerBound + k + 1 : nil,
                                 baseNo: k < c.base.count ? c.base.lowerBound + k + 1 : nil,
                                 theirsNo: k < c.theirs.count ? c.theirs.lowerBound + k + 1 : nil))
@@ -345,13 +344,41 @@ final class Merge3Pane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDe
 
     // MARK: - 結果
 
-    private static let markerOpen = "<<<<<<< MINE", markerClose = ">>>>>>> THEIRS"
+    private static let markerOpen = Merge3.openMarker, markerClose = Merge3.closeMarker
 
     var resultString: String { resultText.string }
 
-    /// 結果に残っている競合（マーカーの数）。
+    /// `needle` で始まる行の、先頭の位置（文字）を、順に返す。全文を 1 度なぞるだけ（行ごとの文字列は作らない）。
+    private func lineStarts(_ needle: String) -> [Int] {
+        let ns = resultText.string as NSString
+        var out: [Int] = []
+        var from = 0
+        while from < ns.length {
+            let r = ns.range(of: needle, options: [], range: NSRange(location: from, length: ns.length - from))
+            if r.location == NSNotFound { break }
+            if r.location == 0 || ns.character(at: r.location - 1) == 0x0A { out.append(r.location) }
+            from = NSMaxRange(r)
+        }
+        return out
+    }
+
+    /// 結果に残っている競合の数。開きマーカーだけでなく、**閉じマーカーが残っていても**未解決とする
+    /// （片方だけ手で消して、解決したことにならないように）。
     var unresolvedCount: Int {
-        resultText.string.split(separator: "\n", omittingEmptySubsequences: true).filter { $0.hasPrefix(Self.markerOpen) }.count
+        max(lineStarts(Self.markerOpen).count, lineStarts(Self.markerClose).count)
+    }
+
+    /// 結果にまだ競合のまま残っている塊の番号（開きマーカーの `#番号` から）。全文を 1 度なぞる。
+    private func unresolvedChunkSet() -> Set<Int> {
+        let ns = resultText.string as NSString
+        var out = Set<Int>()
+        for start in lineStarts(Self.markerOpen + " #") {
+            var end = start + Self.markerOpen.count + 2
+            var digits = 0
+            while end < ns.length, let d = Optional(ns.character(at: end)), d >= 0x30, d <= 0x39 { digits = digits * 10 + Int(d - 0x30); end += 1 }
+            out.insert(digits)
+        }
+        return out
     }
 
     var isDirty: Bool { savedText != resultText.string }
@@ -367,23 +394,42 @@ final class Merge3Pane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDe
     private func relayoutResult() {
         guard let storage = resultText.textStorage else { return }
         let paragraphs = TextEditPane.scan(storage)
-        let ns = storage.string as NSString
-        var tints: [NSColor?] = []
-        var inConflict = false
-        for (i, p) in paragraphs.enumerated() {
-            let end = TextEditPane.contentEnd(i, paragraphs, ns)
-            let line = ns.substring(with: NSRange(location: p.start, length: max(0, end - p.start)))
-            if line.hasPrefix(Self.markerOpen) { inConflict = true }
-            tints.append(inConflict ? Self.conflictTint : nil)
-            if line.hasPrefix(Self.markerClose) { inConflict = false }
+        let starts = paragraphs.map(\.start)
+        var tints = [NSColor?](repeating: nil, count: paragraphs.count)
+        /// 文字の位置 → 段落の番号（二分探索）。
+        func paragraph(at location: Int) -> Int {
+            var lo = 0, hi = starts.count
+            while lo < hi { let mid = (lo + hi) / 2; if starts[mid] <= location { lo = mid + 1 } else { hi = mid } }
+            return max(0, lo - 1)
         }
-        resultText.layout(tints: tints, ghosts: Array(repeating: false, count: paragraphs.count),
-                          starts: paragraphs.map(\.start))
-        numbers.labels = (1...max(1, paragraphs.count)).prefix(paragraphs.count).map(String.init)
+        let closes = lineStarts(Self.markerClose)
+        for open in lineStarts(Self.markerOpen) {
+            let from = paragraph(at: open)
+            let to = closes.first(where: { $0 > open }).map(paragraph(at:)) ?? from
+            if from < tints.count { for i in from...min(to, tints.count - 1) { tints[i] = Self.conflictTint } }
+        }
+        resultText.layout(tints: tints, ghosts: Array(repeating: false, count: paragraphs.count), starts: starts)
+        numbers.labels = (0..<paragraphs.count).map { String($0 + 1) }
         numbers.needsDisplay = true
     }
 
+    /// 打っているあいだは、全文の処理（行の位置・番号・色・競合の数・一覧）をしない。止まってから、まとめて 1 度。
+    /// （4 万行で 1 打鍵 約 0.65 秒かかっていた。`TextEditPane` と同じ、0.3 秒の遅延。）
     func textDidChange(_ notification: Notification) {
+        onDirtyChange?(isDirty)
+        refreshTimer?.invalidate()
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: Self.refreshDelay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshNow() }
+        }
+    }
+
+    private var refreshTimer: Timer?
+    static let refreshDelay: TimeInterval = 0.3
+
+    /// 待っている更新を、いますぐ行う（解決ボタンのあと・保存や閉じる前）。
+    func refreshNow() {
+        refreshTimer?.invalidate()
+        refreshTimer = nil
         relayoutResult()
         refreshState()
         onChanged?()
@@ -396,22 +442,26 @@ final class Merge3Pane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDe
     @discardableResult
     func resolve(chunk: Int, as resolution: Merge3.Resolution) -> Bool {
         guard merge.chunks.indices.contains(chunk), merge.chunks[chunk].kind == .conflict else { return false }
-        let block = merge.lines(ofChunk: chunk, resolution: nil).map { $0 + "\n" }.joined()
-        let range = (resultText.string as NSString).range(of: block)
+        let range = (resultText.string as NSString).range(of: unresolvedBlock(chunk))
         guard range.location != NSNotFound else { return false }
-        let new = merge.lines(ofChunk: chunk, resolution: resolution).map { $0 + "\n" }.joined()
+        let new = Merge3.text(from: merge.lines(ofChunk: chunk, resolution: resolution))
         guard resultText.shouldChangeText(in: range, replacementString: new) else { return false }
         resultText.textStorage?.replaceCharacters(in: range, with: new)
         applyTextAttributes()
         resultText.didChangeText()
+        refreshNow()
         return true
+    }
+
+    /// 結果に出している、この競合のマーカーの塊（塊の番号つきなので、同じ内容の競合があっても、取り違えない）。
+    private func unresolvedBlock(_ chunk: Int) -> String {
+        Merge3.text(from: merge.lines(ofChunk: chunk, resolution: nil))
     }
 
     /// 塊が、結果にまだ競合のまま残っているか。
     func isUnresolved(chunk: Int) -> Bool {
         guard merge.chunks.indices.contains(chunk), merge.chunks[chunk].kind == .conflict else { return false }
-        let block = merge.lines(ofChunk: chunk, resolution: nil).map { $0 + "\n" }.joined()
-        return resultText.string.contains(block)
+        return (resultText.string as NSString).range(of: unresolvedBlock(chunk)).location != NSNotFound
     }
 
     @objc private func resolveTapped(_ sender: NSButton) {
@@ -424,7 +474,8 @@ final class Merge3Pane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDe
     func revealNextUnresolved() -> Int? {
         let start = (currentSpot ?? -1) + 1
         let order = Array(start..<spotChunks.count) + Array(0..<min(start, spotChunks.count))
-        guard let spot = order.first(where: { isUnresolved(chunk: spotChunks[$0]) }) else { return nil }
+        let unresolved = unresolvedChunkSet()
+        guard let spot = order.first(where: { unresolved.contains(spotChunks[$0]) }) else { return nil }
         reveal(spot: spot)
         return spot
     }
@@ -486,12 +537,13 @@ final class Merge3Pane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDe
     }
 
     var spotTitles: [String] {
-        spotChunks.map { i in
+        let unresolved = unresolvedChunkSet()
+        return spotChunks.map { i in
             let c = merge.chunks[i]
             let line = c.base.lowerBound + 1
             switch c.kind {
             case .conflict:
-                return (isUnresolved(chunk: i) ? "⚠︎ " : "✓ ") + S.t("競合", "Conflict") + "  " + S.t("元 \(line) 行目", "base line \(line)")
+                return (unresolved.contains(i) ? "⚠︎ " : "✓ ") + S.t("競合", "Conflict") + "  " + S.t("元 \(line) 行目", "base line \(line)")
             case .mineOnly: return S.t("自分が変更", "Mine changed") + "  " + S.t("元 \(line) 行目", "base line \(line)")
             case .theirsOnly: return S.t("相手が変更", "Theirs changed") + "  " + S.t("元 \(line) 行目", "base line \(line)")
             case .same: return S.t("同じ変更", "Same change") + "  " + S.t("元 \(line) 行目", "base line \(line)")
@@ -509,8 +561,7 @@ final class Merge3Pane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDe
         // 未解決の競合なら、結果も、その位置へ。
         let chunk = spotChunks[index]
         if isUnresolved(chunk: chunk) {
-            let block = merge.lines(ofChunk: chunk, resolution: nil).map { $0 + "\n" }.joined()
-            let r = (resultText.string as NSString).range(of: block)
+            let r = (resultText.string as NSString).range(of: unresolvedBlock(chunk))
             if r.location != NSNotFound { resultText.scrollRangeToVisible(r); resultText.setSelectedRange(NSRange(location: r.location, length: 0)) }
         }
         refreshState()
@@ -544,6 +595,15 @@ extension Merge3Pane {
         let unified = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         var lines = unified.components(separatedBy: "\n")
         if lines.last == "" { lines.removeLast() }
+        return lines
+    }
+
+    /// 行に分ける。最後の行に改行が無ければ、その行に印を付ける（`foo` と `foo⏎` を、違う行として比べるため）。
+    nonisolated static func splitMarkingEOF(_ text: String) -> [String] {
+        var lines = splitLines(text)
+        // 改行の判定は、バイトで行う（`String.hasSuffix("\n")` は、CRLF を 1 文字として扱うので、CRLF の末尾を見落とす）。
+        let lastByte = text.utf8.last
+        if let last = lines.last, lastByte != 0x0A, lastByte != 0x0D { lines[lines.count - 1] = last + Merge3.noEOL }
         return lines
     }
 
@@ -583,7 +643,7 @@ extension Merge3Pane {
             texts.append(text)
         }
         let eol = texts[0].contains("\r\n") ? "\r\n" : (texts[0].contains("\r") && !texts[0].contains("\n") ? "\r" : "\n")
-        let pane = Merge3Pane(mine: splitLines(texts[0]), base: splitLines(texts[1]), theirs: splitLines(texts[2]),
+        let pane = Merge3Pane(mine: splitMarkingEOF(texts[0]), base: splitMarkingEOF(texts[1]), theirs: splitMarkingEOF(texts[2]),
                               names: (mine.lastPathComponent, base.lastPathComponent, theirs.lastPathComponent),
                               outputURL: output, infoText: StatusInfo.describe(mineData), lineEnding: eol)
         return .success(pane)

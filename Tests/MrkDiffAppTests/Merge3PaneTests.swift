@@ -31,7 +31,7 @@ final class Merge3PaneTests: XCTestCase {
         let q = try pane(base, "a\nX\nc\nd\ne\n", "a\nY\nc\nd\ne\n")
         XCTAssertEqual(q.merge.conflictCount, 1)
         XCTAssertEqual(q.unresolvedCount, 1)
-        XCTAssertEqual(q.resultString, "a\n<<<<<<< MINE\nX\n=======\nY\n>>>>>>> THEIRS\nc\nd\ne\n")
+        XCTAssertEqual(q.resultString, "a\n<<<<<<< MINE #1\nX\n=======\nY\n>>>>>>> THEIRS #1\nc\nd\ne\n")
     }
 
     func test_競合を解決すると_結果が置き換わり_未解決が減り_取り消せる() throws {
@@ -132,6 +132,85 @@ final class Merge3PaneTests: XCTestCase {
         p.resultViewForTesting.insertText("z", replacementRange: NSRange(location: 0, length: 0))
         p.discardChanges()      // 「保存しない」：ディスクには、前に保存した版が残っている
         XCTAssertEqual(p.exitStatus, 0)
+    }
+
+    // MARK: - レビューの指摘の回帰
+
+    func test_同じ内容の競合が2つあっても_解決が入れ替わらない() throws {
+        // 同じ行 "v" が 2 か所。どちらも 自分：X／相手：Y
+        let p = try pane("v\nk1\nk2\nv\n", "X\nk1\nk2\nX\n", "Y\nk1\nk2\nY\n")
+        let c = p.merge.conflictChunks
+        XCTAssertEqual(c.count, 2)
+        XCTAssertTrue(p.resolve(chunk: c[1], as: .theirs))      // 2 つ目 ＝ 相手
+        XCTAssertTrue(p.isUnresolved(chunk: c[0]), "1 つ目は、まだ競合")
+        XCTAssertFalse(p.isUnresolved(chunk: c[1]))
+        XCTAssertTrue(p.resolve(chunk: c[0], as: .mine))        // 1 つ目 ＝ 自分
+        XCTAssertEqual(p.resultString, "X\nk1\nk2\nY\n")
+        XCTAssertEqual(p.unresolvedCount, 0)
+    }
+
+    func test_開きマーカーだけ消しても_未解決のまま_終了コードは1() throws {
+        let p = try pane(base, "a\nX\nc\nd\ne\n", "a\nY\nc\nd\ne\n")
+        p.resultViewForTesting.string = p.resultString.replacingOccurrences(of: "<<<<<<< MINE #1\n", with: "")
+        XCTAssertEqual(p.unresolvedCount, 1, "閉じマーカーが残っている")
+        p.didSave()
+        XCTAssertEqual(p.exitStatus, 1, "競合マーカーが残ったまま、解消済み（0）にしない")
+    }
+
+    func test_ふつうの区切り線は_競合に数えない() throws {
+        // マークダウンの見出しの下線 "=======" は、そのまま
+        let p = try pane("Title\n=======\nbody\n", "Title\n=======\nbody2\n", "Title\n=======\nbody\n")
+        XCTAssertEqual(p.unresolvedCount, 0)
+        XCTAssertEqual(p.resultString, "Title\n=======\nbody2\n")
+    }
+
+    func test_末尾の改行の有無も_変更として扱う() throws {
+        // 自分だけが、最後の改行を消した → 取り込まれる（以前は、黙って消えた）
+        let p = try pane("a\nfoo\n", "a\nfoo", "a\nfoo\n")
+        XCTAssertEqual(p.resultString, "a\nfoo")
+        XCTAssertEqual(p.dataToSave(), Data("a\nfoo".utf8))
+        // 3 つとも、末尾の改行が無い → そのまま（改行を勝手に足さない）
+        let q = try pane("a\nfoo", "a\nFOO", "a\nfoo")
+        XCTAssertEqual(q.resultString, "a\nFOO")
+        // 両方が同じように消した
+        let r = try pane("a\nfoo\n", "a\nfoo", "a\nfoo")
+        XCTAssertEqual(r.resultString, "a\nfoo")
+        XCTAssertEqual(r.merge.conflictCount, 0)
+    }
+
+    func test_末尾の改行が無い競合も_選んだ側のとおりに解決できる() throws {
+        let p = try pane("a\nb", "a\nX", "a\nY")     // 3 つとも、最後に改行が無い
+        XCTAssertEqual(p.merge.conflictCount, 1)
+        XCTAssertTrue(p.resolve(chunk: p.merge.conflictChunks[0], as: .both))
+        XCTAssertEqual(p.resultString, "a\nX\nY")
+        let q = try pane("a\nb\n", "a\nX", "a\nY\n")  // 自分だけ、改行が無い
+        XCTAssertTrue(q.resolve(chunk: q.merge.conflictChunks[0], as: .mine))
+        XCTAssertEqual(q.resultString, "a\nX")
+    }
+
+    func test_CRLFのファイルを_末尾の改行なしと取り違えない() throws {
+        let p = try pane("a\r\nb\r\n", "a\r\nB\r\n", "a\r\nb\r\n", mineData: Data("a\r\nB\r\n".utf8))
+        XCTAssertEqual(p.dataToSave(), Data("a\r\nB\r\n".utf8))
+    }
+
+    func test_打鍵では全文の処理をしない_4万行でも軽い() throws {
+        let n = 40_000
+        let base = (0..<n).map { "line \($0) some filler text to make it longer" }
+        var mine = base, theirs = base
+        for k in 0..<100 { mine[k * 400 + 3] = "MINE \(k)"; theirs[k * 400 + 3] = "THEIRS \(k)" }
+        func j(_ l: [String]) -> String { l.joined(separator: "\n") + "\n" }
+        let p = try pane(j(base), j(mine), j(theirs))
+        let tv = p.resultViewForTesting
+        tv.insertText("w", replacementRange: NSRange(location: 0, length: 0))   // 最初の 1 回は、全文の初回レイアウトで重い（打鍵の処理ではない）
+        var worst = 0.0
+        for _ in 0..<5 {
+            let t = Date()
+            tv.insertText("z", replacementRange: NSRange(location: 0, length: 0))
+            worst = max(worst, Date().timeIntervalSince(t))
+        }
+        XCTAssertLessThan(worst, 0.1, "打鍵ごとに全文を処理している（1 打鍵 \(worst) 秒）")
+        p.refreshNow()
+        XCTAssertEqual(p.unresolvedCount, 100)
     }
 
     func test_上の表は_塊ごとに行がそろう() throws {

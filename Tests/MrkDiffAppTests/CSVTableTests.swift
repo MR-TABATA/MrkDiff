@@ -154,4 +154,31 @@ final class CSVTableTests: XCTestCase {
         XCTAssertEqual(CSV.alignColumns(left: [], right: [["a"]]), [["a"]])
         XCTAssertEqual(CSV.alignColumns(left: [["a"]], right: []), [])
     }
+
+    // MARK: - レビューの指摘の回帰
+
+    func test_見出しより長い行でも落ちない_余分な空セルも足さない() {
+        // 左の見出し a,b,c／右の見出し a,b／右の行 1,2, （3 セル）— 以前は、範囲外で落ちた。
+        let aligned = CSV.alignColumns(left: parse("a,b,c\n"), right: parse("a,b\n1,2,\n"))
+        XCTAssertEqual(aligned[0], ["a", "b"])
+        XCTAssertEqual(aligned[1], ["1", "2", "", ""], "見出しにない 3 つ目のセルは、見出しの外の列へ回す")
+        // 見出しに無い列と、見出しより長い行の組み合わせ
+        let x = CSV.alignColumns(left: parse("a\n"), right: parse("z,a\n1,2,3,4\n"))
+        XCTAssertEqual(x[1].count, 4)
+    }
+
+    func test_整列で_短い行に空セルを足して偽の違いにしない() {
+        let left = parse("a,b,c\n1,2,3\n")
+        let right = CSV.alignColumns(left: left, right: parse("c,a,b\n3,1,2\n"))
+        XCTAssertTrue(TableRows(left: left, right: right, key: 0).isIdentical)
+        // 右の行が短いだけなら、足りない分は、そのまま足りない（空セルを足さない）
+        let short = CSV.alignColumns(left: parse("a,b,c\n"), right: parse("c,a\n3,1\n"))
+        XCTAssertEqual(short[1], ["1", "", "3"])
+    }
+
+    func test_UTF8でなければ表にしない() {
+        XCTAssertTrue(CSV.isValidUTF8(Data("日本語,1\n".utf8)))
+        XCTAssertFalse(CSV.isValidUTF8(Data([0x82, 0xA0, 0x2C, 0x31])), "Shift_JIS の「あ」")
+        XCTAssertFalse(CSV.isValidUTF8(Data([0xFF, 0xFE, 0x41, 0x00])), "UTF-16")
+    }
 }

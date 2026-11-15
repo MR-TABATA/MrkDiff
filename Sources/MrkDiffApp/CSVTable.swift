@@ -82,13 +82,17 @@ enum CSV {
             }
         }
         return right.map { row in
-            var out = [String](repeating: "", count: max(next, row.count))
-            for (j, cell) in row.enumerated() {
-                out[j < target.count ? target[j] : next + (j - target.count)] = cell
-            }
-            // 右の端の、空のセルだけが続く部分は、そのまま残す（列数をそろえるのは表の側）。
+            // 行の長さは、その行のセルが行き着く最後の列まで（余分な空セルを足さない：偽の違いになる）。
+            let slots = row.indices.map { $0 < target.count ? target[$0] : next + ($0 - target.count) }
+            var out = [String](repeating: "", count: (slots.max() ?? -1) + 1)
+            for (cell, slot) in zip(row, slots) { out[slot] = cell }
             return out
         }
+    }
+
+    /// UTF-8 として読めるか（読めないものは、`U+FFFD` に化けて違いが隠れるので、表にしない）。
+    static func isValidUTF8(_ data: Data) -> Bool {
+        String(data: data, encoding: .utf8) != nil
     }
 }
 

@@ -71,8 +71,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let mergeArgs = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
         if CommandLine.arguments.contains("--merge3"), mergeArgs.count >= 3 {
             let urls = mergeArgs.map { URL(fileURLWithPath: $0) }
-            frontOrNewWindow().openMerge3(mine: urls[0], base: urls[1], theirs: urls[2], output: urls.count >= 4 ? urls[3] : nil,
-                                          waitForExit: CommandLine.arguments.contains("--wait"))
+            let waiting = CommandLine.arguments.contains("--wait")
+            let opened = frontOrNewWindow().openMerge3(mine: urls[0], base: urls[1], theirs: urls[2], output: urls.count >= 4 ? urls[3] : nil,
+                                                       waitForExit: waiting)
+            // git mergetool（--wait）で開けなかったら、解消していないので、終了コード 1 で終わる
+            // （`trustExitCode` のもとでは、0 で終わると、競合マーカー入りのファイルが解消済みにされる）。
+            if waiting, !opened { exit(1) }
+        } else if CommandLine.arguments.contains("--merge3"), CommandLine.arguments.contains("--wait") {
+            exit(1)   // 引数が足りない
         } else if args.count == 2 {
             // `MrkDiff a.txt host:/path/a.txt` のように、ssh 先も渡せる（CLI の `mrdiff` と同じ書き方）。
             let sides = args.map { arg -> Endpoint in

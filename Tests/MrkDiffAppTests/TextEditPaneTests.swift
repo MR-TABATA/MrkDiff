@@ -278,4 +278,23 @@ final class TextEditSaveTests: XCTestCase {
         XCTAssertEqual(TextEditPane.firstDifferentLine("a\nb\nc\n", "a\nX\nc\n"), 1)
         XCTAssertEqual(TextEditPane.firstDifferentLine("a\n", "a\nb\n"), 1)
     }
+
+    func testReComparisonKeepsTheIgnoreWhitespaceSetting() {
+        // 以前は、最初の打鍵・取り消し・適用のあと、設定が外れて、空白だけの違いが現れた。
+        XCTAssertTrue(TextEditPane.compare("a b\n", "a  b\n", ignoreWhitespace: true).isIdentical)
+        XCTAssertFalse(TextEditPane.compare("a b\n", "a  b\n", ignoreWhitespace: false).isIdentical)
+
+        let key = "ignoreWhitespace"
+        let old = UserDefaults.standard.object(forKey: key)
+        defer { if let old { UserDefaults.standard.set(old, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
+        UserDefaults.standard.set(true, forKey: key)
+        let l = TextSource(text: "a b\nx\n", ignoreWhitespace: true), r = TextSource(text: "a  b\nx\n", ignoreWhitespace: true)
+        let dir = FileManager.default.temporaryDirectory
+        let pane = TextEditPane(rows: TextRows(diff: compareText(l, r), collapseIdentical: false),
+                                left: EditSource.make(url: dir.appendingPathComponent("mrkdiff-ws-a.txt"), source: l, isLocalFile: true),
+                                right: EditSource.make(url: dir.appendingPathComponent("mrkdiff-ws-b.txt"), source: r, isLocalFile: true))
+        XCTAssertEqual(pane.spotTitles.count, 0, "読み込んだときは、空白だけの違いは出ない")
+        pane.settle()
+        XCTAssertEqual(pane.spotTitles.count, 0, "比べ直したあとも、出ない")
+    }
 }

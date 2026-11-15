@@ -20,6 +20,9 @@ struct Merge3 {
         case conflict      // 両方が、違うように変えた
     }
 
+    static let openMarker = "<<<<<<< MINE"
+    static let closeMarker = ">>>>>>> THEIRS"
+
     /// 競合の解き方。
     enum Resolution: Equatable {
         case mine, theirs, base
@@ -39,6 +42,28 @@ struct Merge3 {
     let mine: [String]
     let theirs: [String]
     private(set) var chunks: [Chunk] = []
+
+    /// 「最後の行に、改行が無い」印。最後の行の末尾に付けて、行の違いとして比べる
+    /// （`foo` と `foo⏎` は、`git merge-file` と同じく、違う行）。表示・保存のときに外す。
+    static let noEOL = "\u{E000}"
+
+    static func display(_ line: String) -> String {
+        line.hasSuffix(noEOL) ? String(line.dropLast(noEOL.count)) : line
+    }
+
+    /// 行の並びを、文章にする。印の付いた行が最後なら、その後ろに改行を付けない。
+    static func text(from lines: [String]) -> String {
+        var out = ""
+        for (i, line) in lines.enumerated() {
+            if line.hasSuffix(noEOL) {
+                out += display(line)
+                if i < lines.count - 1 { out += "\n" }
+            } else {
+                out += line + "\n"
+            }
+        }
+        return out
+    }
 
     var conflictChunks: [Int] { chunks.indices.filter { chunks[$0].kind == .conflict } }
     var conflictCount: Int { conflictChunks.count }
@@ -163,7 +188,8 @@ struct Merge3 {
             case .custom(let lines)?: return lines
             case nil:
                 // 未解決のまま保存しても、黙って片方を選んだことにならないよう、標準の競合マーカーで出す。
-                return markers ? ["<<<<<<< MINE"] + Array(mine[c.mine]) + ["======="] + Array(theirs[c.theirs]) + [">>>>>>> THEIRS"]
+                // 塊の番号を付けて、同じ内容の競合が複数あっても、取り違えない。
+                return markers ? ["\(Self.openMarker) #\(index)"] + Array(mine[c.mine]) + ["======="] + Array(theirs[c.theirs]) + ["\(Self.closeMarker) #\(index)"]
                                : Array(mine[c.mine])
             }
         }

@@ -41,7 +41,7 @@ final class Merge3Tests: XCTestCase {
 
     func test_未解決の競合は_標準のマーカーで出る() {
         let x = m("a\nb\nc", "a\nX\nc", "a\nY\nc")
-        XCTAssertEqual(x.merged(), ["a", "<<<<<<< MINE", "X", "=======", "Y", ">>>>>>> THEIRS", "c"])
+        XCTAssertEqual(x.merged(), ["a", "<<<<<<< MINE #1", "X", "=======", "Y", ">>>>>>> THEIRS #1", "c"])
     }
 
     func test_隣り合う行の変更は競合() {
