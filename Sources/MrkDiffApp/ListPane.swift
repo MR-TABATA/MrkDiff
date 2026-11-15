@@ -388,7 +388,8 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
             let isLeft = column == .nameL
             tint = isLeft ? tints.left : tints.right
             if isLeft ? r.hasLeft : r.hasRight {
-                text = r.name       // 太字にしない（フォルダは、青いアイコンで区別する）
+                text = r.name       // 普段は太字にしない（フォルダは、青いアイコンで区別する）
+                bold = selected     // 選んだ行は、背景の色でなく、名前の太字で示す（状態の色と混ざって、紫にならない）
                 leading = 8 + CGFloat(r.depth) * 16
                 disclosure = r.isDirectory ? r.isExpanded : nil
                 icon = Self.icon(for: r)
@@ -427,7 +428,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         cell.configureMerge(text: text, tint: tint, edgeColor: nil, top: false, bottom: false,
                             rightAligned: rightAligned, dim: dim, current: false, leading: leading, bold: bold, textColor: textColor,
                             thinEmphasis: true, small: small, systemText: true, icon: icon, disclosure: disclosure, symbol: symbol,
-                            separator: separator, selectionFill: selected ? Tint.selection : nil,
+                            separator: separator, selectionFill: nil,
                             stripe: row % 2 == 1 ? Tint.stripe : Tint.base)
         cell.toolTip = column == .gutter ? Self.statusLabel(r.status) : nil
         return cell
