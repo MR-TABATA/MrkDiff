@@ -363,6 +363,39 @@ public final class TimeMachineStore {
         }
     }
 
+    /// 履歴の一覧用：このファイルへの適用の記録（新しい順）。中身（ブロブ）は読まない。
+    public struct MergeEntry: Equatable {
+        public let id: Int64
+        public let appliedAt: Date
+        public let spotIndex: Int
+        public let beforeHash: String
+        public let afterHash: String
+        public let undone: Bool
+    }
+
+    public func mergeEntries(for targetURL: URL) -> [MergeEntry] {
+        queue.sync {
+            var stmt: OpaquePointer?
+            let sql = """
+            SELECT id, applied_at, spot_index, before_hash, after_hash, undone
+            FROM merge_journal WHERE target_url = ? ORDER BY applied_at DESC, id DESC;
+            """
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_text(stmt, 1, targetURL.path, -1, SQLITE_TRANSIENT)
+            var out: [MergeEntry] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let b = sqlite3_column_text(stmt, 3), let a = sqlite3_column_text(stmt, 4) else { continue }
+                out.append(MergeEntry(id: sqlite3_column_int64(stmt, 0),
+                                      appliedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 1)),
+                                      spotIndex: Int(sqlite3_column_int(stmt, 2)),
+                                      beforeHash: String(cString: b), afterHash: String(cString: a),
+                                      undone: sqlite3_column_int(stmt, 5) == 1))
+            }
+            return out
+        }
+    }
+
     /// 対象 URL の放棄された Redo 枝（undone = 1）を破棄する。
     public func discardRedo(for targetURL: URL) {
         queue.sync {

@@ -1145,24 +1145,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         historyToken = token
         Task.detached(priority: .utility) { [weak self] in
             let root = GitHistory.repoRoot(for: url)
-            let entries = root == nil ? [] : GitHistory.entries(for: url)
-            await self?.finishHistory(token: token, root: root, entries: entries)
+            let git = root.map { HistorySources.gitItems(root: $0, entries: GitHistory.entries(for: url)) } ?? []
+            let items = HistorySources.merged([git, HistorySources.mergeItems(for: url, store: .shared),
+                                               HistorySources.versionItems(for: url)])
+            await self?.finishHistory(token: token, inGit: root != nil, items: items)
         }
     }
 
-    private func finishHistory(token: UUID, root: URL?, entries: [GitHistory.Entry]) {
-        guard historyToken == token else { return }   // 古い読み込みの結果は捨てる
-        guard let root else {
-            historyPanel.show(message: S.t("git のリポジトリの外にあるか、git が使えません。", "Not in a git repository (or git is unavailable)."))
+    private func finishHistory(token: UUID, inGit: Bool, items: [HistoryItem]) {
+        guard historyToken == token else { return }   // 古い読み込みの結果は、捨てる
+        if items.isEmpty, !inGit {
+            historyPanel.show(message: S.t("git のリポジトリの外にあり、MrkDiff の記録も版もありません。",
+                                           "Not in a git repository, and no MrkDiff records or versions."))
             return
-        }
-        let fmt = DateFormatter()
-        fmt.dateStyle = .medium
-        fmt.timeStyle = .short
-        let items = entries.map { e in
-            HistoryItem(id: e.hash, badge: "git", badgeColor: .systemGreen, title: e.subject,
-                        detail: "\(e.author) · \(fmt.string(from: e.date)) · \(e.shortHash)", date: e.date,
-                        load: { GitHistory.content(of: e, in: root) })
         }
         historyPanel.show(items: items)
         #if DEBUG
@@ -1170,7 +1165,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         //   MRKDIFF_HISTORY_SELECT=1 open -n … 
         if let raw = ProcessInfo.processInfo.environment["MRKDIFF_HISTORY_SELECT"], let i = Int(raw), items.indices.contains(i),
            selectedHistoryID == nil {
-            selectHistory(items[i], older: items.indices.contains(i + 1) ? items[i + 1] : nil)
+            selectHistory(items[i], older: historyPanel.olderItem(at: i))
         }
         #endif
     }
@@ -1714,6 +1709,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             let otherURL = target == .left ? urlB : urlA
             TimeMachineStore.shared.discardRedo(for: otherURL)
             load(a: urlA, b: urlB)
+            refreshHistory(force: true)   // 適用・取り消しの記録が、履歴に増減する
         } catch {
             showWriteError(title: S.mergeWriteFailedTitle, url: url, why: error.localizedDescription)
         }
@@ -1766,6 +1762,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             session.mergeRedo.append(record)
             session.mergeMarks = record.marksBefore
             load(a: urlA, b: urlB)
+            refreshHistory(force: true)   // 適用・取り消しの記録が、履歴に増減する
         } catch {
             showWriteError(title: S.mergeUndoFailedTitle, url: record.url, why: error.localizedDescription)
         }
@@ -1817,6 +1814,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             session.mergeHistory.append(record)
             session.mergeMarks = record.marksAfter
             load(a: urlA, b: urlB)
+            refreshHistory(force: true)   // 適用・取り消しの記録が、履歴に増減する
         } catch {
             showWriteError(title: S.mergeRedoFailedTitle, url: record.url, why: error.localizedDescription)
         }

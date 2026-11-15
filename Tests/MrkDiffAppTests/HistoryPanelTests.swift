@@ -59,3 +59,52 @@ final class HistoryPanelTests: XCTestCase {
         XCTAssertNil(p.selectedID)
     }
 }
+
+@MainActor
+final class HistorySourcesTests: XCTestCase {
+    private func store() throws -> TimeMachineStore { try TimeMachineStore(path: ":memory:") }
+
+    func test_MrkDiffの記録が_適用の後と前つきで並ぶ() throws {
+        _ = NSApplication.shared
+        let s = try store()
+        let url = URL(fileURLWithPath: "/tmp/mrkdiff-history-test.txt")
+        try s.recordMerge(targetURL: url, spotIndex: 2, beforeData: Data("old".utf8), afterData: Data("new".utf8))
+        let items = HistorySources.mergeItems(for: url, store: s)
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items[0].badge, "MrkDiff")
+        XCTAssertTrue(items[0].title.contains("3"), "違い #3（0 始まりの 2）")
+        XCTAssertEqual(items[0].load(), Data("new".utf8))
+        XCTAssertEqual(items[0].before?.load(), Data("old".utf8))
+        XCTAssertTrue(HistorySources.mergeItems(for: URL(fileURLWithPath: "/tmp/other.txt"), store: s).isEmpty, "他のファイルの記録は出ない")
+    }
+
+    func test_出どころをまたいでも_日付の新しい順で_前は同じ出どころから取る() {
+        _ = NSApplication.shared
+        func item(_ id: String, _ badge: String, _ t: TimeInterval, before: Bool = false) -> HistoryItem {
+            HistoryItem(id: id, badge: badge, badgeColor: .systemGreen, title: id, detail: "", date: Date(timeIntervalSince1970: t),
+                        load: { Data(id.utf8) }, before: before ? ("前", { Data("b".utf8) }) : nil)
+        }
+        let merged = HistorySources.merged([[item("g2", "git", 30), item("g1", "git", 10)],
+                                            [item("m1", "MrkDiff", 20, before: true)]])
+        XCTAssertEqual(merged.map(\.id), ["g2", "m1", "g1"])
+        let p = HistoryPanel()
+        p.show(items: merged)
+        XCTAssertEqual(p.olderItem(at: 0)?.id, "g1", "git の前は、間の MrkDiff の記録を飛ばして git の 1 つ古い版")
+        XCTAssertEqual(p.olderItem(at: 1)?.title, "前", "MrkDiff の記録の前は、適用する前の中身")
+        XCTAssertEqual(p.olderItem(at: 1)?.load(), Data("b".utf8))
+        XCTAssertNil(p.olderItem(at: 2), "最初の版には前が無い")
+    }
+
+    func test_取り消し済みの印() throws {
+        _ = NSApplication.shared
+        let s = try store()
+        let url = URL(fileURLWithPath: "/tmp/mrkdiff-history-undone.txt")
+        let id = try s.recordMerge(targetURL: url, spotIndex: 0, beforeData: Data("a".utf8), afterData: Data("b".utf8))
+        try s.setUndone(id: id, undone: true)
+        XCTAssertTrue(HistorySources.mergeItems(for: url, store: s)[0].title.contains(S.t("取り消し済み", "undone")))
+    }
+
+    func test_版が無いファイルでも落ちない() {
+        XCTAssertTrue(HistorySources.versionItems(for: URL(fileURLWithPath: "/nonexistent/file.txt")).isEmpty)
+    }
+}

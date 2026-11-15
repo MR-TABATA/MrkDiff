@@ -11,7 +11,12 @@ struct HistoryItem {
     let date: Date
     /// 版の中身。**重いので、押されたときだけ呼ぶ**（画面を出すときには呼ばない）。
     let load: @Sendable () -> Data?
+    /// この変更の「前」を、出どころが自分で持っているとき（MrkDiff の記録は「適用の前」）。
+    /// 無ければ、同じ出どころの、1 つ古い行が「前」になる。
+    var before: (title: String, load: @Sendable () -> Data?)? = nil
 }
+
+extension HistoryItem: @unchecked Sendable {}   // NSColor は変えない値。load は @Sendable。
 
 /// 右サイドバー：選んだファイルの変更履歴。**行を押すと、その変更の「後」（その版）と「前」（1 つ古い版）を
 /// 比べる**（A ＝ 後、B ＝ 前）。保存済みのファイルは書き換えない、読み取り専用のプレビュー。
@@ -170,7 +175,23 @@ final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     @objc private func rowClicked() {
         let row = tableView.clickedRow
         guard items.indices.contains(row) else { return }
-        onSelect?(items[row], items.indices.contains(row + 1) ? items[row + 1] : nil)
+        onSelect?(items[row], olderItem(at: row))
+    }
+
+    /// `row` の変更の「前」。出どころが持っていればそれ、無ければ**同じ出どころ**の 1 つ古い行
+    /// （git の隣に MrkDiff の記録があっても、前を取り違えない）。最初の版は nil。
+    func olderItem(at row: Int) -> HistoryItem? {
+        guard items.indices.contains(row) else { return nil }
+        let item = items[row]
+        if let b = item.before {
+            return HistoryItem(id: item.id + "~before", badge: item.badge, badgeColor: item.badgeColor,
+                               title: b.title, detail: "", date: item.date, load: b.load)
+        }
+        return items[(row + 1)...].first { $0.badge == item.badge && $0.before == nil }
+    }
+
+    func olderItem(of item: HistoryItem) -> HistoryItem? {
+        items.firstIndex { $0.id == item.id }.flatMap { olderItem(at: $0) }
     }
 
     @objc private func sideChanged() { onSideChange?() }
@@ -192,7 +213,7 @@ final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     // 試験用の読み口。
-    func selectForTesting(_ row: Int) { onSelect?(items[row], items.indices.contains(row + 1) ? items[row + 1] : nil) }
+    func selectForTesting(_ row: Int) { onSelect?(items[row], olderItem(at: row)) }
 }
 
 /// 履歴 1 行の見た目。
