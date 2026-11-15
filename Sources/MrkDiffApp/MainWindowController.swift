@@ -1446,8 +1446,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(openRightInEditor(_:)):
             return mayUse && urlB != nil && canOpenInEditor && current.remoteB == nil && !current.isClipboardB
         case #selector(applyLeftToRight(_:)):
+            if let editor = pane as? TextEditPane { return mayUse && editor.selectedHunk != nil && editor.canApply(into: .right) }
             return mayUse && currentMergeHunk != nil && !current.isClipboardB
         case #selector(applyRightToLeft(_:)):
+            if let editor = pane as? TextEditPane { return mayUse && editor.selectedHunk != nil && editor.canApply(into: .left) }
             return mayUse && currentMergeHunk != nil && !current.isClipboardA
         case #selector(undoMerge(_:)):
             return canUndoMerge
@@ -1641,6 +1643,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func applyRightToLeft(_ sender: Any?) { applyMerge(into: .left) }
 
     private func applyMerge(into target: TextRows.MergeTarget) {
+        // 編集中は、ファイルでなく、画面の本文へ適用する（保存は ⌘S。⌘Z で戻せる）。
+        if let editor = pane as? TextEditPane {
+            guard mayUse, let index = editor.selectedHunk else { NSSound.beep(); return }
+            editor.applyHunk(index, into: target)
+            return
+        }
         guard mayUse, let (rows, index) = currentMergeHunk,
               let urlA, let urlB,
               let result = rows.mergeResult(hunk: index, into: target) else { NSSound.beep(); return }

@@ -180,6 +180,7 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
             map.widthAnchor.constraint(equalToConstant: DiffMapView.width),
         ])
         spine.source = leftText
+        spine.onApply = { [weak self] index, target in _ = self?.applyHunk(index, into: target) }
         map.onJump = { [weak self] row in self?.scrollTo(row: row, centered: true) }
         for (clip, other) in [(leftScroll.contentView, rightScroll.contentView), (rightScroll.contentView, leftScroll.contentView)] {
             NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
@@ -262,6 +263,9 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
         leftNumbers.labels = l.4
         rightNumbers.labels = r.4
         spine.kinds = rows.rows.map(\.kind)
+        spine.hunkRows = rows.hunks.map(\.row)
+        spine.canLeft = leftSource.editable
+        spine.canRight = rightSource.editable
         map.totalRows = rows.rowCount
         map.spans = DiffMapView.spans(from: rows.hunks) { $0 }
         updateMapViewport()
@@ -281,6 +285,7 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
         for (tv, numbers) in [(leftText, leftNumbers), (rightText, rightNumbers)] {
             if tv.refreshStarts() { numbers.labels = []; spine.kinds = [] }
         }
+        spine.hunkRows = []   // 反映するまで、矢印は出さない（違いの番号が入れ替わるため）
         scheduleSettle()
     }
 
@@ -376,6 +381,35 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
         case (nil, let r?): return "\(S.right): \(r)"
         case (let l?, let r?): return l == r ? l : "\(S.left): \(l) / \(S.right): \(r)"
         }
+    }
+
+    // MARK: - 違いの適用（[→][←]）
+
+    /// 選んでいる違い（無ければ nil）。メニューの「右へ適用・左へ適用」が使う。
+    var selectedHunk: Int? { currentSpot }
+
+    /// この向きへ適用できるか（書き込める側だけ）。
+    func canApply(into target: TextRows.MergeTarget) -> Bool {
+        target == .left ? leftSource.editable : rightSource.editable
+    }
+
+    /// 違い `index` を、`target` の側へ適用する。**保存はしない**（画面の本文だけを書き換える）。
+    /// 取り消し・やり直しの履歴に積むので、⌘Z で戻せる。適用できたら true。
+    @discardableResult
+    func applyHunk(_ index: Int, into target: TextRows.MergeTarget) -> Bool {
+        guard canApply(into: target) else { NSSound.beep(); return false }
+        // 入力の反映待ちがあると、違いの番号がずれている。反映だけして、押し直してもらう。
+        if settleTimer?.isValid == true { settle(); NSSound.beep(); return false }
+        guard rows.hunks.indices.contains(index),
+              let result = rows.mergeResult(hunk: index, into: target),
+              let merged = String(data: result.data, encoding: .utf8) else { NSSound.beep(); return false }
+        let old = history[historyIndex]
+        var state = old
+        if target == .left { state.left = merged } else { state.right = merged }
+        guard state != old else { return false }
+        recordHistory(state)
+        apply(state, from: old)
+        return true
     }
 
     // MARK: - 取り消し・やり直し
@@ -701,8 +735,42 @@ final class LineNumberView: NSView {
 final class EditSpineView: NSView {
     weak var source: LineBandTextView?
     var kinds: [TextRows.Kind] = [] { didSet { needsDisplay = true } }
+    /// 違い（`hunks` の添字）ごとの、先頭の行。矢印を、その行に出す。
+    var hunkRows: [Int] = [] { didSet { needsDisplay = true } }
+    var canLeft = false, canRight = false
+    var onApply: ((Int, TextRows.MergeTarget) -> Void)?
 
     override var isFlipped: Bool { true }
+
+    private static func arrow(_ name: String, _ color: NSColor) -> NSImage? {
+        let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .heavy)
+            .applying(.init(paletteColors: [color]))
+        return NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+    }
+
+    /// 矢印の当たり（左が「←」＝左へ適用、右が「→」＝右へ適用）。
+    private func arrowRects(centerY y: CGFloat) -> (left: NSRect, right: NSRect) {
+        (NSRect(x: 1, y: y - 10, width: 18, height: 20), NSRect(x: bounds.width - 19, y: y - 10, width: 18, height: 20))
+    }
+
+    private func visibleHunks() -> [(index: Int, centerY: CGFloat, kind: TextRows.Kind)] {
+        guard let tv = source else { return [] }
+        let firstRows = Dictionary(hunkRows.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        return tv.paragraphs(in: tv.visibleRect).compactMap { (i, r) in
+            guard let h = firstRows[i], kinds.indices.contains(i) else { return nil }
+            return (h, convert(NSPoint(x: 0, y: r.midY), from: tv).y, kinds[i])
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        for h in visibleHunks() {
+            let rects = arrowRects(centerY: h.centerY)
+            if canLeft, rects.left.contains(p) { onApply?(h.index, .left); return }
+            if canRight, rects.right.contains(p) { onApply?(h.index, .right); return }
+        }
+        super.mouseDown(with: event)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.windowBackgroundColor.withAlphaComponent(0.85).setFill()
@@ -732,5 +800,12 @@ final class EditSpineView: NSView {
         NSColor.separatorColor.setFill()
         NSRect(x: 0, y: 0, width: 1, height: bounds.height).fill()
         NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
+        for h in visibleHunks() {
+            let color: NSColor = h.kind == .removed ? .systemRed : h.kind == .added ? .systemGreen
+                : NSColor(calibratedRed: 0.86, green: 0.55, blue: 0.05, alpha: 1)
+            let rects = arrowRects(centerY: h.centerY)
+            if canLeft { Self.arrow("arrow.left", color)?.draw(in: rects.left.insetBy(dx: 1, dy: 3)) }
+            if canRight { Self.arrow("arrow.right", color)?.draw(in: rects.right.insetBy(dx: 1, dy: 3)) }
+        }
     }
 }
