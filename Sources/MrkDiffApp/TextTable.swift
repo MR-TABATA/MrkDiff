@@ -446,9 +446,10 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
 
     // MARK: - 差分の横の [→][←]
 
-    /// 左右表示で、生の中身のときだけ出す（統合表示・整形し直した表示は書き戻せない）。
+    /// 左右表示では、常に出す（左右の境の線と、差分の色の帯）。**矢印だけ**が、生の中身のときだけ
+    /// （統合表示・整形し直した表示・履歴のプレビューは、書き戻せない。矢印は `gutterCell` が出し分ける）。
     private func updateGutterVisibility() {
-        tableView.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(Column.gutter.rawValue))?.isHidden = isUnified || !isMergeable
+        tableView.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(Column.gutter.rawValue))?.isHidden = isUnified
     }
 
     private func gutterCell(row: Int) -> NSView {

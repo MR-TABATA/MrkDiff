@@ -20,14 +20,23 @@ final class MergeGutterTests: XCTestCase {
         t.tableView.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier("gutter"))
     }
 
-    func testColumnIsHiddenUnlessTheContentIsMergeable() {
+    func testSpineIsAlwaysShownSideBySideButArrowsOnlyWhenMergeable() throws {
         _ = NSApplication.shared
         let t = table()
-        XCTAssertEqual(gutterColumn(t)?.isHidden, true, "既定は出さない（整形し直した表示などは書き戻せない）")
+        XCTAssertEqual(gutterColumn(t)?.isHidden, false, "左右の境の線と帯は、書き込めなくても出す（履歴のプレビューなど）")
+        let col = t.tableView.column(withIdentifier: NSUserInterfaceItemIdentifier("gutter"))
+        let row = try XCTUnwrap(t.rows.hunks.first?.row)
+        func arrows() -> Bool {
+            (t.tableView.view(atColumn: col, row: row, makeIfNecessary: true) as? MergeGutterCell)?.subviews.contains { !$0.isHidden } ?? false
+        }
+        XCTAssertFalse(arrows(), "書き込めない表示では、矢印を出さない")
         t.isMergeable = true
-        XCTAssertEqual(gutterColumn(t)?.isHidden, false)
+        XCTAssertTrue(gutterColumn(t)?.isHidden == false)
+        t.tableView.reloadData()
+        XCTAssertTrue(arrows())
         t.isMergeable = false
-        XCTAssertEqual(gutterColumn(t)?.isHidden, true)
+        t.tableView.reloadData()
+        XCTAssertFalse(arrows())
     }
 
     func testArrowsAppearOnlyOnTheFirstRowOfEachHunk() throws {
