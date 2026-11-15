@@ -95,4 +95,63 @@ final class CSVTableTests: XCTestCase {
     func test_引用符の有無だけの違いは同じ() {
         XCTAssertTrue(table("\"a\",b\n", "a,b\n").isIdentical)
     }
+
+    // MARK: - キー列・見出し
+
+    func test_キー列で突き合わせると_並べ替えられていても同じ行は同じ() {
+        let l = parse("id,v\n1,a\n2,b\n3,c\n")
+        let r = parse("id,v\n3,c\n1,a\n2,b\n")
+        XCTAssertFalse(TableRows(left: l, right: r).isIdentical, "行の順で比べると違う")
+        XCTAssertTrue(TableRows(left: l, right: r, key: 0).isIdentical, "キーで比べれば同じ")
+    }
+
+    func test_キー列で_変わったセルと追加_削除が分かる() {
+        let l = parse("id,v\n1,a\n2,b\n3,c\n")
+        let r = parse("id,v\n3,c\n9,new\n1,X\n")
+        let t = TableRows(left: l, right: r, key: 0)
+        XCTAssertEqual(t.removed, 1)                       // 2 が右に無い
+        XCTAssertEqual(t.added, 1)                         // 9 が左に無い
+        XCTAssertEqual(t.changed, 1)                       // 1 の v が変わった
+        let one = t.rows.first { $0.left?.first == "1" }!
+        XCTAssertEqual(one.changedCells, [1])
+        XCTAssertEqual(one.right, ["1", "X"])
+        XCTAssertEqual(t.rows.first { $0.kind == .removed }?.left, ["2", "b"])
+        XCTAssertEqual(t.rows.first { $0.kind == .added }?.right, ["9", "new"])
+    }
+
+    func test_キー列で_右にだけある行は_右で直前の組の後ろに置く() {
+        let l = parse("id\n1\n2\n")
+        let r = parse("id\n1\nX\n2\n")
+        let t = TableRows(left: l, right: r, key: 0)
+        XCTAssertEqual(t.rows.map(\.kind), [.equal, .equal, .added, .equal])
+    }
+
+    func test_キーが重複したら_現れた順に組にする() {
+        let l = parse("k,v\na,1\na,2\n")
+        let r = parse("k,v\na,1\na,2\n")
+        XCTAssertTrue(TableRows(left: l, right: r, key: 0).isIdentical)
+        let r2 = parse("k,v\na,1\n")
+        XCTAssertEqual(TableRows(left: l, right: r2, key: 0).removed, 1)
+    }
+
+    func test_キー列がセルの外でも落ちない() {
+        let t = TableRows(left: parse("a\n"), right: parse("a\nb\n"), key: 5)
+        XCTAssertFalse(t.rows.isEmpty)
+    }
+
+    func test_見出しで列を合わせる_順番違い_足りない列_増えた列() {
+        let l = parse("id,name,city\n1,A,T\n")
+        let r = parse("city,id,extra\nT,1,Z\n")
+        let aligned = CSV.alignColumns(left: l, right: r)
+        XCTAssertEqual(aligned[0], ["id", "", "city", "extra"])
+        XCTAssertEqual(aligned[1], ["1", "", "T", "Z"])
+        // 合わせたあとは、id と city のセルが同じ列になる
+        let t = TableRows(left: l, right: aligned, key: 0)
+        XCTAssertEqual(t.rows.first { $0.left?.first == "1" }?.changedCells, [1, 3])
+    }
+
+    func test_見出しが無ければそのまま() {
+        XCTAssertEqual(CSV.alignColumns(left: [], right: [["a"]]), [["a"]])
+        XCTAssertEqual(CSV.alignColumns(left: [["a"]], right: []), [])
+    }
 }

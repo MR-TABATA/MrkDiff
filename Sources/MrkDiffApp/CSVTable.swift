@@ -66,6 +66,30 @@ enum CSV {
         if rowHasContent { endRow() }   // 末尾に改行が無い最後の行
         return rows
     }
+
+    /// 右の列を、**先頭行（見出し）の名前**で、左の列に合わせる。同じ名前が無い列は、右の端へ回す。
+    /// 左に無い列を持つ右の行・右に無い列は、空のセルになる。見出しが空なら、そのまま返す。
+    static func alignColumns(left: [[String]], right: [[String]]) -> [[String]] {
+        guard let lh = left.first, let rh = right.first else { return right }
+        var target: [Int] = []
+        var used = Set<Int>()
+        var next = lh.count
+        for name in rh {
+            if let k = lh.indices.first(where: { lh[$0] == name && !used.contains($0) }) {
+                target.append(k); used.insert(k)
+            } else {
+                target.append(next); next += 1
+            }
+        }
+        return right.map { row in
+            var out = [String](repeating: "", count: max(next, row.count))
+            for (j, cell) in row.enumerated() {
+                out[j < target.count ? target[j] : next + (j - target.count)] = cell
+            }
+            // 右の端の、空のセルだけが続く部分は、そのまま残す（列数をそろえるのは表の側）。
+            return out
+        }
+    }
 }
 
 /// 表の比較結果。行は、左右をそろえて並べる（片側にしか無い行は、反対側が空）。
@@ -95,8 +119,54 @@ struct TableRows {
     var rowCount: Int { rows.count }
     var isIdentical: Bool { hunks.isEmpty }
 
-    init(left: [[String]], right: [[String]]) {
+    /// `key` が nil なら、行の順に比べる。列の番号（0 始まり）を渡すと、その列の値が同じ行どうしを突き合わせる
+    /// （並べ替えられていても、同じ行として比べる。同じ値が複数あれば、現れた順に組にする）。
+    init(left: [[String]], right: [[String]], key: Int? = nil) {
         columnCount = max(left.map(\.count).max() ?? 0, right.map(\.count).max() ?? 0)
+        if let key { buildKeyed(left, right, key: key) } else { buildOrdered(left, right) }
+        buildHunks()
+    }
+
+    private static func cells(_ a: [String], _ b: [String]) -> Set<Int> {
+        Set((0..<max(a.count, b.count)).filter { ($0 < a.count ? a[$0] : nil) != ($0 < b.count ? b[$0] : nil) })
+    }
+
+    private mutating func buildKeyed(_ left: [[String]], _ right: [[String]], key: Int) {
+        func keyOf(_ row: [String]) -> String { key < row.count ? row[key] : "" }
+        var queues: [String: [Int]] = [:]
+        for (i, row) in left.enumerated() { queues[keyOf(row), default: []].append(i) }
+        var matchOfLeft: [Int: Int] = [:]     // 左の行 → 右の行
+        var matchOfRight: [Int: Int] = [:]
+        for (j, row) in right.enumerated() {
+            let k = keyOf(row)
+            if var q = queues[k], !q.isEmpty {
+                let i = q.removeFirst(); queues[k] = q
+                matchOfLeft[i] = j; matchOfRight[j] = i
+            }
+        }
+        // 右にだけある行は、右で直前に組になった行の、すぐ後ろへ置く（無ければ先頭）。
+        var atStart: [Int] = []
+        var after: [Int: [Int]] = [:]
+        var anchor: Int?
+        for j in right.indices {
+            if let i = matchOfRight[j] { anchor = i }
+            else if let a = anchor { after[a, default: []].append(j) }
+            else { atStart.append(j) }
+        }
+        for j in atStart { appendAdded(right, j) }
+        for i in left.indices {
+            if let j = matchOfLeft[i] {
+                let c = Self.cells(left[i], right[j])
+                rows.append(Row(left: left[i], right: right[j], leftIndex: i, rightIndex: j,
+                                kind: c.isEmpty ? .equal : .changed, changedCells: c))
+            } else {
+                appendRemoved(left, i)
+            }
+            for j in after[i] ?? [] { appendAdded(right, j) }
+        }
+    }
+
+    private mutating func buildOrdered(_ left: [[String]], _ right: [[String]]) {
         let ops = LineDiff.compute(left.map(Self.hash), right.map(Self.hash))
         for op in ops {
             switch op {
@@ -112,13 +182,15 @@ struct TableRows {
             case let .replace(l, lc, r, rc):
                 for k in 0..<min(lc, rc) {
                     let a = left[l + k], b = right[r + k]
-                    let cells = Set((0..<max(a.count, b.count)).filter { ($0 < a.count ? a[$0] : nil) != ($0 < b.count ? b[$0] : nil) })
-                    rows.append(Row(left: a, right: b, leftIndex: l + k, rightIndex: r + k, kind: .changed, changedCells: cells))
+                    rows.append(Row(left: a, right: b, leftIndex: l + k, rightIndex: r + k, kind: .changed, changedCells: Self.cells(a, b)))
                 }
                 if lc > rc { for k in rc..<lc { appendRemoved(left, l + k) } }
                 if rc > lc { for k in lc..<rc { appendAdded(right, r + k) } }
             }
         }
+    }
+
+    private mutating func buildHunks() {
         var start: Int?
         for (i, row) in (rows + [Row(left: nil, right: nil, kind: .equal, changedCells: [])]).enumerated() {
             if row.kind != .equal {

@@ -794,6 +794,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             }
             if raw, !session.editMode, let table = Self.tablePane(session: session, rows: rows, bytes: a + b) {
                 // CSV/TSV は、セルの表で比べる（⌘E でテキストの編集に切り替わる）。
+                // 比べ方（キー列・見出し）を変えたら、要約と違いの一覧を取り直す。
+                table.onChanged = { [weak self, weak table] in
+                    guard let self, let table else { return }
+                    self.spots.titles = table.spotTitles
+                    self.summary.stringValue = table.summary
+                }
                 pane = table
                 sizeA = a; sizeB = b
                 break
@@ -929,7 +935,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let right = CSV.parse(rows.diff.right.data, delimiter: delimiter)
         guard left.count + right.count <= tableRowLimit else { return nil }
         let info = StatusInfo.combine(left: StatusInfo.describe(rows.diff.left.data), right: StatusInfo.describe(rows.diff.right.data))
-        return CSVPane(table: TableRows(left: left, right: right), infoText: info, byteCount: bytes)
+        return CSVPane(left: left, right: right, infoText: info, byteCount: bytes)
     }
 
     // MARK: - 保存・未保存

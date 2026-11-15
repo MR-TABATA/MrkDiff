@@ -19,7 +19,18 @@ final class CSVPane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDeleg
     var view: NSView { container }
     var scrollView: NSScrollView { rightScroll }
 
-    let table: TableRows
+    private(set) var table: TableRows
+    private let leftRaw: [[String]]
+    private let rightRaw: [[String]]
+    /// 突き合わせるキー列（nil なら行の順）。
+    private(set) var keyColumn: Int?
+    /// 先頭行（見出し）の名前で、右の列を左に合わせるか。
+    private(set) var alignHeaders = false
+    /// 比べ方を変えて、比較をやり直したとき（窓が、要約と違いの一覧を取り直す）。
+    var onChanged: (() -> Void)?
+    private let bar = NSView()
+    private let keyPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let alignCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     /// ステータスバーの「文字コード · 改行」。
     let infoText: String
     /// 左右の中身の大きさ（編集モードに入れるかの判断に使う）。
@@ -28,8 +39,10 @@ final class CSVPane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDeleg
     private var currentSpot: Int? { didSet { map.currentSpan = currentSpot } }
     private var widths: [CGFloat] = []
 
-    init(table: TableRows, infoText: String, byteCount: Int) {
-        self.table = table
+    init(left: [[String]], right: [[String]], infoText: String, byteCount: Int) {
+        self.leftRaw = left
+        self.rightRaw = right
+        self.table = TableRows(left: left, right: right)
         self.infoText = infoText
         self.byteCount = byteCount
         super.init()
@@ -51,13 +64,23 @@ final class CSVPane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDeleg
             numbers.table = tv
         }
         layout()
+        buildBar()
         reloadAll()
+        #if DEBUG
+        // 画面の確認用（MRKDIFF_CSV_KEY=列の番号、MRKDIFF_CSV_ALIGN=1）。
+        let env = ProcessInfo.processInfo.environment
+        if env["MRKDIFF_CSV_KEY"] != nil || env["MRKDIFF_CSV_ALIGN"] == "1" {
+            setCompare(key: env["MRKDIFF_CSV_KEY"].flatMap(Int.init), alignHeaders: env["MRKDIFF_CSV_ALIGN"] == "1")
+        }
+        #endif
         NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.reloadAll() }
         }
     }
 
     private func layout() {
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(bar)
         for v in [leftNumbers, leftScroll, spine, rightNumbers, rightScroll, map] {
             v.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(v)
@@ -65,27 +88,31 @@ final class CSVPane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDeleg
         let numberW = LineNumberView.width
         NSLayoutConstraint.activate([
             leftNumbers.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            leftNumbers.topAnchor.constraint(equalTo: container.topAnchor),
+            bar.topAnchor.constraint(equalTo: container.topAnchor),
+            bar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            bar.heightAnchor.constraint(equalToConstant: 28),
+            leftNumbers.topAnchor.constraint(equalTo: bar.bottomAnchor),
             leftNumbers.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             leftNumbers.widthAnchor.constraint(equalToConstant: numberW),
             leftScroll.leadingAnchor.constraint(equalTo: leftNumbers.trailingAnchor),
-            leftScroll.topAnchor.constraint(equalTo: container.topAnchor),
+            leftScroll.topAnchor.constraint(equalTo: bar.bottomAnchor),
             leftScroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             spine.leadingAnchor.constraint(equalTo: leftScroll.trailingAnchor),
-            spine.topAnchor.constraint(equalTo: container.topAnchor),
+            spine.topAnchor.constraint(equalTo: bar.bottomAnchor),
             spine.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             spine.widthAnchor.constraint(equalToConstant: MergeGutterCell.width),
             rightNumbers.leadingAnchor.constraint(equalTo: spine.trailingAnchor),
-            rightNumbers.topAnchor.constraint(equalTo: container.topAnchor),
+            rightNumbers.topAnchor.constraint(equalTo: bar.bottomAnchor),
             rightNumbers.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             rightNumbers.widthAnchor.constraint(equalToConstant: numberW),
             rightScroll.leadingAnchor.constraint(equalTo: rightNumbers.trailingAnchor),
-            rightScroll.topAnchor.constraint(equalTo: container.topAnchor),
+            rightScroll.topAnchor.constraint(equalTo: bar.bottomAnchor),
             rightScroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             rightScroll.widthAnchor.constraint(equalTo: leftScroll.widthAnchor),
             map.leadingAnchor.constraint(equalTo: rightScroll.trailingAnchor),
             map.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            map.topAnchor.constraint(equalTo: container.topAnchor),
+            map.topAnchor.constraint(equalTo: bar.bottomAnchor),
             map.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             map.widthAnchor.constraint(equalToConstant: DiffMapView.width),
         ])
@@ -111,6 +138,76 @@ final class CSVPane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDeleg
         leftNumbers.needsDisplay = true
         rightNumbers.needsDisplay = true
         updateMapViewport()
+    }
+
+    // MARK: - 比べ方のバー
+
+    private func buildBar() {
+        let keyLabel = NSTextField(labelWithString: S.t("キー列", "Key column"))
+        keyLabel.font = .systemFont(ofSize: 11)
+        keyLabel.textColor = .secondaryLabelColor
+        keyPopup.controlSize = .small
+        keyPopup.font = .systemFont(ofSize: 11)
+        keyPopup.target = self
+        keyPopup.action = #selector(keyChanged(_:))
+        keyPopup.toolTip = S.t("同じ値の行どうしを突き合わせる（並べ替えられていても、同じ行として比べる）",
+                               "Match rows by this column's value (even if rows were reordered)")
+        alignCheck.title = S.t("見出しで列を合わせる", "Match columns by header")
+        alignCheck.controlSize = .small
+        alignCheck.font = .systemFont(ofSize: 11)
+        alignCheck.target = self
+        alignCheck.action = #selector(alignChanged(_:))
+        alignCheck.toolTip = S.t("先頭行の名前が同じ列どうしを、同じ列として比べる（列の順番や増減があっても）",
+                                 "Compare columns with the same first-row name (even if column order differs)")
+        let stack = NSStackView(views: [keyLabel, keyPopup, alignCheck])
+        stack.orientation = .horizontal
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        bar.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: LineNumberView.width + 6),
+            stack.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+        ])
+        refreshKeyMenu()
+    }
+
+    /// キー列の候補は、左の先頭行（見出し）の名前。空なら列の記号（A, B, …）。
+    private func refreshKeyMenu() {
+        keyPopup.removeAllItems()
+        keyPopup.addItem(withTitle: S.t("なし（行の順）", "None (row order)"))
+        let header = leftRaw.first ?? []
+        for c in 0..<max(table.columnCount, 1) {
+            let name = c < header.count && !header[c].isEmpty ? header[c] : Self.columnLetter(c)
+            keyPopup.addItem(withTitle: name)
+        }
+        keyPopup.selectItem(at: (keyColumn ?? -1) + 1)
+    }
+
+    static func columnLetter(_ c: Int) -> String {
+        var n = c, s = ""
+        repeat { s = String(UnicodeScalar(UInt8(65 + n % 26))) + s; n = n / 26 - 1 } while n >= 0
+        return s
+    }
+
+    @objc private func keyChanged(_ sender: NSPopUpButton) {
+        setCompare(key: sender.indexOfSelectedItem == 0 ? nil : sender.indexOfSelectedItem - 1, alignHeaders: alignHeaders)
+    }
+
+    @objc private func alignChanged(_ sender: NSButton) {
+        setCompare(key: keyColumn, alignHeaders: sender.state == .on)
+    }
+
+    /// 比べ方を変えて、比較をやり直す。
+    func setCompare(key: Int?, alignHeaders: Bool) {
+        keyColumn = key
+        self.alignHeaders = alignHeaders
+        let right = alignHeaders ? CSV.alignColumns(left: leftRaw, right: rightRaw) : rightRaw
+        table = TableRows(left: leftRaw, right: right, key: key)
+        currentSpot = nil
+        alignCheck.state = alignHeaders ? .on : .off
+        refreshKeyMenu()
+        reloadAll()
+        onChanged?()
     }
 
     // MARK: - 組み立て
