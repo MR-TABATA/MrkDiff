@@ -1048,6 +1048,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         do {
             try merge.dataToSave().write(to: url, options: .atomic)
             merge.didSave()
+            refreshHistory(force: true)   // 書き出し先が決まった（変わった）ので、履歴を読み直す
         } catch {
             showWriteError(title: S.mergeWriteFailedTitle, url: url, why: error.localizedDescription)
             return false
@@ -1217,10 +1218,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func refreshHistory(force: Bool = false) {
         guard !historyPanel.isHidden else { return }
         let session = current
-        historyPanel.setFiles(left: session.urlA?.lastPathComponent, right: session.urlB?.lastPathComponent,
-                              sameFile: session.urlA != nil && session.urlA == session.urlB)
+        // 3-way マージでは、履歴は「結果を書き出す先」のファイルのもの（自分・元・相手は、git mergetool では一時ファイル）。
+        let target: URL? = (session.pane as? Merge3Pane).map { $0.outputURL ?? session.urlA } ?? nil
+        let histA = target ?? session.urlA
+        let histB = target ?? session.urlB
+        historyPanel.setFiles(left: histA?.lastPathComponent, right: histB?.lastPathComponent,
+                              sameFile: histA != nil && histA == histB)
         let left = historyPanel.forLeft   // 同じファイルのときは、どちらでも同じ
-        let url = left ? session.urlA : session.urlB
+        let url = left ? histA : histB
         let remote = left ? session.remoteA : session.remoteB
         let clip = left ? session.isClipboardA : session.isClipboardB
         guard session.pane != nil else {
