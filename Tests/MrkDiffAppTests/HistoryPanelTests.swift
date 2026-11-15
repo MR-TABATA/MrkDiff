@@ -6,7 +6,7 @@ import AppKit
 final class HistoryPanelTests: XCTestCase {
 
     private func item(_ title: String, data: Data? = Data("x".utf8)) -> HistoryItem {
-        HistoryItem(badge: "git", badgeColor: .systemGreen, title: title, detail: "d", date: Date(), load: { data })
+        HistoryItem(id: UUID().uuidString, badge: "git", badgeColor: .systemGreen, title: title, detail: "d", date: Date(), load: { data })
     }
 
     func testShowingItemsAndMessages() {
@@ -36,7 +36,7 @@ final class HistoryPanelTests: XCTestCase {
         // 画面に出すだけでは、版の中身を読まない（押されたときだけ）。
         _ = NSApplication.shared
         var loaded = 0
-        let counting = HistoryItem(badge: "git", badgeColor: .systemGreen, title: "t", detail: "d", date: Date(),
+        let counting = HistoryItem(id: UUID().uuidString, badge: "git", badgeColor: .systemGreen, title: "t", detail: "d", date: Date(),
                                    load: { loaded += 1; return nil })
         let p = HistoryPanel()
         p.show(items: [counting])
@@ -46,5 +46,29 @@ final class HistoryPanelTests: XCTestCase {
     func testDefaultSideIsRight() {
         _ = NSApplication.shared
         XCTAssertFalse(HistoryPanel().forLeft, "既定は右のファイルの履歴")
+    }
+
+    func testPicksAreKeptPerSideAndToggleOff() {
+        // A を選び、続けて B を選んでも、A は残る（A と B は、それぞれ覚える）。
+        var a: String? = nil, b: String? = nil
+        a = HistoryPicks.toggled(current: a, pressed: "x")
+        b = HistoryPicks.toggled(current: b, pressed: "y")
+        XCTAssertEqual(a, "x"); XCTAssertEqual(b, "y")
+        a = HistoryPicks.toggled(current: a, pressed: "z")      // 別の行を A にすると、A だけ替わる
+        XCTAssertEqual(a, "z"); XCTAssertEqual(b, "y")
+        a = HistoryPicks.toggled(current: a, pressed: "z")      // 同じ行をもう一度 → 外れる
+        XCTAssertNil(a); XCTAssertEqual(b, "y")
+    }
+
+    func testPanelRemembersWhichRowsAreChosen() {
+        _ = NSApplication.shared
+        let p = HistoryPanel()
+        p.show(items: [item("one"), item("two")])
+        let ids = p.items.map(\.id)
+        p.setPicked(a: ids[0], b: ids[1])
+        XCTAssertEqual(p.pickedA, ids[0])
+        XCTAssertEqual(p.pickedB, ids[1])
+        p.setPicked(a: nil, b: nil)
+        XCTAssertNil(p.pickedA)
     }
 }

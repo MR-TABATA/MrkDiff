@@ -2,6 +2,8 @@ import AppKit
 
 /// 履歴の 1 行。出どころ（git・記録・版）が違っても、同じ形で並べる。
 struct HistoryItem {
+    /// 同じ版を見分ける印（git ならハッシュ）。A / B の選択を覚えるのに使う。
+    let id: String
     let badge: String          // 出どころの印（"git" など）
     let badgeColor: NSColor
     let title: String
@@ -9,6 +11,11 @@ struct HistoryItem {
     let date: Date
     /// 版の中身。**重いので、押されたときだけ呼ぶ**（画面を出すときには呼ばない）。
     let load: @Sendable () -> Data?
+}
+
+/// A / B の選択の規則。同じ行をもう一度押すと外れ、別の行を押すと、その側だけ替わる（反対側は残る）。
+enum HistoryPicks {
+    static func toggled(current: String?, pressed id: String) -> String? { current == id ? nil : id }
 }
 
 /// 右サイドバー：選んだファイルの変更履歴。各行の A / B で、その版を左／右に置いて、もう片側の
@@ -27,6 +34,15 @@ final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let scroll = NSScrollView()
 
     private(set) var items: [HistoryItem] = []
+    /// A（左）と B（右）に選んでいる版。行の A / B に色をつける。
+    private(set) var pickedA: String?
+    private(set) var pickedB: String?
+
+    func setPicked(a: String?, b: String?) {
+        guard (a, b) != (pickedA, pickedB) else { return }
+        pickedA = a; pickedB = b
+        tableView.reloadData()
+    }
     /// 履歴を出す対象のファイル（左 = true）。
     var forLeft: Bool { side.selectedSegment == 0 }
     var onSideChange: (() -> Void)?
@@ -149,7 +165,7 @@ final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
             let c = HistoryRowView(); c.identifier = id; return c
         }()
         let item = items[row]
-        cell.configure(item)
+        cell.configure(item, pickedA: item.id == pickedA, pickedB: item.id == pickedB)
         cell.onPick = { [weak self] left in self?.onPick?(item, left) }
         return cell
     }
@@ -221,13 +237,26 @@ final class HistoryRowView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
 
-    func configure(_ item: HistoryItem) {
+    func configure(_ item: HistoryItem, pickedA: Bool, pickedB: Bool) {
+        style(a, on: pickedA)
+        style(b, on: pickedB)
         badge.stringValue = " \(item.badge) "
         badge.textColor = item.badgeColor
         badge.layer?.backgroundColor = item.badgeColor.withAlphaComponent(0.15).cgColor
         title.stringValue = item.title
         detail.stringValue = item.detail
         toolTip = item.title
+    }
+
+    /// 選んでいる A / B は、アクセント色で塗る。
+    private func style(_ button: NSButton, on: Bool) {
+        button.wantsLayer = true
+        button.isBordered = !on ? true : false
+        button.layer?.cornerRadius = 4
+        button.layer?.backgroundColor = on ? NSColor.controlAccentColor.cgColor : nil
+        button.attributedTitle = NSAttributedString(string: button.title, attributes: [
+            .foregroundColor: on ? NSColor.white : NSColor.labelColor,
+            .font: NSFont.systemFont(ofSize: 11, weight: .semibold)])
     }
 
     @objc private func tapA() { onPick?(true) }
