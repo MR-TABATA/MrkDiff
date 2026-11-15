@@ -34,11 +34,27 @@ enum GitConfigTool {
     }
 
     /// 自分を `merge.tool` として登録する。終了コードを信用させる（`trustExitCode`）。
+    /// 途中で失敗したら、書いた設定を**元に戻す**（`trustExitCode` だけ書けないと、git は MrkDiff を呼ぶのに、
+    /// 終了コードを信用せず、競合マーカーが残ったファイルを、解消済みにしかねない）。元の `merge.tool` も戻す。
+    /// `check` は git の実行（試験で差し替える）。
     @discardableResult
-    static func registerMerge(executablePath: String) -> Bool {
-        guard runChecked(["config", "--global", "merge.tool", toolName]),
-              runChecked(["config", "--global", "mergetool.\(toolName).cmd", mergeCommandString(executablePath: executablePath)]) else { return false }
-        return runChecked(["config", "--global", "mergetool.\(toolName).trustExitCode", "true"])
+    static func registerMerge(executablePath: String,
+                              current: () -> String? = { currentMergeTool() },
+                              check: ([String]) -> Bool = { runChecked($0) }) -> Bool {
+        let previous = current()
+        let steps = [["config", "--global", "merge.tool", toolName],
+                     ["config", "--global", "mergetool.\(toolName).cmd", mergeCommandString(executablePath: executablePath)],
+                     ["config", "--global", "mergetool.\(toolName).trustExitCode", "true"]]
+        for step in steps where !check(step) {
+            _ = check(["config", "--global", "--remove-section", "mergetool.\(toolName)"])
+            if let previous, previous != toolName {
+                _ = check(["config", "--global", "merge.tool", previous])      // 上書きしかけた、元のツール
+            } else {
+                _ = check(["config", "--global", "--unset", "merge.tool"])
+            }
+            return false
+        }
+        return true
     }
 
     /// 自分の登録を外す。**自分が登録していたときだけ** `merge.tool` を消す。

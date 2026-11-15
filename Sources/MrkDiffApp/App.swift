@@ -77,8 +77,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
             // git mergetool（--wait）で開けなかったら、解消していないので、終了コード 1 で終わる
             // （`trustExitCode` のもとでは、0 で終わると、競合マーカー入りのファイルが解消済みにされる）。
             if waiting, !opened { exit(1) }
-        } else if CommandLine.arguments.contains("--merge3"), CommandLine.arguments.contains("--wait") {
-            exit(1)   // 引数が足りない
+        } else if CommandLine.arguments.contains("--merge3") {
+            // 引数が足りない。黙って通常起動しない（何も開かない理由が、分からなくなる）。
+            let usage = "MrkDiff: --merge3 には、自分・共通の元・相手の 3 つのファイル（と、結果の書き出し先）が要ります。"
+                + " / --merge3 needs three files: mine, base, theirs (and optionally the output)."
+            FileHandle.standardError.write(Data((usage + "\n").utf8))
+            if CommandLine.arguments.contains("--wait") { exit(1) }   // git mergetool：解消していない
+            let alert = NSAlert()
+            alert.messageText = S.t("3-way マージを開けません", "Cannot open the 3-way merge")
+            alert.informativeText = S.t("自分・共通の元・相手の、3 つのファイルを指定してください。", "Specify three files: mine, base and theirs.")
+            alert.runModal()
+            newWindow()
         } else if args.count == 2 {
             // `MrkDiff a.txt host:/path/a.txt` のように、ssh 先も渡せる（CLI の `mrdiff` と同じ書き方）。
             let sides = args.map { arg -> Endpoint in
@@ -103,12 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
     /// 終わる前に、未保存の編集を確かめる（保存する・しない・やめる）。
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // 全部の窓の確認が済んでから、「保存しない」の後始末をする（途中で「やめる」なら、何も捨てない）。
-        var discards: [() -> Void] = []
-        for window in windows {
-            guard window.confirmCanClose(collecting: &discards) else { return .terminateCancel }
-        }
-        discards.forEach { $0() }
-        return .terminateNow
+        CloseCoordinator.run(windows) { window, discards in window.confirmCanClose(collecting: &discards) }
+            ? .terminateNow : .terminateCancel
     }
 
     func applicationWillTerminate(_ notification: Notification) {

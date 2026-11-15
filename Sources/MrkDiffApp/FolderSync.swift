@@ -61,9 +61,14 @@ enum FolderSync {
         try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
         if fm.fileExists(atPath: dst.path) {
             let tmp = dst.deletingLastPathComponent().appendingPathComponent(".mrkdiff-\(UUID().uuidString).tmp")
-            try fm.copyItem(at: src, to: tmp)
-            do { _ = try fm.replaceItemAt(dst, withItemAt: tmp) }
-            catch { try? fm.removeItem(at: tmp); throw error }
+            // 複製の途中で失敗しても、置き換えに失敗しても、一時ファイルを残さない（残ると、次の比較で「片方だけ」の行になる）。
+            do {
+                try fm.copyItem(at: src, to: tmp)
+                _ = try fm.replaceItemAt(dst, withItemAt: tmp)
+            } catch {
+                try? fm.removeItem(at: tmp)
+                throw error
+            }
         } else {
             try fm.copyItem(at: src, to: dst)
         }

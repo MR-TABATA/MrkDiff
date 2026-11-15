@@ -46,7 +46,13 @@ enum GitHistory {
 
     /// git を実行して、標準出力を返す。失敗（終了コード 0 以外・起動できない）は nil。
     static func run(_ args: [String], in directory: URL, git: URL? = locate(), timeout: TimeInterval = 15) -> Data? {
-        guard let git else { return nil }
+        runDetailed(args, in: directory, git: git, timeout: timeout).data
+    }
+
+    /// `run` と同じ。失敗したときは、**理由**（標準エラーの先頭、時間切れ、起動できない）も返す。
+    static func runDetailed(_ args: [String], in directory: URL, git: URL? = locate(),
+                            timeout: TimeInterval = 15) -> (data: Data?, failure: String?) {
+        guard let git else { return (nil, "git が見つかりません") }
         let p = Process()
         p.executableURL = git
         p.arguments = ["-c", "core.quotepath=false", "-c", "core.pager=cat"] + args
@@ -61,21 +67,30 @@ enum GitHistory {
         env["LC_ALL"] = "C"
         p.environment = env
         let out = Pipe()
+        let err = Pipe()
         p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
+        p.standardError = err     // 失敗の理由（所有者の検査・壊れたリポジトリなど）を、画面に出せるように読む
         p.standardInput = FileHandle.nullDevice
-        do { try p.run() } catch { return nil }
-        // 出力が大きいと、読まないとパイプが詰まる。読みながら待つ。
-        var data = Data()
-        let reader = DispatchQueue(label: "mrkdiff.git.read")
+        do { try p.run() } catch { return (nil, "git を起動できません: \(error.localizedDescription)") }
+        // 出力が大きいと、読まないとパイプが詰まる。標準出力も標準エラーも、読みながら待つ。
+        var data = Data(), errData = Data()
+        let reader = DispatchQueue(label: "mrkdiff.git.read", attributes: .concurrent)
         let group = DispatchGroup()
         group.enter()
         reader.async { data = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+        group.enter()
+        reader.async { errData = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
         let deadline = Date().addingTimeInterval(timeout)
         while p.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
-        if p.isRunning { p.terminate(); _ = group.wait(timeout: .now() + 1); return nil }
+        if p.isRunning {
+            p.terminate()
+            _ = group.wait(timeout: .now() + 1)
+            return (nil, "時間切れ（\(Int(max(1, timeout.rounded(.up)))) 秒）")
+        }
         group.wait()
-        return p.terminationStatus == 0 ? data : nil
+        if p.terminationStatus == 0 { return (data, nil) }
+        let first = String(decoding: errData, as: UTF8.self).split(separator: "\n").first.map(String.init) ?? ""
+        return (nil, first.isEmpty ? "git が終了コード \(p.terminationStatus) で終わりました" : String(first.prefix(200)))
     }
 
     /// そのファイルが入っているリポジトリの根（無ければ nil）。
@@ -95,16 +110,24 @@ enum GitHistory {
     /// （「履歴が無い」と「読めなかった」を、区別するため）。
     /// `--cc` は、**競合を解消したマージコミット**（両方の親と違う内容）を拾うため。無いと、いちばん知りたい版が落ちる。
     static func entriesChecked(for file: URL, limit: Int = 200, git: URL? = locate()) -> [Entry]? {
+        try? entriesResult(for: file, limit: limit, git: git).get()
+    }
+
+    struct Failure: Error, Equatable { let reason: String }
+
+    /// `entriesChecked` と同じ。失敗したときは、**理由つき**で返す（画面に「なぜ読めなかったか」を出すため）。
+    static func entriesResult(for file: URL, limit: Int = 200, git: URL? = locate()) -> Result<[Entry], Failure> {
         let dir = file.deletingLastPathComponent()
         let args = ["log", "--follow", "--name-only", "--cc", "-n", String(limit),
                     "--format=%x1e%H%x1f%an%x1f%aI%x1f%s", "--", file.lastPathComponent]
-        guard let git else { return nil }
-        guard let data = run(args, in: dir, git: git), let text = String(data: data, encoding: .utf8) else {
+        guard let git else { return .failure(Failure(reason: "git が見つかりません")) }
+        let result = runDetailed(args, in: dir, git: git)
+        guard let data = result.data, let text = String(data: data, encoding: .utf8) else {
             // コミットが 1 つも無いリポジトリでは、log が失敗する。それは「履歴なし」で、「読めなかった」ではない。
-            if repoRoot(for: file, git: git) != nil, run(["rev-parse", "--verify", "-q", "HEAD"], in: dir, git: git) == nil { return [] }
-            return nil
+            if repoRoot(for: file, git: git) != nil, run(["rev-parse", "--verify", "-q", "HEAD"], in: dir, git: git) == nil { return .success([]) }
+            return .failure(Failure(reason: result.failure ?? "出力を読めません"))
         }
-        return parse(text)
+        return .success(parse(text))
     }
 
     /// 版の中身。

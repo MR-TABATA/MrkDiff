@@ -102,7 +102,10 @@ final class Merge3PaneTests: XCTestCase {
         let m = dir.appendingPathComponent("mine.txt"), t = dir.appendingPathComponent("theirs.txt")
         try Data("alpha\nshared\n".utf8).write(to: m); try Data("beta\nshared\n".utf8).write(to: t)
         let none = dir.appendingPathComponent("no-such-base.txt")     // git は、存在しないパスを渡す
-        let p = try Merge3Pane.load(mine: m, base: none, theirs: t, output: nil).get()
+        // 許すのは git mergetool（--wait）のときだけ。それ以外では、打ち間違いを、黙って「両方が足した」にしない。
+        guard case .failure(let e) = Merge3Pane.load(mine: m, base: none, theirs: t, output: nil) else { return XCTFail("許してはいけない") }
+        XCTAssertEqual(e, .unreadable("no-such-base.txt"))
+        let p = try Merge3Pane.load(mine: m, base: none, theirs: t, output: nil, allowMissingBase: true).get()
         XCTAssertEqual(p.merge.base, [])
         XCTAssertEqual(p.merge.conflictCount, 1)
         XCTAssertTrue(p.resolve(chunk: p.merge.conflictChunks[0], as: .both))
@@ -114,19 +117,22 @@ final class Merge3PaneTests: XCTestCase {
     func test_終了コード_競合を残さず保存できていれば0_そうでなければ1() throws {
         let out = dir.appendingPathComponent("out.txt")
         let p = try pane(base, "a\nX\nc\nd\ne\n", "a\nY\nc\nd\ne\n", output: out)
+        func save() { try? p.dataToSave().write(to: out); p.didSave() }
         XCTAssertEqual(p.exitStatus, 1, "まだ保存していない")
-        p.didSave()                                        // 競合を残したまま保存
+        save()                                             // 競合を残したまま保存
         XCTAssertEqual(p.exitStatus, 1, "競合が残っている")
         XCTAssertTrue(p.resolve(chunk: p.merge.conflictChunks[0], as: .mine))
         XCTAssertEqual(p.exitStatus, 1, "解決したが、保存していない")
-        p.didSave()
+        save()
         XCTAssertEqual(p.exitStatus, 0)
         p.resultViewForTesting.insertText("z", replacementRange: NSRange(location: 0, length: 0))
         XCTAssertEqual(p.exitStatus, 1, "保存したあとに、また変えた")
     }
 
     func test_保存しないと答えても_前に保存済みなら0のまま() throws {
-        let p = try pane(base, "a\nB\nc\nd\ne\n", "a\nb\nc\nd\ne\n", output: dir.appendingPathComponent("o.txt"))
+        let out = dir.appendingPathComponent("o.txt")
+        let p = try pane(base, "a\nB\nc\nd\ne\n", "a\nb\nc\nd\ne\n", output: out)
+        try p.dataToSave().write(to: out)
         p.didSave()
         XCTAssertEqual(p.exitStatus, 0)
         p.resultViewForTesting.insertText("z", replacementRange: NSRange(location: 0, length: 0))

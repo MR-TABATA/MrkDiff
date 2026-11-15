@@ -373,7 +373,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         // 新しく作るだけなら、確認は要らない。ただし、**書く時点で、相手に実在する**なら確認する
         // （一覧を作ったあとに、現れたファイルを、黙って上書きしない）。
         let existsNow = (try? FolderSync.resolve(root: to, relative: path)).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
-        guard status == .changed || existsNow else { run(); return }
+        guard Self.needsOverwriteConfirmation(status: status, destinationExists: existsNow) else { run(); return }
         let side = toRight ? S.t("右", "right") : S.t("左", "left")
         confirm(S.t("\(side)のファイルを上書きしますか？", "Overwrite the \(side) file?"),
                 detail: S.t("「\(path)」を、もう片方の内容で置き換えます。上書きした内容は、元に戻せません。",
@@ -381,9 +381,18 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
                 button: S.t("上書き", "Overwrite"), then: run)
     }
 
+    /// 上書きの確認を出すか。一覧の状態が「違う」なら出す。さらに、**書く時点で相手に実在する**なら、
+    /// 状態に関わらず出す（一覧を作ったあとに現れたファイルを、黙って上書きしない）。
+    static func needsOverwriteConfirmation(status: TreeDiff.Status, destinationExists: Bool) -> Bool {
+        status == .changed || destinationExists
+    }
+
+    /// ゴミ箱へ移す対象は、その行がある側だけ（左だけなら左、それ以外は右）。
+    static func trashesLeft(status: TreeDiff.Status) -> Bool { status == .onlyLeft }
+
     private func trash(_ path: String, status: TreeDiff.Status) {
         guard let (left, right) = syncRoots else { return }
-        let root = status == .onlyLeft ? left : right
+        let root = Self.trashesLeft(status: status) ? left : right
         confirm(S.t("ゴミ箱へ移しますか？", "Move to Trash?"),
                 detail: S.t("「\(path)」をゴミ箱へ移します（Finder から戻せます）。", "“\(path)” will be moved to the Trash (you can restore it from Finder)."),
                 button: S.t("ゴミ箱へ移す", "Move to Trash")) { [weak self] in

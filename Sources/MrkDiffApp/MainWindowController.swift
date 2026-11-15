@@ -322,7 +322,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @discardableResult
     func openMerge3(mine: URL, base: URL, theirs: URL, output: URL?, waitForExit: Bool = false) -> Bool {
         guard mayUse else { NSSound.beep(); return false }
-        switch Merge3Pane.load(mine: mine, base: base, theirs: theirs, output: output) {
+        switch Merge3Pane.load(mine: mine, base: base, theirs: theirs, output: output, allowMissingBase: waitForExit) {
         case .failure(let error):
             FileHandle.standardError.write(Data(("MrkDiff: " + error.message + "\n").utf8))
             #if DEBUG
@@ -995,10 +995,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 左右とも CSV か TSV（同じ区切り）のとき、セルの表で比べる画面を作る。
     private static func tablePane(session: Session, rows: TextRows, bytes: Int) -> CSVPane? {
-        guard bytes <= tableByteLimit, !session.hasRemote, let ua = session.urlA, let ub = session.urlB,
-              let delimiter = CSV.delimiter(forExtension: ua.pathExtension),
-              delimiter == CSV.delimiter(forExtension: ub.pathExtension),
-              CSV.isValidUTF8(rows.diff.left.data), CSV.isValidUTF8(rows.diff.right.data) else { return nil }
+        guard !session.hasRemote, let ua = session.urlA, let ub = session.urlB,
+              let delimiter = CSV.tableDelimiter(extA: ua.pathExtension, extB: ub.pathExtension,
+                                                 dataA: rows.diff.left.data, dataB: rows.diff.right.data,
+                                                 byteLimit: tableByteLimit) else { return nil }
         let left = CSV.parse(rows.diff.left.data, delimiter: delimiter)
         let right = CSV.parse(rows.diff.right.data, delimiter: delimiter)
         guard left.count + right.count <= tableRowLimit else { return nil }
@@ -1017,9 +1017,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             let resolution: Merge3.Resolution? = ["mine": .mine, "theirs": .theirs, "both": .both, "base": .base][mode]
             if let resolution {
                 for chunk in merge.merge.conflictChunks { merge.resolve(chunk: chunk, as: resolution) }
-                if let url = merge.outputURL {
-                    try? merge.dataToSave().write(to: url, options: .atomic)
-                    merge.didSave()
+                if let url = merge.outputURL, (try? merge.dataToSave().write(to: url, options: .atomic)) != nil {
+                    merge.didSave()   // 書けたときだけ、保存した扱いにする
                 }
             } else {
                 merge.discardChanges()
@@ -1148,18 +1147,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 窓を閉じる・アプリを終わる前に、全タブの未保存を確かめる。
     func confirmCanClose() -> Bool {
-        var discards: [() -> Void] = []
-        guard confirmCanClose(collecting: &discards) else { return false }
-        discards.forEach { $0() }
-        return true
+        CloseCoordinator.run([self]) { window, discards in window.confirmCanClose(collecting: &discards) }
     }
 
     /// 確認だけ行い、「保存しない」の後始末は `discards` に溜める（実行は、全部の窓が進んでよいと答えたあと）。
     func confirmCanClose(collecting discards: inout [() -> Void]) -> Bool {
-        var mine: [() -> Void] = []
-        let ok = sessions.allSatisfy { resolveUnsaved($0) { mine.append($0) } }
-        if ok { discards += mine }
-        return ok
+        CloseCoordinator.collect(sessions, into: &discards) { session, mine in
+            resolveUnsaved(session) { mine.append($0) }
+        }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { confirmCanClose() }
@@ -1322,19 +1317,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         historyToken = token
         Task.detached(priority: .utility) { [weak self] in
             let root = GitHistory.repoRoot(for: url)
-            let checked = root == nil ? [] : GitHistory.entriesChecked(for: url)
-            let git = root.map { HistorySources.gitItems(root: $0, entries: checked ?? []) } ?? []
+            let checked: Result<[GitHistory.Entry], GitHistory.Failure> = root == nil ? .success([]) : GitHistory.entriesResult(for: url)
+            let entries = (try? checked.get()) ?? []
+            var failure: String?
+            if case .failure(let f) = checked { failure = f.reason }
+            let git = root.map { HistorySources.gitItems(root: $0, entries: entries) } ?? []
             let items = HistorySources.merged([git, HistorySources.mergeItems(for: url, store: .shared),
                                                HistorySources.versionItems(for: url)])
-            await self?.finishHistory(token: token, inGit: root != nil, gitFailed: checked == nil, items: items)
+            await self?.finishHistory(token: token, inGit: root != nil, gitFailure: failure, items: items)
         }
     }
 
-    private func finishHistory(token: UUID, inGit: Bool, gitFailed: Bool = false, items: [HistoryItem]) {
+    private func finishHistory(token: UUID, inGit: Bool, gitFailure: String? = nil, items: [HistoryItem]) {
         guard historyToken == token else { return }   // 古い読み込みの結果は、捨てる
-        if items.isEmpty, gitFailed {
-            // 「履歴が無い」と「読めなかった」を、混ぜない。
-            historyPanel.show(message: S.t("git の履歴を読めませんでした（時間切れ、または git のエラー）。", "Could not read the git history (timed out, or a git error)."))
+        if items.isEmpty, let gitFailure {
+            // 「履歴が無い」と「読めなかった」を、混ぜない。理由も出す（所有者の検査・時間切れなど）。
+            historyPanel.show(message: S.t("git の履歴を読めませんでした: \(gitFailure)", "Could not read the git history: \(gitFailure)"))
             return
         }
         if items.isEmpty, !inGit {

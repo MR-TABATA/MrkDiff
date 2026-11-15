@@ -1,0 +1,408 @@
+import XCTest
+import AppKit
+import MrDiffCore
+@testable import MrkDiffApp
+
+/// MCR のレビュー（潜在バグ・例外処理・パフォーマンス・テストの抜け）への対応のテスト。
+@MainActor
+final class Merge3ReviewTests: XCTestCase {
+    private var dir: URL!
+    override func setUpWithError() throws {
+        _ = NSApplication.shared
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("mrkdiff-mcr-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+    override func tearDown() { try? FileManager.default.removeItem(at: dir) }
+
+    private func w(_ name: String, _ s: String) throws -> URL {
+        let u = dir.appendingPathComponent(name); try Data(s.utf8).write(to: u); return u
+    }
+    private func pane(_ base: String, _ mine: String, _ theirs: String, output: URL? = nil) throws -> Merge3Pane {
+        try Merge3Pane.load(mine: try w("m", mine), base: try w("b", base), theirs: try w("t", theirs), output: output).get()
+    }
+
+    func test_開いた直後から_解決ボタンが押せる() throws {
+        let p = try pane("a\nb\nc\n", "a\nX\nc\n", "a\nY\nc\n")
+        XCTAssertTrue(p.resolveButtonsEnabledForTesting, "最初の競合が選ばれているのに、ボタンが無効だった")
+        let none = try pane("a\n", "a\n", "a\n")
+        XCTAssertFalse(none.resolveButtonsEnabledForTesting, "競合が無ければ、押せない")
+    }
+
+    func test_競合の塊で_markers_false_は_自分の側だけを返す() throws {
+        let m = Merge3(base: ["a", "b", "c"], mine: ["a", "X", "c"], theirs: ["a", "Y", "c"])
+        let i = m.conflictChunks[0]
+        XCTAssertEqual(m.lines(ofChunk: i, resolution: nil, markers: false), ["X"])
+        XCTAssertEqual(m.lines(ofChunk: i, resolution: nil, markers: true).first, "<<<<<<< MINE #1")
+    }
+
+    func test_4MBを超えるファイルは開かない() throws {
+        let big = dir.appendingPathComponent("big")
+        try Data(repeating: 0x61, count: Merge3Pane.byteLimit + 1).write(to: big)
+        let ok = try w("ok", "a\n")
+        guard case .failure(let e) = Merge3Pane.load(mine: big, base: ok, theirs: ok, output: nil) else { return XCTFail() }
+        XCTAssertEqual(e, .tooLarge("big"))
+        // ちょうど上限は、開ける
+        try Data(repeating: 0x61, count: Merge3Pane.byteLimit).write(to: big)
+        if case .failure(let e2) = Merge3Pane.load(mine: big, base: ok, theirs: ok, output: nil) { XCTFail("上限ちょうどは開ける: \(e2)") }
+    }
+
+    func test_終了コードは_書き出し先の実際の中身も確かめる() throws {
+        let out = dir.appendingPathComponent("out.txt")
+        let p = try pane("a\nb\n", "a\nB\n", "a\nb\n", output: out)
+        // 書き込みが失敗したのに、保存した扱いにしてしまった場合（ファイルが無い）
+        p.didSave()
+        XCTAssertEqual(p.exitStatus, 1, "ディスクに書けていないのに、0 を返さない")
+        try p.dataToSave().write(to: out)
+        XCTAssertEqual(p.exitStatus, 0)
+        // 保存したあとに、別のプログラムが書き換えた
+        try Data("tampered\n".utf8).write(to: out)
+        XCTAssertEqual(p.exitStatus, 1, "ディスクの中身が、保存した内容と違う")
+        // 書き出し先が無い（メニューから開いて、まだ保存先を決めていない）
+        let q = try pane("a\n", "a\n", "a\n", output: nil)
+        q.didSave()
+        XCTAssertEqual(q.exitStatus, 1)
+    }
+}
+
+final class MinimalDiffLimitTests: XCTestCase {
+    private func hashes(_ prefix: String, _ n: Int) -> [LineHash] {
+        // 2 つの列が、ひとつも重ならないように、接頭辞で値をずらす。
+        let offset: UInt64 = prefix == "a" ? 0 : 1_000_000_007
+        return (0..<n).map { LineHash(a: UInt64($0) &+ offset, b: UInt64($0) &* 31 &+ offset) }
+    }
+
+    func test_編集数は上限未満でも_経路の大きさが上限を超えたらnil() {
+        // 1500 行ずつ、全部違う → 編集数 3000（上限 4000 未満）。経路は、約 450 万個で、4,000,000 を超える。
+        XCTAssertNil(MinimalDiff.ops(hashes("a", 1500), hashes("b", 1500)), "上限を超えたら、従来の diff に戻す")
+        // 小さい入力は、求まる
+        XCTAssertNotNil(MinimalDiff.ops(hashes("a", 200), hashes("b", 200)))
+    }
+
+    func test_上限の値は_実際に届く() {
+        // 編集数の上限まで使い切っても、経路は、上限（約 400 万個）で打ち切られる = 約 1,600 万個 × 8 バイトにならない
+        let worstCells = (0...MinimalDiff.maxEdits).reduce(0) { $0 + 2 * $1 + 1 }
+        XCTAssertGreaterThan(worstCells, MinimalDiff.maxTraceCells, "経路の上限が、編集数の上限より先に効く")
+    }
+}
+
+final class CloseCoordinatorTests: XCTestCase {
+    private final class Doc { var discarded = false; let answer: Answer; init(_ a: Answer) { answer = a }
+        enum Answer { case discard, save, cancel } }
+
+    private func confirm(_ d: Doc, _ discards: inout [() -> Void]) -> Bool {
+        switch d.answer {
+        case .save: return true
+        case .discard: discards.append { d.discarded = true }; return true
+        case .cancel: return false
+        }
+    }
+
+    func test_途中で_やめる_なら_先に_保存しない_と答えた分も捨てない() {
+        let first = Doc(.discard), second = Doc(.cancel)
+        XCTAssertFalse(CloseCoordinator.run([first, second], confirm: confirm))
+        XCTAssertFalse(first.discarded, "1 つ目の編集を、先に捨てない（以前は、捨てた扱いのまま残った）")
+    }
+
+    func test_全部が進んでよければ_保存しない_の後始末を実行する() {
+        let a = Doc(.discard), b = Doc(.save), c = Doc(.discard)
+        XCTAssertTrue(CloseCoordinator.run([a, b, c], confirm: confirm))
+        XCTAssertTrue(a.discarded)
+        XCTAssertFalse(b.discarded, "保存した分は、捨てる後始末に入らない")
+        XCTAssertTrue(c.discarded)
+    }
+
+    func test_窓をまたいでも_やめる_なら何も捨てない() {
+        // アプリの終了：窓 1 は「保存しない」、窓 2 は「やめる」
+        let w1 = [Doc(.discard)], w2 = [Doc(.cancel)]
+        var all: [() -> Void] = []
+        let ok = [w1, w2].allSatisfy { CloseCoordinator.collect($0, into: &all, confirm: confirm) }
+        XCTAssertFalse(ok)
+        XCTAssertEqual(all.count, 1, "窓 1 の後始末は溜まっているが、実行されない")
+        XCTAssertFalse(w1[0].discarded)
+    }
+
+    func test_確認が1つも要らなければ_そのまま進む() {
+        XCTAssertTrue(CloseCoordinator.run([Doc](), confirm: confirm))
+    }
+}
+
+final class GitConfigRollbackTests: XCTestCase {
+    func test_登録の途中で失敗したら_書いた設定を戻す_元のツールも戻す() {
+        var calls: [[String]] = []
+        // 3 つ目（trustExitCode）だけが失敗する
+        let ok = GitConfigTool.registerMerge(executablePath: "/x/MrkDiff", current: { "kdiff3" }) { args in
+            calls.append(args)
+            return !args.contains("mergetool.mrkdiff.trustExitCode")
+        }
+        XCTAssertFalse(ok)
+        XCTAssertTrue(calls.contains(["config", "--global", "--remove-section", "mergetool.mrkdiff"]), "書いた cmd を消す")
+        XCTAssertEqual(calls.last, ["config", "--global", "merge.tool", "kdiff3"], "上書きしかけた、元の merge.tool を戻す")
+    }
+
+    func test_元のツールが無ければ_merge_toolを消す() {
+        var calls: [[String]] = []
+        _ = GitConfigTool.registerMerge(executablePath: "/x/MrkDiff", current: { nil }) { args in
+            calls.append(args)
+            return !args.contains("mergetool.mrkdiff.cmd")      // 2 つ目（cmd）で失敗する
+        }
+        XCTAssertEqual(calls.last, ["config", "--global", "--unset", "merge.tool"])
+    }
+
+    func test_全部成功なら_巻き戻さない() {
+        var calls: [[String]] = []
+        XCTAssertTrue(GitConfigTool.registerMerge(executablePath: "/x/MrkDiff", current: { nil }) { calls.append($0); return true })
+        XCTAssertEqual(calls.count, 3)
+        XCTAssertFalse(calls.contains { $0.contains("--unset") || $0.contains("--remove-section") })
+    }
+
+    func test_他のツールが登録済みなら_登録で置き換わり_解除で消える() throws {
+        guard GitClientDetector.gitCandidatePaths.contains(where: { FileManager.default.fileExists(atPath: $0) }) else { throw XCTSkip("git が無い") }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mrkdiff-gitcfg2-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let cfg = dir.appendingPathComponent("gitconfig")
+        defer { unsetenv("GIT_CONFIG_GLOBAL"); try? FileManager.default.removeItem(at: dir) }
+        setenv("GIT_CONFIG_GLOBAL", cfg.path, 1)
+        try "[merge]\n\ttool = kdiff3\n".write(to: cfg, atomically: true, encoding: .utf8)
+        XCTAssertTrue(GitConfigTool.registerMerge(executablePath: "/x/MrkDiff"))
+        XCTAssertEqual(GitConfigTool.currentMergeTool(), "mrkdiff", "確認ダイアログは、設定画面の側（ここは、置き換える動作そのもの）")
+        GitConfigTool.unregisterMerge()
+        XCTAssertNil(GitConfigTool.currentMergeTool())
+    }
+}
+
+final class GitFailureTests: XCTestCase {
+    private func fakeGit(_ body: String) throws -> (url: URL, cleanup: () -> Void) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mrkdiff-fakegit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("git")
+        try "#!/bin/sh\n\(body)\n".write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        return (url, { try? FileManager.default.removeItem(at: dir) })
+    }
+
+    func test_時間切れは_nilと理由を返し_gitを残さない() throws {
+        let (git, cleanup) = try fakeGit("echo \"$$\" > \"$(dirname \"$0\")/pid\"; exec sleep 30")
+        defer { cleanup() }
+        let t = Date()
+        let r = GitHistory.runDetailed(["log"], in: FileManager.default.temporaryDirectory, git: git, timeout: 0.3)
+        XCTAssertNil(r.data)
+        XCTAssertTrue(r.failure?.contains("時間切れ") == true, r.failure ?? "nil")
+        XCTAssertLessThan(Date().timeIntervalSince(t), 5, "待ち続けない")
+        if let pidText = try? String(contentsOf: git.deletingLastPathComponent().appendingPathComponent("pid"), encoding: .utf8),
+           let pid = Int32(pidText.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            Thread.sleep(forTimeInterval: 0.3)
+            XCTAssertNotEqual(kill(pid, 0), 0, "時間切れのあと、git が残っていない")
+        }
+    }
+
+    func test_失敗の理由は_標準エラーの先頭を返す() throws {
+        let (git, cleanup) = try fakeGit("echo 'fatal: detected dubious ownership in repository' >&2; echo second >&2; exit 128")
+        defer { cleanup() }
+        let r = GitHistory.runDetailed(["log"], in: FileManager.default.temporaryDirectory, git: git)
+        XCTAssertNil(r.data)
+        XCTAssertEqual(r.failure, "fatal: detected dubious ownership in repository")
+    }
+
+    func test_履歴の読み込みが失敗したら_理由つきで返す() throws {
+        let (git, cleanup) = try fakeGit("echo 'fatal: not good' >&2; exit 1")
+        defer { cleanup() }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("whatever.txt")
+        guard case .failure(let f) = GitHistory.entriesResult(for: file, git: git) else { return XCTFail("失敗のはず") }
+        XCTAssertEqual(f.reason, "fatal: not good")
+        XCTAssertNil(GitHistory.entriesChecked(for: file, git: git))
+        XCTAssertEqual(GitHistory.entries(for: file, git: git).count, 0)
+    }
+}
+
+final class FolderSyncFailureTests: XCTestCase {
+    private var tmp: URL!
+    override func setUpWithError() throws {
+        tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mrkdiff-syncfail-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp.appendingPathComponent("a"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: tmp.appendingPathComponent("b"), withIntermediateDirectories: true)
+    }
+    override func tearDownWithError() throws {
+        // 権限を戻してから消す
+        for sub in ["a", "b"] { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmp.appendingPathComponent(sub).path) }
+        try? FileManager.default.removeItem(at: tmp)
+    }
+    private func leftovers(_ dir: URL) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasPrefix(".mrkdiff-") }
+    }
+
+    func testFailedOverwriteKeepsTheOriginalAndLeavesNoTempFile() throws {
+        let a = tmp.appendingPathComponent("a"), b = tmp.appendingPathComponent("b")
+        try Data("NEW".utf8).write(to: a.appendingPathComponent("f.txt"))
+        try Data("ORIGINAL".utf8).write(to: b.appendingPathComponent("f.txt"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: b.path)   // 書き込み先を、書けなくする
+        XCTAssertThrowsError(try FolderSync.copy(relative: "f.txt", from: a, to: b))
+        XCTAssertEqual(try String(contentsOf: b.appendingPathComponent("f.txt"), encoding: .utf8), "ORIGINAL", "元のファイルが残る")
+        XCTAssertEqual(leftovers(b), [], "一時ファイルが残らない")
+    }
+
+    func testFailureWhileCopyingTheSourceLeavesNoTempFile() throws {
+        let a = tmp.appendingPathComponent("a"), b = tmp.appendingPathComponent("b")
+        try Data("NEW".utf8).write(to: a.appendingPathComponent("f.txt"))
+        try Data("ORIGINAL".utf8).write(to: b.appendingPathComponent("f.txt"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: a.appendingPathComponent("f.txt").path)   // 読めない
+        XCTAssertThrowsError(try FolderSync.copy(relative: "f.txt", from: a, to: b))
+        XCTAssertEqual(try String(contentsOf: b.appendingPathComponent("f.txt"), encoding: .utf8), "ORIGINAL")
+        XCTAssertEqual(leftovers(b), [], "複製の途中で失敗しても、一時ファイルが残らない")
+        try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: a.appendingPathComponent("f.txt").path)
+    }
+}
+
+@MainActor
+final class ListPaneReviewTests: XCTestCase {
+    func testOverwriteConfirmationDependsOnTheDestinationAtWriteTime() {
+        XCTAssertTrue(ListPane.needsOverwriteConfirmation(status: .changed, destinationExists: true))
+        XCTAssertTrue(ListPane.needsOverwriteConfirmation(status: .changed, destinationExists: false))
+        XCTAssertTrue(ListPane.needsOverwriteConfirmation(status: .onlyLeft, destinationExists: true), "一覧のあとに現れたファイルを、黙って上書きしない")
+        XCTAssertFalse(ListPane.needsOverwriteConfirmation(status: .onlyLeft, destinationExists: false), "新しく作るだけなら、確認は要らない")
+        XCTAssertTrue(ListPane.trashesLeft(status: .onlyLeft))
+        XCTAssertFalse(ListPane.trashesLeft(status: .onlyRight))
+    }
+
+    func testRevealingAHiddenDifferenceClearsTheFilterAndOpensTheParents() {
+        _ = NSApplication.shared
+        let l = ["a/b/diff.txt": "1", "a/b/same.txt": "s", "z.txt": "s"]
+        let r = ["a/b/diff.txt": "2", "a/b/same.txt": "s", "z.txt": "s"]
+        let diff = TreeDiff.compare(leftPaths: l.keys.sorted(), rightPaths: r.keys.sorted(), leftHash: { l[$0] }, rightHash: { r[$0] })
+        // 「同じ」だけに絞り込み・親は畳まれた状態（違うファイルは、隠れている）
+        let pane = ListPane(diff: diff, roots: nil, kind: .folder, restoring: ListPane.State(filter: .same, query: "", expanded: []))
+        pane.reveal(spot: 0)
+        XCTAssertEqual(pane.currentState.filter, .all, "絞り込みが解ける")
+        XCTAssertTrue(pane.currentState.expanded.contains("a"))
+        XCTAssertTrue(pane.currentState.expanded.contains("a/b"), "畳まれた親が開く")
+    }
+}
+
+final class CSVTableDecisionTests: XCTestCase {
+    func testShiftJISCSVFallsBackToTheTextComparison() {
+        let sjis = Data([0x82, 0xA0, 0x2C, 0x31, 0x0A])    // 「あ,1」（Shift_JIS）
+        XCTAssertNil(CSV.tableDelimiter(extA: "csv", extB: "csv", dataA: sjis, dataB: Data("a,1\n".utf8), byteLimit: 8_000_000),
+                     "UTF-8 でなければ表にしない（違う文字が U+FFFD に化けて、違いが隠れる）")
+        XCTAssertEqual(CSV.tableDelimiter(extA: "csv", extB: "CSV", dataA: Data("あ,1\n".utf8), dataB: Data("い,1\n".utf8), byteLimit: 8_000_000), UInt8(ascii: ","))
+        XCTAssertEqual(CSV.tableDelimiter(extA: "tsv", extB: "tsv", dataA: Data("a\tb\n".utf8), dataB: Data("a\tc\n".utf8), byteLimit: 8_000_000), UInt8(ascii: "\t"))
+    }
+
+    func testMismatchedExtensionsAndTheSizeLimit() {
+        let d = Data("a,1\n".utf8)
+        XCTAssertNil(CSV.tableDelimiter(extA: "csv", extB: "tsv", dataA: d, dataB: d, byteLimit: 8_000_000), "区切りが違う")
+        XCTAssertNil(CSV.tableDelimiter(extA: "csv", extB: "txt", dataA: d, dataB: d, byteLimit: 8_000_000))
+        XCTAssertNil(CSV.tableDelimiter(extA: "csv", extB: "csv", dataA: d, dataB: d, byteLimit: 7), "上限を超える")
+    }
+}
+
+final class FolderTreeSpeedTests: XCTestCase {
+    func testFilteringByNameIsFastOnAFiftyThousandFileTree() {
+        var paths: [String] = []
+        for a in 0..<10 { for b in 0..<10 { for c in 0..<10 { for d in 0..<50 { paths.append("dir\(a)/sub\(b)/part\(c)/group/file\(d)-item.txt") } } } }
+        let l = Dictionary(uniqueKeysWithValues: paths.map { ($0, "h") })
+        let diff = TreeDiff.compare(leftPaths: l.keys.sorted(), rightPaths: l.keys.sorted(), leftHash: { l[$0] }, rightHash: { l[$0] })
+        let tree = FolderTree(rows: diff.rows)
+        _ = tree.visibleRows(expanded: [], filter: .all, query: "f")       // 1 文字目（正規化を覚える）
+        let t = Date()
+        let rows = tree.visibleRows(expanded: [], filter: .all, query: "file42")
+        let elapsed = Date().timeIntervalSince(t)
+        XCTAssertEqual(rows.filter { !$0.isDirectory }.count, 1000, "file42 を含む 1,000 ファイル")
+        XCTAssertLessThan(elapsed, 0.1, "2 文字目以降の絞り込みが \(elapsed) 秒（以前は 1 回 0.3〜0.5 秒）")
+    }
+
+    func testFilteringKeepsTheSameResultsAsBefore() {
+        let l = ["a/x.txt": "1", "a/b/y.txt": "1", "c/z.txt": "1"]
+        let r = ["a/x.txt": "2", "a/b/y.txt": "1", "c/z.txt": "1"]
+        let tree = FolderTree(rows: TreeDiff.compare(leftPaths: l.keys.sorted(), rightPaths: r.keys.sorted(), leftHash: { l[$0] }, rightHash: { r[$0] }).rows)
+        XCTAssertEqual(tree.visibleRows(expanded: [], filter: .all, query: "y.txt").map(\.path), ["a", "a/b", "a/b/y.txt"])
+        XCTAssertEqual(tree.visibleRows(expanded: [], filter: .different, query: "").map(\.path), ["a", "a/x.txt"])
+        XCTAssertEqual(tree.visibleRows(expanded: [], filter: .all, query: "nomatch").map(\.path), [])
+        // 大文字小文字・濁点を無視する（従来と同じ）
+        XCTAssertEqual(tree.visibleRows(expanded: [], filter: .all, query: "Y.TXT").map(\.path), ["a", "a/b", "a/b/y.txt"])
+    }
+}
+
+/// `git mergetool` から呼ばれたときの終了コードを、**実際のアプリを起動して**確かめる。
+/// （`exit()` を呼ぶ経路・`MergeToolRun` へ登録される経路は、同じプロセスの中では確かめられない。）
+/// 自動操作（`MRKDIFF_MERGE3_AUTO`）は DEBUG ビルドだけにある。
+final class MergeToolExitCodeTests: XCTestCase {
+    private var dir: URL!
+
+    private var appBinary: URL? {
+        let candidate = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("MrkDiff")
+        return FileManager.default.isExecutableFile(atPath: candidate.path) ? candidate : nil
+    }
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("mrkdiff-exit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+    override func tearDown() { try? FileManager.default.removeItem(at: dir) }
+
+    private func file(_ name: String, _ text: String) throws -> URL {
+        let u = dir.appendingPathComponent(name); try Data(text.utf8).write(to: u); return u
+    }
+
+    /// アプリを起動して、終了コードと標準エラーを返す。時間切れなら nil。
+    private func run(_ args: [String], auto: String? = "abort") throws -> (code: Int32, stderr: String)? {
+        guard let binary = appBinary else { throw XCTSkip("アプリの実行ファイルが見つからない") }
+        let p = Process()
+        p.executableURL = binary
+        p.arguments = ["--capture"] + args
+        var env = ProcessInfo.processInfo.environment
+        env["MRKDIFF_KEYCHAIN_SERVICE"] = "com.aaedit.MrkDiff.license.dev"
+        if let auto { env["MRKDIFF_MERGE3_AUTO"] = auto } else { env.removeValue(forKey: "MRKDIFF_MERGE3_AUTO") }
+        p.environment = env
+        let err = Pipe()
+        p.standardError = err
+        p.standardOutput = FileHandle.nullDevice
+        try p.run()
+        let deadline = Date().addingTimeInterval(40)
+        while p.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        if p.isRunning { p.terminate(); return nil }
+        return (p.terminationStatus, String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+    }
+
+    func test_開けなければ_終了コード1() throws {
+        let missing = dir.appendingPathComponent("nope").path
+        let r = try XCTUnwrap(try run(["--merge3", "--wait", missing, missing, missing]), "時間切れ")
+        XCTAssertEqual(r.code, 1, "競合マーカー入りのファイルを、解消済みにしない")
+        XCTAssertTrue(r.stderr.contains("MrkDiff:"), r.stderr)
+    }
+
+    func test_引数が足りなければ_終了コード1で_理由を出す() throws {
+        let a = try file("a", "x\n")
+        let r = try XCTUnwrap(try run(["--merge3", "--wait", a.path, a.path]), "時間切れ")
+        XCTAssertEqual(r.code, 1)
+        XCTAssertTrue(r.stderr.contains("--merge3"), "黙って終わらない: \(r.stderr)")
+    }
+
+    func test_UTF8でないファイルは_終了コード1() throws {
+        let m = dir.appendingPathComponent("sjis"); try Data([0x82, 0xA0, 0x0A]).write(to: m)
+        let ok = try file("ok", "x\n")
+        let r = try XCTUnwrap(try run(["--merge3", "--wait", m.path, ok.path, ok.path, ok.path]), "時間切れ")
+        XCTAssertEqual(r.code, 1)
+    }
+
+    func test_解消して保存できれば0_何もしなければ1() throws {
+        let base = try file("base", "a\nb\nc\n"), mine = try file("mine", "a\nX\nc\n"), theirs = try file("theirs", "a\nY\nc\n")
+        let merged = try file("merged", "<<<<<<< HEAD\nconflict markers from git\n>>>>>>> feature\n")
+        let before = try Data(contentsOf: merged)
+
+        let aborted = try XCTUnwrap(try run(["--merge3", "--wait", mine.path, base.path, theirs.path, merged.path], auto: "abort"), "時間切れ")
+        XCTAssertEqual(aborted.code, 1, "保存せずに閉じたら、解消していない")
+        XCTAssertEqual(try Data(contentsOf: merged), before, "書き出し先は、そのまま")
+
+        let resolved = try XCTUnwrap(try run(["--merge3", "--wait", mine.path, base.path, theirs.path, merged.path], auto: "theirs"), "時間切れ")
+        XCTAssertEqual(resolved.code, 0, "競合を解いて保存したら 0。stderr: \(resolved.stderr)")
+        XCTAssertEqual(try String(contentsOf: merged, encoding: .utf8), "a\nY\nc\n")
+    }
+
+    func test_両方が足したとき_共通の元が無くても_解消できる() throws {
+        let mine = try file("mine", "alpha\nshared\n"), theirs = try file("theirs", "beta\nshared\n")
+        let merged = try file("merged", "markers\n")
+        let missingBase = dir.appendingPathComponent("no-base").path        // git は、存在しないパスを渡す
+        let r = try XCTUnwrap(try run(["--merge3", "--wait", mine.path, missingBase, theirs.path, merged.path], auto: "both"), "時間切れ")
+        XCTAssertEqual(r.code, 0, r.stderr)
+        XCTAssertEqual(try String(contentsOf: merged, encoding: .utf8), "alpha\nshared\nbeta\nshared\n")
+    }
+}

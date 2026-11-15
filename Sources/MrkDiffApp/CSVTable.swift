@@ -90,6 +90,16 @@ enum CSV {
         }
     }
 
+    /// 表（セルの表）で見せてよいか。見せるなら、その区切りを返す。
+    /// 左右の拡張子が同じ区切り（csv／tsv）・両方 UTF-8・大きさが上限内、のときだけ。
+    /// （UTF-8 でないものを読むと、違う文字が `U+FFFD` に化けて、違いが隠れる。）
+    static func tableDelimiter(extA: String, extB: String, dataA: Data, dataB: Data, byteLimit: Int) -> UInt8? {
+        guard dataA.count + dataB.count <= byteLimit,
+              let d = delimiter(forExtension: extA), d == delimiter(forExtension: extB),
+              isValidUTF8(dataA), isValidUTF8(dataB) else { return nil }
+        return d
+    }
+
     /// UTF-8 として読めるか（読めないものは、`U+FFFD` に化けて違いが隠れるので、表にしない）。
     static func isValidUTF8(_ data: Data) -> Bool {
         String(data: data, encoding: .utf8) != nil

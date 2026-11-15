@@ -11,7 +11,9 @@ enum MinimalDiff {
 
     /// 編集の数（挿入と削除の合計）の上限と、保存する経路の大きさの上限。
     static let maxEdits = 4000
-    static let maxTraceCells = 40_000_000
+    /// 経路の保存は、編集数 d につき 2d+1 個。編集数の上限（4000）まで行くと、合計は約 1,600 万個（約 128MB）になる。
+    /// そこまで使わずに、約 400 万個（約 32MB）で諦めて、従来の diff に戻す。
+    static let maxTraceCells = 4_000_000
 
     static func ops(_ a: [LineHash], _ b: [LineHash]) -> [DiffOp]? {
         var prefix = 0

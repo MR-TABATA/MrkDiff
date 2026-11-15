@@ -73,11 +73,12 @@ final class Merge3Pane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDe
         if let url = outputURL, let existing = try? String(contentsOf: url, encoding: .utf8) {
             savedText = existing
         }
-        refreshState()
         NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.reloadAll() }
         }
+        // 最初の競合を選んでから、ボタンの有効・無効を決める（逆だと、開いた直後は、ボタンが押せない）。
         if let first = merge.conflictChunks.first, let spot = spotChunks.firstIndex(of: first) { currentSpot = spot; selectCurrentRows() }
+        refreshState()
     }
 
     private func buildRows() {
@@ -502,6 +503,7 @@ final class Merge3Pane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDe
 
     func didSave() {
         savedUnresolved = unresolvedCount
+        savedData = dataToSave()
         savedText = resultText.string
         onDirtyChange?(isDirty)
     }
@@ -509,8 +511,17 @@ final class Merge3Pane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDe
     /// 最後に保存したときに残っていた競合の数（まだ保存していなければ nil）。
     private(set) var savedUnresolved: Int?
 
+    /// 最後に保存したときの、書き出した中身。
+    private var savedData: Data?
+
     /// `git mergetool` に返す終了コード：競合を残さず保存できていれば 0、そうでなければ 1。
-    var exitStatus: Int32 { savedUnresolved == 0 && savedText == resultText.string ? 0 : 1 }
+    /// **内部の記録だけを信じず、書き出し先の実際の中身も読み直して確かめる**
+    /// （書き込みが失敗したのに、保存した扱いになっていたり、あとで書き換えられていたりしても、0 を返さない）。
+    var exitStatus: Int32 {
+        guard savedUnresolved == 0, savedText == resultText.string, let savedData,
+              let url = outputURL, let onDisk = try? Data(contentsOf: url), onDisk == savedData else { return 1 }
+        return 0
+    }
 
     func discardChanges() {
         savedText = resultText.string
@@ -580,6 +591,7 @@ final class Merge3Pane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDe
     }
 
     // 試験用の読み口。
+    var resolveButtonsEnabledForTesting: Bool { resolveButtons.allSatisfy { $0.1.isEnabled } }
     var rowCountForTesting: Int { rows.count }
     var currentSpotForTesting: Int? { currentSpot }
     var resultViewForTesting: NSTextView { resultText }
@@ -624,13 +636,16 @@ extension Merge3Pane {
     }
 
     /// 3 つのファイルから、画面を作る。UTF-8 のテキストだけ（それ以外は、理由を返す）。
-    static func load(mine: URL, base: URL, theirs: URL, output: URL?) -> Result<Merge3Pane, LoadError> {
+    /// `allowMissingBase`: 共通の元が存在しないパスで渡されたとき、空の元として扱うか。
+    /// git mergetool は、両方が足したとき、存在しないパスを渡す。**それ以外の起動で許すと、パスの打ち間違いが、
+    /// 「両方が足した」競合として、黙って開く。**
+    static func load(mine: URL, base: URL, theirs: URL, output: URL?, allowMissingBase: Bool = false) -> Result<Merge3Pane, LoadError> {
         var texts: [String] = []
         var mineData = Data()
         for (i, url) in [mine, base, theirs].enumerated() {
             // 共通の元が無い（両方が足した）ときは、git が存在しないパスを渡す。空の元として扱う。
             let data: Data
-            if i == 1, !FileManager.default.fileExists(atPath: url.path) {
+            if i == 1, allowMissingBase, !FileManager.default.fileExists(atPath: url.path) {
                 data = Data()
             } else if let read = try? Data(contentsOf: url) {
                 data = read
