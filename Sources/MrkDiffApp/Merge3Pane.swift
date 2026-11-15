@@ -450,9 +450,16 @@ final class Merge3Pane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDe
     }
 
     func didSave() {
+        savedUnresolved = unresolvedCount
         savedText = resultText.string
         onDirtyChange?(isDirty)
     }
+
+    /// 最後に保存したときに残っていた競合の数（まだ保存していなければ nil）。
+    private(set) var savedUnresolved: Int?
+
+    /// `git mergetool` に返す終了コード：競合を残さず保存できていれば 0、そうでなければ 1。
+    var exitStatus: Int32 { savedUnresolved == 0 && savedText == resultText.string ? 0 : 1 }
 
     func discardChanges() {
         savedText = resultText.string
@@ -561,7 +568,15 @@ extension Merge3Pane {
         var texts: [String] = []
         var mineData = Data()
         for (i, url) in [mine, base, theirs].enumerated() {
-            guard let data = try? Data(contentsOf: url) else { return .failure(.unreadable(url.lastPathComponent)) }
+            // 共通の元が無い（両方が足した）ときは、git が存在しないパスを渡す。空の元として扱う。
+            let data: Data
+            if i == 1, !FileManager.default.fileExists(atPath: url.path) {
+                data = Data()
+            } else if let read = try? Data(contentsOf: url) {
+                data = read
+            } else {
+                return .failure(.unreadable(url.lastPathComponent))
+            }
             guard data.count <= byteLimit else { return .failure(.tooLarge(url.lastPathComponent)) }
             guard let text = String(data: data, encoding: .utf8) else { return .failure(.notUTF8(url.lastPathComponent)) }
             if i == 0 { mineData = data }

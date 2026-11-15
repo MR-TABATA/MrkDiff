@@ -87,9 +87,21 @@ GUI では見せてしまうほうが役に立つ。MrEditorCore の DiffViewer 
 
 ## Merge・エディタで開く・タブ
 
-**Merge** は 3-Way Merge ではない。差分を見ながら、選んだ違い 1 つを左右どちらかへ
-適用するだけ（`Merge.swift`、`DiffOp` からバイト範囲を出して書き戻す）。Word・
-JSON/YAML の整形し直した表示では出さない（`TextTable.isMergeable` が false のとき）。
+**Merge** は 2 種類ある。
+- **2 つの比較の Merge:** 差分を見ながら、選んだ違い 1 つを左右どちらかへ適用するだけ
+  （`Merge.swift`、`DiffOp` からバイト範囲を出して書き戻す）。Word・JSON/YAML の整形し直した
+  表示では出さない（`TextTable.isMergeable` が false のとき）。編集モード（⌘E）では、保存せず
+  画面の本文へ適用する。
+- **3-Way Merge**（`Merge3.swift`・`Merge3Pane.swift`）: 自分・共通の元・相手から結果を作る。
+  上に 3 画面（塊ごとに行をそろえる）、下に編集できる結果。片方だけの変更・同じ変更は自動で取り込み、
+  競合だけを [自分][相手][両方][元] で解く（解くまでは標準の競合マーカーで出す）。
+  塊分けは最小の差分（`MinimalDiff.swift`、Myers 法）で行う ── `LineDiff` は速さ優先で最小でなく、
+  使うと本当は競合しない所まで競合する。`git merge-file` との照合テストあり。
+  開き方: ファイル ▸「3 つのファイルでマージ…」／`MrkDiff --merge3 自分 元 相手 [結果の先]`。
+  **`git mergetool`**: 設定 ▸ Git連携で登録（`merge.tool` と `mergetool.mrkdiff.cmd`、`trustExitCode`）。
+  `--wait` 付きで起動されたときは、タブを閉じるまで終わらず、競合を残さず保存できていれば終了コード 0、
+  そうでなければ 1 を返す（`MergeToolRun`）。DEBUG ビルドは `MRKDIFF_MERGE3_AUTO=mine|theirs|both|base|abort`
+  で、人が押さずに通せる。
 
 **エディタで開く** はテキストと Hex／バイナリで別のエディタを設定できる
 （`Settings.textEditorURL` / `Settings.hexEditorURL`）。テキストは未設定ならシステムの

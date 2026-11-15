@@ -318,7 +318,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     /// 3-way マージを、新しいタブで開く（自分・共通の元・相手。`output` は、結果を書き出す先）。
-    func openMerge3(mine: URL, base: URL, theirs: URL, output: URL?) {
+    func openMerge3(mine: URL, base: URL, theirs: URL, output: URL?, waitForExit: Bool = false) {
         guard mayUse else { NSSound.beep(); return }
         switch Merge3Pane.load(mine: mine, base: base, theirs: theirs, output: output) {
         case .failure(let error):
@@ -338,6 +338,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             session.summaryText = merge.summary
             session.windowTitle = "\(mine.lastPathComponent) ⇄ \(theirs.lastPathComponent) — MrkDiff"
             session.pane = merge
+            if waitForExit { MergeToolRun.pane = merge }
             merge.onDirtyChange = { [weak self] _ in self?.refreshDirtyUI() }
             merge.onChanged = { [weak self, weak merge, weak session] in
                 guard let self, let merge, let session, session === self.current else { return }
@@ -347,6 +348,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             }
             reloadTabs()
             renderActiveSession()
+            #if DEBUG
+            runAutoMerge(merge)
+            #endif
             // 表の大きさが決まってから、最初の競合へ動く。
             DispatchQueue.main.async { [weak self, weak merge] in
                 guard let self, let merge, !merge.spotTitles.isEmpty else { return }
@@ -622,6 +626,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 最後の 1 つを閉じても、窓は閉じない ── 代わりに空のタブへ戻る。
     private func closeTab(at i: Int) {
         guard sessions.indices.contains(i), resolveUnsaved(sessions[i]) else { return }
+        // git mergetool から起動されたマージのタブを閉じたら、そこで終わる（終了コードは、終了の直前に返す）。
+        if let waiting = MergeToolRun.pane, sessions[i].pane === waiting {
+            NSApp.terminate(nil)
+            return
+        }
         closeTimelineBar()
         // 2 つ揃った比較だけ覚える（片方だけ待っているタブや空のタブは、戻す先が無い）。
         if let a = sessions[i].urlA, let b = sessions[i].urlB, !sessions[i].hasRemote {
@@ -977,6 +986,29 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let info = StatusInfo.combine(left: StatusInfo.describe(rows.diff.left.data), right: StatusInfo.describe(rows.diff.right.data))
         return CSVPane(left: left, right: right, infoText: info, byteCount: bytes)
     }
+
+    #if DEBUG
+    /// 動作確認用：`git mergetool` を、人が押さずに端から端まで通す。配布ビルドには存在しない。
+    ///   MRKDIFF_MERGE3_AUTO=mine|theirs|both|base → 競合を全部その向きで解決して、保存して、閉じる
+    ///   MRKDIFF_MERGE3_AUTO=abort                 → 何もせず、保存せずに閉じる
+    private func runAutoMerge(_ merge: Merge3Pane) {
+        guard let mode = ProcessInfo.processInfo.environment["MRKDIFF_MERGE3_AUTO"] else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self, weak merge] in
+            guard let self, let merge else { return }
+            let resolution: Merge3.Resolution? = ["mine": .mine, "theirs": .theirs, "both": .both, "base": .base][mode]
+            if let resolution {
+                for chunk in merge.merge.conflictChunks { merge.resolve(chunk: chunk, as: resolution) }
+                if let url = merge.outputURL {
+                    try? merge.dataToSave().write(to: url, options: .atomic)
+                    merge.didSave()
+                }
+            } else {
+                merge.discardChanges()
+            }
+            if let i = self.sessions.firstIndex(where: { $0.pane === merge }) { self.closeTab(at: i) }
+        }
+    }
+    #endif
 
     // MARK: - 保存・未保存
 

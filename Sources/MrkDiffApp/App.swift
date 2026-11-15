@@ -66,10 +66,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let args = CommandLine.arguments.dropFirst().filter { arg in
             !arg.hasPrefix("-") && (FileManager.default.fileExists(atPath: arg) || arg.contains(":"))
         }
-        if CommandLine.arguments.contains("--merge3"), args.count >= 3 {
-            // `MrkDiff --merge3 自分 元 相手 [結果の書き出し先]`（git mergetool の LOCAL BASE REMOTE MERGED と同じ順）
-            let urls = args.map { URL(fileURLWithPath: $0) }
-            frontOrNewWindow().openMerge3(mine: urls[0], base: urls[1], theirs: urls[2], output: urls.count >= 4 ? urls[3] : nil)
+        // `MrkDiff --merge3 [--wait] 自分 元 相手 [結果の書き出し先]`（git mergetool の LOCAL BASE REMOTE MERGED と同じ順）。
+        // 共通の元は、両方が足したときは存在しないパスで渡される。存在で絞らず、並びのまま読む。
+        let mergeArgs = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
+        if CommandLine.arguments.contains("--merge3"), mergeArgs.count >= 3 {
+            let urls = mergeArgs.map { URL(fileURLWithPath: $0) }
+            frontOrNewWindow().openMerge3(mine: urls[0], base: urls[1], theirs: urls[2], output: urls.count >= 4 ? urls[3] : nil,
+                                          waitForExit: CommandLine.arguments.contains("--wait"))
         } else if args.count == 2 {
             // `MrkDiff a.txt host:/path/a.txt` のように、ssh 先も渡せる（CLI の `mrdiff` と同じ書き方）。
             let sides = args.map { arg -> Endpoint in
@@ -88,7 +91,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    /// git mergetool から起動されたマージは、ウインドウを閉じたら終わる（git が、終了を待っている）。
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { MergeToolRun.isWaiting }
 
     /// 終わる前に、未保存の編集を確かめる（保存する・しない・やめる）。
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -101,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
             ClipboardScratch.removeAll()
             TimeMachineScratch.removeAll()
         }
+        MergeToolRun.exitIfWaiting()   // git mergetool へ、終了コードを返す
     }
 
     /// Finder から 2 つ選んで開いたとき。1 つだけなら空の窓に載せて、もう 1 つを待つ。

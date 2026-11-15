@@ -29,7 +29,68 @@ final class GitIntegrationPane {
         if clients.isEmpty {
             stack.addArrangedSubview(NSTextField(labelWithString: S.gitNoClientsFound))
         }
+        // コマンドラインの git があれば、競合の解消（git mergetool）にも使えるようにする。
+        if installed.contains(.commandLine) {
+            let merge = GitMergeToolRow()
+            mergeRow = merge
+            stack.addArrangedSubview(merge.view)
+        }
         view = stack
+    }
+
+    private var mergeRow: GitMergeToolRow?
+}
+
+/// `git mergetool`（3-way マージ）の登録行。
+@MainActor
+private final class GitMergeToolRow: NSObject {
+    let view: NSStackView
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let actionButton = NSButton(title: "", target: nil, action: nil)
+    private var executablePath: String { Bundle.main.executableURL?.path ?? "" }
+
+    override init() {
+        let nameLabel = NSTextField(labelWithString: S.t("git mergetool（3-way）", "git mergetool (3-way)"))
+        nameLabel.widthAnchor.constraint(equalToConstant: 130).isActive = true
+        nameLabel.toolTip = S.t("git の競合を、MrkDiff の 3-way マージで解消する。ウインドウを閉じるまで git は待つ。",
+                                "Resolve git conflicts in MrkDiff's 3-way merge. git waits until the window is closed.")
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.widthAnchor.constraint(equalToConstant: 90).isActive = true
+        view = NSStackView(views: [nameLabel, statusLabel, actionButton])
+        view.orientation = .horizontal
+        view.spacing = 8
+        super.init()
+        actionButton.target = self
+        actionButton.action = #selector(tapped)
+        refresh()
+    }
+
+    private func refresh() {
+        let registered = GitConfigTool.currentMergeTool() == GitConfigTool.toolName
+        statusLabel.stringValue = registered ? S.gitRegistered : S.gitNotRegistered
+        actionButton.title = registered ? S.gitUnregisterButton : S.gitRegisterButton
+    }
+
+    @objc private func tapped() {
+        if GitConfigTool.currentMergeTool() == GitConfigTool.toolName {
+            GitConfigTool.unregisterMerge()
+        } else {
+            if let existing = GitConfigTool.currentMergeTool(), existing != GitConfigTool.toolName {
+                let confirm = NSAlert()
+                confirm.messageText = S.gitOverwriteConfirmTitle
+                confirm.informativeText = S.t("git の merge.tool は、いま「\(existing)」です。MrkDiff に置き換えますか？",
+                                              "git's merge.tool is currently “\(existing)”. Replace it with MrkDiff?")
+                confirm.addButton(withTitle: S.gitOverwriteConfirmOK)
+                confirm.addButton(withTitle: S.cancel)
+                guard confirm.runModal() == .alertFirstButtonReturn else { return }
+            }
+            if !GitConfigTool.registerMerge(executablePath: executablePath) {
+                let alert = NSAlert()
+                alert.messageText = S.gitConfigWriteFailed
+                alert.runModal()
+            }
+        }
+        refresh()
     }
 }
 

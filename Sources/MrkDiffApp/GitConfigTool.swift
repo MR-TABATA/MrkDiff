@@ -18,6 +18,37 @@ enum GitConfigTool {
         GitClientDetector.gitCandidatePaths.first { FileManager.default.fileExists(atPath: $0) }
     }
 
+    // MARK: - mergetool（3-way マージ）
+
+    /// `mergetool.mrkdiff.cmd` に入れるコマンド。`--wait` は、ウインドウを閉じるまで終わらず、
+    /// 解消して保存できていれば 0、そうでなければ 1 で終わる（`trustExitCode` と組で使う）。
+    static func mergeCommandString(executablePath: String) -> String {
+        let escaped = executablePath.replacingOccurrences(of: "\"", with: "\\\"")
+        return "\"\(escaped)\" --merge3 --wait \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""
+    }
+
+    static func currentMergeTool() -> String? {
+        guard let output = run(["config", "--global", "--get", "merge.tool"]) else { return nil }
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// 自分を `merge.tool` として登録する。終了コードを信用させる（`trustExitCode`）。
+    @discardableResult
+    static func registerMerge(executablePath: String) -> Bool {
+        guard runChecked(["config", "--global", "merge.tool", toolName]),
+              runChecked(["config", "--global", "mergetool.\(toolName).cmd", mergeCommandString(executablePath: executablePath)]) else { return false }
+        return runChecked(["config", "--global", "mergetool.\(toolName).trustExitCode", "true"])
+    }
+
+    /// 自分の登録を外す。**自分が登録していたときだけ** `merge.tool` を消す。
+    static func unregisterMerge() {
+        if currentMergeTool() == toolName {
+            _ = run(["config", "--global", "--unset", "merge.tool"])
+        }
+        _ = run(["config", "--global", "--remove-section", "mergetool.\(toolName)"])
+    }
+
     /// 今のグローバル設定にある `diff.tool`。未設定なら nil。
     static func currentDiffTool() -> String? {
         guard let output = run(["config", "--global", "--get", "diff.tool"]) else { return nil }
