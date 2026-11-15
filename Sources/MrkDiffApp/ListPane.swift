@@ -66,7 +66,9 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     }
     /// 名前以外の列は、狭く（履歴パネルを出した窓は、一覧に約 800pt しか使えない。名前に、できるだけ残す）。
     static let padWidth: CGFloat = 12
-    static let dateWidth: CGFloat = 92
+    /// 左端の、チェックボックスの列の幅。
+    static let checkWidth: CGFloat = 28
+    static let dateWidth: CGFloat = 118
     static let sizeWidth: CGFloat = 66
     /// 更新日時・サイズの列を出すか（手元のフォルダ同士のときだけ。zip・ssh 先は、調べられない）。
     private var showsFacts = false
@@ -74,6 +76,12 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     private var factsCache: [String: FileFacts?] = [:]
     /// 前に選んでいた行（選択の見た目を、その 2 行だけ描き直すため）。
     private var lastSelectedRow: Int?
+    /// チェックを入れた行（適用の対象）。パスで持つ（絞り込みで隠れても、残る）。
+    private(set) var checked = Set<String>()
+    private let applyBar = NSStackView()
+    private let applyLabel = NSTextField(labelWithString: "")
+    private let applyButton = NSButton(title: "", target: nil, action: nil)
+    private let clearButton = NSButton(title: "", target: nil, action: nil)
 
     init(diff: TreeDiff, roots: (Endpoint, Endpoint)?, kind: ListKind, restoring: State? = nil) {
         self.diff = diff
@@ -91,7 +99,8 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
             col.title = ""          // 余白・操作の列は、見出しを出さない（既定の「Field」を消す）
             col.resizingMask = []
             switch c {
-            case .padL, .padR: col.width = Self.padWidth
+            case .padL: col.width = Self.checkWidth
+            case .padR: col.width = Self.padWidth
             case .padEnd: col.width = 14
             case .nameL, .nameR:
                 col.title = S.t("名前", "Name")
@@ -185,7 +194,8 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         bar.orientation = .horizontal
         bar.spacing = 12
         bar.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
-        for v in [bar, scrollView] {
+        buildApplyBar()
+        for v in [bar, scrollView, applyBar] {
             v.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(v)
         }
@@ -196,8 +206,104 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
             scrollView.topAnchor.constraint(equalTo: bar.bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: applyBar.topAnchor),
+            applyBar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            applyBar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            applyBar.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            applyBar.heightAnchor.constraint(equalToConstant: 34),
         ])
+    }
+
+    // MARK: - チェックして、まとめて適用
+
+    /// 左端のチェックボックスと、下の「N 件をコピー」の帯。手元のフォルダ同士のときだけ出す（zip・ssh 先へは書かない）。
+    private func buildApplyBar() {
+        applyLabel.font = .systemFont(ofSize: 12)
+        applyLabel.textColor = .secondaryLabelColor
+        applyButton.title = S.t("適用…", "Apply…")
+        applyButton.bezelStyle = .rounded
+        applyButton.controlSize = .small
+        applyButton.target = self
+        applyButton.action = #selector(applyTapped)
+        clearButton.title = S.t("チェックを外す", "Clear")
+        clearButton.bezelStyle = .inline
+        clearButton.controlSize = .small
+        clearButton.target = self
+        clearButton.action = #selector(clearChecks)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        for v in [clearButton, applyLabel, spacer, applyButton] as [NSView] { applyBar.addArrangedSubview(v) }
+        applyBar.orientation = .horizontal
+        applyBar.spacing = 10
+        applyBar.edgeInsets = NSEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
+        applyBar.isHidden = syncRoots == nil
+        refreshApplyBar()
+    }
+
+    /// その行を写す向き（チェックできるか）。ファイルで、手元のフォルダ同士で、向きが決まるとき。
+    private func direction(for r: FolderTree.Row) -> FolderPlan.Direction? {
+        guard syncRoots != nil, !r.isDirectory, r.status != .identical else { return nil }
+        return FolderPlan.direction(status: r.status, left: facts(.left, r), right: facts(.right, r))
+    }
+
+    /// チェックした行の、写し方の一覧。
+    func plannedItems() -> [FolderPlan.Item] {
+        guard let (left, right) = syncRoots else { return [] }
+        return diff.rows.filter { checked.contains($0.path) }.compactMap { row -> FolderPlan.Item? in
+            let r = FolderTree.Row(path: row.path, name: (row.path as NSString).lastPathComponent, depth: 0, isDirectory: false,
+                                   status: row.status, diffIndex: nil, isExpanded: false)
+            guard let d = FolderPlan.direction(status: row.status, left: facts(.left, r), right: facts(.right, r)) else { return nil }
+            let target = d == .leftToRight ? right : left
+            let exists = (try? FolderSync.resolve(root: target, relative: row.path)).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+            return FolderPlan.Item(path: row.path, direction: d, overwrites: exists)
+        }
+    }
+
+    private func refreshApplyBar() {
+        let n = plannedItems().count
+        applyLabel.stringValue = n == 0 ? S.t("写す行に、チェックを入れてください", "Check the rows to copy")
+                                        : S.t("\(n) 件をコピー", "\(n) item(s) to copy")
+        applyButton.isEnabled = n > 0
+        clearButton.isHidden = checked.isEmpty
+    }
+
+    /// チェックの入れ外し（できない行は、何もしない）。
+    func toggleCheck(path: String) {
+        guard let r = visible.first(where: { $0.path == path }), direction(for: r) != nil else {
+            if checked.remove(path) != nil { refreshApplyBar() }
+            return
+        }
+        if checked.contains(path) { checked.remove(path) } else { checked.insert(path) }
+        if let row = visible.firstIndex(where: { $0.path == path }) {
+            tableView.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integersIn: 0..<tableView.numberOfColumns))
+        }
+        refreshApplyBar()
+    }
+
+    @objc private func clearChecks() {
+        checked.removeAll()
+        tableView.reloadData()
+        refreshApplyBar()
+    }
+
+    @objc private func applyTapped() {
+        let items = plannedItems()
+        guard !items.isEmpty, let (left, right) = syncRoots else { return }
+        confirm(S.t("\(items.count) 件を適用しますか？", "Apply \(items.count) item(s)?"),
+                detail: FolderPlan.summary(items), button: S.t("適用", "Apply")) { [weak self] in
+            let failures = FolderPlan.execute(items, left: left, right: right)
+            self?.checked.removeAll()
+            self?.onChanged?()
+            if !failures.isEmpty { self?.failMessage(failures.joined(separator: "\n")) }
+        }
+    }
+
+    private func failMessage(_ text: String) {
+        let alert = NSAlert()
+        alert.messageText = S.t("写せなかったものがあります", "Some items could not be copied")
+        alert.informativeText = text
+        alert.alertStyle = .warning
+        if let window = container.window { alert.beginSheetModal(for: window) } else { alert.runModal() }
     }
 
     @objc private func filterChanged(_ sender: NSSegmentedControl) {
@@ -420,7 +526,14 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
                 symbol = GridCellView.symbolImage(name, pointSize: 10, weight: .semibold,
                                                   color: NSColor.secondaryLabelColor.withAlphaComponent(0.55))
             }
-        case .padL: tint = tints.left            // 余白の列にも、その側の色を通す（色の帯が、端から始まる）
+        case .padL:
+            tint = tints.left            // 余白の列にも、その側の色を通す（色の帯が、端から始まる）
+            // 左端のチェックボックス：写せる行だけ（向きが決まる・手元のフォルダ）。チェック済みは、青い印。
+            if direction(for: r) != nil {
+                let on = checked.contains(r.path)
+                symbol = GridCellView.symbolImage(on ? "checkmark.square.fill" : "square", pointSize: 13, weight: .regular,
+                                                  color: on ? .controlAccentColor : NSColor.secondaryLabelColor.withAlphaComponent(0.7))
+            }
         case .padR, .padEnd: tint = tints.right
         }
         let cell = gridCell("list-grid")
@@ -429,7 +542,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         cell.configureMerge(text: text, tint: tint, edgeColor: nil, top: false, bottom: false,
                             rightAligned: rightAligned, dim: dim, current: false, leading: leading, bold: bold, textColor: textColor,
                             thinEmphasis: true, small: small, systemText: true, icon: icon, disclosure: disclosure, symbol: symbol,
-                            separator: separator, selectionFill: selected ? Tint.selection : nil,
+                            separator: separator, selectionFill: nil,
                             stripe: row % 2 == 1 ? Tint.stripe : Tint.base)
         cell.toolTip = column == .gutter ? Self.statusLabel(r.status) : nil
         return cell
@@ -473,6 +586,12 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     /// ディレクトリの行は、クリックで開閉する。
     @objc private func clickRow(_ sender: Any?) {
         let row = tableView.clickedRow
+        // 左端の列（チェックボックス）：チェックの入れ外し。行の選択や、開閉は、動かさない。
+        if visible.indices.contains(row), tableView.clickedColumn >= 0,
+           tableView.tableColumns[tableView.clickedColumn].identifier.rawValue == Column.padL.rawValue {
+            toggleCheck(path: visible[row].path)
+            return
+        }
         guard visible.indices.contains(row), visible[row].isDirectory else { return }
         let path = visible[row].path
         // 絞り込み中は全部開いている（開閉の状態は動かさない）。

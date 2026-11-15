@@ -2273,6 +2273,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         root.alignment = .leading
         root.spacing = 0
         root.translatesAutoresizingMaskIntoConstraints = false
+        // 縦に余った幅は、本体（bodySplit）が取る。見出し・ステータスバーなどは、固有の大きさを持たない NSView なので、
+        // 「伸びにくさの優先度」（hugging）は効かない。実際に伸びを抑えるのは、見出しの中の制約（優先度 250）。
+        // そこで本体に「できるだけ大きくなりたい」という弱い希望（優先度 100）を持たせて、余りが、必ず本体へ行くようにする。
+        // （以前は、引き分けのような決まり方で、本体が潰れて、見出しが伸びる画面が出た。）
+        let grow = bodySplit.heightAnchor.constraint(equalToConstant: 10_000)
+        grow.priority = NSLayoutConstraint.Priority(100)
+        grow.isActive = true
         content.addSubview(root)
         timelineBar.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
         hintCard.material = .popover

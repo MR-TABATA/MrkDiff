@@ -495,3 +495,134 @@ final class FolderTreePresenceTests: XCTestCase {
         XCTAssertNil(onlyLeftDir.left); XCTAssertNotNil(onlyLeftDir.right, "片側だけのディレクトリは、反対側が空欄")
     }
 }
+
+// MARK: - フォルダ比較：チェックして、まとめて適用
+
+final class FolderPlanTests: XCTestCase {
+    private func facts(_ secondsAgo: TimeInterval?) -> FileFacts {
+        FileFacts(size: 1, date: secondsAgo.map { Date(timeIntervalSince1970: 1_000_000 - $0) })
+    }
+
+    func testDirectionFollowsTheStatus() {
+        XCTAssertEqual(FolderPlan.direction(status: .onlyLeft, left: nil, right: nil), .leftToRight)
+        XCTAssertEqual(FolderPlan.direction(status: .onlyRight, left: nil, right: nil), .rightToLeft)
+        XCTAssertNil(FolderPlan.direction(status: .identical, left: facts(1), right: facts(1)))
+    }
+
+    func testAChangedFileIsCopiedFromTheNewerToTheOlder() {
+        XCTAssertEqual(FolderPlan.direction(status: .changed, left: facts(10), right: facts(100)), .leftToRight, "左が新しい")
+        XCTAssertEqual(FolderPlan.direction(status: .changed, left: facts(100), right: facts(10)), .rightToLeft, "右が新しい")
+    }
+
+    func testAChangedFileWithTheSameOrUnknownDateCannotBeDecided() {
+        XCTAssertNil(FolderPlan.direction(status: .changed, left: facts(10), right: facts(10)), "日時が同じなら、機械が決めない")
+        XCTAssertNil(FolderPlan.direction(status: .changed, left: facts(10), right: facts(10.5)))
+        XCTAssertNil(FolderPlan.direction(status: .changed, left: facts(nil), right: facts(10)))
+        XCTAssertNil(FolderPlan.direction(status: .changed, left: nil, right: nil))
+    }
+
+    func testTheSummaryListsTheItemsAndWarnsAboutOverwrites() {
+        let items = [FolderPlan.Item(path: "a.txt", direction: .leftToRight, overwrites: false),
+                     FolderPlan.Item(path: "b.txt", direction: .rightToLeft, overwrites: true)]
+        let text = FolderPlan.summary(items)
+        XCTAssertTrue(text.contains("→  a.txt"))
+        XCTAssertTrue(text.contains("←  b.txt"))
+        XCTAssertTrue(text.contains("1"), "上書きの件数")
+        let many = (0..<15).map { FolderPlan.Item(path: "f\($0)", direction: .leftToRight, overwrites: false) }
+        XCTAssertTrue(FolderPlan.summary(many, limit: 10).contains("5"), "ほか 5 件")
+        XCTAssertFalse(FolderPlan.summary(many, limit: 10).contains("f12"))
+    }
+
+    func testExecuteCopiesInTheDirectionOfEachItemAndKeepsGoingAfterAFailure() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mrkdiff-plan-\(UUID().uuidString)")
+        let l = tmp.appendingPathComponent("l"), r = tmp.appendingPathComponent("r")
+        try FileManager.default.createDirectory(at: l, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: r, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try Data("from-left".utf8).write(to: l.appendingPathComponent("a.txt"))
+        try Data("from-right".utf8).write(to: r.appendingPathComponent("b.txt"))
+        try Data("new".utf8).write(to: l.appendingPathComponent("c.txt"))
+        try Data("old".utf8).write(to: r.appendingPathComponent("c.txt"))
+        let items = [FolderPlan.Item(path: "a.txt", direction: .leftToRight, overwrites: false),
+                     FolderPlan.Item(path: "missing.txt", direction: .leftToRight, overwrites: false),     // 元が無い → 失敗
+                     FolderPlan.Item(path: "b.txt", direction: .rightToLeft, overwrites: false),
+                     FolderPlan.Item(path: "c.txt", direction: .leftToRight, overwrites: true)]
+        let failures = FolderPlan.execute(items, left: l, right: r)
+        XCTAssertEqual(failures.count, 1)
+        XCTAssertTrue(failures[0].hasPrefix("missing.txt"))
+        XCTAssertEqual(try String(contentsOf: r.appendingPathComponent("a.txt"), encoding: .utf8), "from-left")
+        XCTAssertEqual(try String(contentsOf: l.appendingPathComponent("b.txt"), encoding: .utf8), "from-right")
+        XCTAssertEqual(try String(contentsOf: r.appendingPathComponent("c.txt"), encoding: .utf8), "new", "失敗のあとも、続けた")
+    }
+
+    func testExecuteRefusesToEscapeTheRoot() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mrkdiff-plan2-\(UUID().uuidString)")
+        let l = tmp.appendingPathComponent("l"), r = tmp.appendingPathComponent("r")
+        try FileManager.default.createDirectory(at: l, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: r, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let failures = FolderPlan.execute([FolderPlan.Item(path: "../escape.txt", direction: .leftToRight, overwrites: false)], left: l, right: r)
+        XCTAssertEqual(failures.count, 1, "根の外へは、書かない")
+    }
+}
+
+@MainActor
+final class ListPaneCheckTests: XCTestCase {
+    func testCheckingRowsPlansTheRightDirectionsAndApplyingCopies() throws {
+        _ = NSApplication.shared
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mrkdiff-check-\(UUID().uuidString)")
+        let l = tmp.appendingPathComponent("l"), r = tmp.appendingPathComponent("r")
+        try FileManager.default.createDirectory(at: l, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: r, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        func put(_ dir: URL, _ name: String, _ text: String, daysAgo: Double) throws {
+            let u = dir.appendingPathComponent(name)
+            try Data(text.utf8).write(to: u)
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-daysAgo * 86_400)], ofItemAtPath: u.path)
+        }
+        try put(l, "only-left.txt", "L", daysAgo: 1)
+        try put(r, "only-right.txt", "R", daysAgo: 1)
+        try put(l, "newer-left.txt", "new-left", daysAgo: 1); try put(r, "newer-left.txt", "old-right", daysAgo: 5)
+        try put(l, "newer-right.txt", "old-left", daysAgo: 9); try put(r, "newer-right.txt", "new-right", daysAgo: 2)
+        try put(l, "same-date.txt", "aaa", daysAgo: 3); try put(r, "same-date.txt", "bbb", daysAgo: 3)
+        try put(l, "same.txt", "same", daysAgo: 3); try put(r, "same.txt", "same", daysAgo: 4)
+
+        let lt = try RemoteTree.local(l), rt = try RemoteTree.local(r)
+        let diff = TreeDiff.compare(leftPaths: lt.keys.sorted(), rightPaths: rt.keys.sorted(), leftHash: { lt[$0] }, rightHash: { rt[$0] })
+        let pane = ListPane(diff: diff, roots: (.local(l), .local(r)), kind: .folder)
+        XCTAssertTrue(pane.plannedItems().isEmpty, "既定は、何もチェックしない（勝手に書かない）")
+
+        for name in ["only-left.txt", "only-right.txt", "newer-left.txt", "newer-right.txt", "same-date.txt", "same.txt"] {
+            pane.toggleCheck(path: name)
+        }
+        let planned = Dictionary(uniqueKeysWithValues: pane.plannedItems().map { ($0.path, $0) })
+        XCTAssertEqual(planned["only-left.txt"]?.direction, .leftToRight)
+        XCTAssertEqual(planned["only-right.txt"]?.direction, .rightToLeft)
+        XCTAssertEqual(planned["newer-left.txt"]?.direction, .leftToRight, "新しい左から、古い右へ")
+        XCTAssertEqual(planned["newer-right.txt"]?.direction, .rightToLeft)
+        XCTAssertNil(planned["same-date.txt"], "日時が同じで内容が違うものは、向きを決められないので、チェックできない")
+        XCTAssertNil(planned["same.txt"], "同じものは、チェックできない")
+        XCTAssertEqual(planned["newer-left.txt"]?.overwrites, true)
+        XCTAssertEqual(planned["only-left.txt"]?.overwrites, false)
+
+        pane.toggleCheck(path: "only-left.txt")                      // もう一度で、外れる
+        XCTAssertNil(pane.plannedItems().first { $0.path == "only-left.txt" })
+
+        XCTAssertTrue(FolderPlan.execute(pane.plannedItems(), left: l, right: r).isEmpty)
+        XCTAssertEqual(try String(contentsOf: l.appendingPathComponent("only-right.txt"), encoding: .utf8), "R")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: r.appendingPathComponent("only-left.txt").path), "チェックを外したものは、写さない")
+        XCTAssertEqual(try String(contentsOf: r.appendingPathComponent("newer-left.txt"), encoding: .utf8), "new-left")
+        XCTAssertEqual(try String(contentsOf: l.appendingPathComponent("newer-right.txt"), encoding: .utf8), "new-right")
+        XCTAssertEqual(try String(contentsOf: r.appendingPathComponent("same-date.txt"), encoding: .utf8), "bbb", "触っていない")
+    }
+
+    func testNothingCanBeCheckedWithoutLocalFolders() {
+        _ = NSApplication.shared
+        let l = ["a.txt": "1"], r = ["a.txt": "2"]
+        let diff = TreeDiff.compare(leftPaths: l.keys.sorted(), rightPaths: r.keys.sorted(), leftHash: { l[$0] }, rightHash: { r[$0] })
+        let pane = ListPane(diff: diff, roots: nil, kind: .folder)
+        pane.toggleCheck(path: "a.txt")
+        XCTAssertTrue(pane.plannedItems().isEmpty, "手元のフォルダ同士でなければ、書き込みを出さない")
+        XCTAssertTrue(pane.checked.isEmpty)
+    }
+}
