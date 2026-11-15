@@ -373,13 +373,29 @@ final class GridCellView: NSView {
     private var changedRow = false
     private var kind: TextRows.Kind = .equal
     private var top = false, bottom = false
+    /// 3-way の画面が使う：線の色を直接指定する／右寄せ（行番号）／薄い字。
+    private var edgeColor: NSColor?
+    private var rightAligned = false
+    private var dim = false
+    /// いま選んでいる塊：線を太く、アクセント色にする。
+    private var emphasized3 = false
 
     override var isFlipped: Bool { true }
+
+    func configureMerge(text: String, tint: NSColor?, edgeColor: NSColor?, top: Bool, bottom: Bool,
+                        rightAligned: Bool = false, dim: Bool = false, current: Bool = false) {
+        self.emphasized3 = current
+        self.text = text; self.tint = tint; self.emphasized = false; self.changedRow = false
+        self.kind = .equal; self.top = top; self.bottom = bottom
+        self.edgeColor = edgeColor; self.rightAligned = rightAligned; self.dim = dim
+        needsDisplay = true
+    }
 
     func configure(text: String, tint: NSColor?, emphasized: Bool, changedRow: Bool,
                    kind: TextRows.Kind, top: Bool, bottom: Bool) {
         self.text = text; self.tint = tint; self.emphasized = emphasized; self.changedRow = changedRow
         self.kind = kind; self.top = top; self.bottom = bottom
+        self.edgeColor = nil; self.rightAligned = false; self.dim = false; self.emphasized3 = false
         needsDisplay = true
     }
 
@@ -388,14 +404,22 @@ final class GridCellView: NSView {
         let font = Settings.font(weight: emphasized ? .bold : .regular)
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
-        let color = changedRow ? TextTable.Tint.changedText : Settings.text
+        style.alignment = rightAligned ? .right : .left
+        let color = dim ? Settings.dimText : (changedRow ? TextTable.Tint.changedText : Settings.text)
         let s = NSAttributedString(string: text.replacingOccurrences(of: "\n", with: "⏎").replacingOccurrences(of: "\t", with: "→"),
                                    attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
         let h = s.size().height
         s.draw(in: NSRect(x: 6, y: (bounds.height - h) / 2, width: max(0, bounds.width - 10), height: h))
         NSColor.separatorColor.withAlphaComponent(0.35).setFill()
         NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
-        HunkEdges.draw(in: bounds, kind: kind, top: top, bottom: bottom)
+        if let edgeColor {
+            let t = emphasized3 ? HunkEdges.thickness + 2 : HunkEdges.thickness
+            (emphasized3 ? NSColor.controlAccentColor : edgeColor).setFill()
+            if top { NSRect(x: 0, y: 0, width: bounds.width, height: t).fill() }
+            if bottom { NSRect(x: 0, y: bounds.height - t, width: bounds.width, height: t).fill() }
+        } else {
+            HunkEdges.draw(in: bounds, kind: kind, top: top, bottom: bottom)
+        }
     }
 }
 

@@ -66,7 +66,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let args = CommandLine.arguments.dropFirst().filter { arg in
             !arg.hasPrefix("-") && (FileManager.default.fileExists(atPath: arg) || arg.contains(":"))
         }
-        if args.count == 2 {
+        if CommandLine.arguments.contains("--merge3"), args.count >= 3 {
+            // `MrkDiff --merge3 自分 元 相手 [結果の書き出し先]`（git mergetool の LOCAL BASE REMOTE MERGED と同じ順）
+            let urls = args.map { URL(fileURLWithPath: $0) }
+            frontOrNewWindow().openMerge3(mine: urls[0], base: urls[1], theirs: urls[2], output: urls.count >= 4 ? urls[3] : nil)
+        } else if args.count == 2 {
             // `MrkDiff a.txt host:/path/a.txt` のように、ssh 先も渡せる（CLI の `mrdiff` と同じ書き方）。
             let sides = args.map { arg -> Endpoint in
                 PathInput.parseRemote(arg).map { .remote($0) } ?? .local(URL(fileURLWithPath: arg))
@@ -137,6 +141,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
     }
 
     // MARK: - メニュー
+
+    /// 3-way マージ：自分・共通の元・相手を、順に選ぶ。結果を書く先は、保存のときに決める。
+    @objc func openMerge3Files(_ sender: Any?) {
+        let target = frontOrNewWindow()
+        let steps = [(S.t("自分のファイル", "Your file (mine)"), S.t("自分が変更した版", "The version you changed")),
+                     (S.t("共通の元のファイル", "Common ancestor (base)"), S.t("どちらも変更する前の版", "The version before either change")),
+                     (S.t("相手のファイル", "Their file (theirs)"), S.t("相手が変更した版", "The version they changed"))]
+        func ask(_ i: Int, _ picked: [URL]) {
+            let panel = NSOpenPanel()
+            panel.title = S.t("3-way マージ（\(i + 1) / 3）", "3-Way Merge (\(i + 1) of 3)")
+            panel.message = steps[i].0 + " — " + steps[i].1
+            panel.prompt = i == 2 ? S.t("マージを開く", "Open Merge") : S.t("次へ", "Next")
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = false
+            panel.begin { response in
+                guard response == .OK, let url = panel.url else { return }
+                if i == 2 { target.openMerge3(mine: picked[0], base: picked[1], theirs: url, output: nil) } else { ask(i + 1, picked + [url]) }
+            }
+        }
+        ask(0, [])
+    }
 
     @objc func openTwoFiles(_ sender: Any?) {
         // どのタブへ入れるかは、パネルを出す前に決めておく。パネルを閉じた直後は
@@ -288,6 +313,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let open = NSMenuItem(title: S.menuOpen, action: #selector(openTwoFiles(_:)), keyEquivalent: "o")
         open.target = self
         fileMenu.addItem(open)
+        let openMerge3 = NSMenuItem(title: S.t("3 つのファイルでマージ…", "3-Way Merge…"), action: #selector(openMerge3Files(_:)), keyEquivalent: "")
+        openMerge3.target = self
+        fileMenu.addItem(openMerge3)
         let openPath = NSMenuItem(title: S.menuOpenByPath, action: #selector(openByPath(_:)), keyEquivalent: "o")
         openPath.keyEquivalentModifierMask = [.command, .shift]
         openPath.target = self

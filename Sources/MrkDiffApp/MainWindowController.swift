@@ -317,6 +317,46 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         load(a: a, b: b)
     }
 
+    /// 3-way マージを、新しいタブで開く（自分・共通の元・相手。`output` は、結果を書き出す先）。
+    func openMerge3(mine: URL, base: URL, theirs: URL, output: URL?) {
+        guard mayUse else { NSSound.beep(); return }
+        switch Merge3Pane.load(mine: mine, base: base, theirs: theirs, output: output) {
+        case .failure(let error):
+            let alert = NSAlert()
+            alert.messageText = S.t("3-way マージを開けません", "Cannot open the 3-way merge")
+            alert.informativeText = error.message
+            alert.runModal()
+        case .success(let merge):
+            closeTimelineBar()
+            if current.urlA != nil || current.urlB != nil || current.pendingA != nil || current.hasRemote {
+                sessions.append(Session())
+                activeIndex = sessions.count - 1
+            }
+            let session = current
+            session.urlA = mine; session.urlB = theirs
+            session.labelAText = S.t("自分", "Mine"); session.labelBText = S.t("相手", "Theirs")
+            session.summaryText = merge.summary
+            session.windowTitle = "\(mine.lastPathComponent) ⇄ \(theirs.lastPathComponent) — MrkDiff"
+            session.pane = merge
+            merge.onDirtyChange = { [weak self] _ in self?.refreshDirtyUI() }
+            merge.onChanged = { [weak self, weak merge, weak session] in
+                guard let self, let merge, let session, session === self.current else { return }
+                self.spots.titles = merge.spotTitles
+                self.summary.stringValue = merge.summary
+                session.summaryText = merge.summary
+            }
+            reloadTabs()
+            renderActiveSession()
+            // 表の大きさが決まってから、最初の競合へ動く。
+            DispatchQueue.main.async { [weak self, weak merge] in
+                guard let self, let merge, !merge.spotTitles.isEmpty else { return }
+                let first = merge.currentSpotForTesting ?? 0
+                merge.reveal(spot: first)
+                self.spots.select(first)
+            }
+        }
+    }
+
     /// 「パスを指定して開く」。両方あれば新しいタブで比べる。片方だけなら、その側だけ差し替える
     /// （「左を選び直す」と同じ扱い）。
     func openPaths(left: URL?, right: URL?) {
@@ -942,13 +982,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 未保存の印（窓の閉じるボタンの点・ステータスバー）。
     private func refreshDirtyUI() {
-        let dirty = sessions.contains { ($0.pane as? TextEditPane)?.isDirty == true }
-        window?.isDocumentEdited = dirty
-        statusBar.setDirty((pane as? TextEditPane)?.isDirty == true)
+        func isDirty(_ p: DiffPane?) -> Bool { (p as? TextEditPane)?.isDirty == true || (p as? Merge3Pane)?.isDirty == true }
+        window?.isDocumentEdited = sessions.contains { isDirty($0.pane) }
+        statusBar.setDirty(isDirty(pane))
     }
 
     /// 編集の内容を、ファイルへ書く（⌘S）。書く直前に、ディスクが読み込んだときのままか確かめる。
     @objc func saveEdits(_ sender: Any?) {
+        if let merge = pane as? Merge3Pane {
+            guard mayUse, merge.isDirty else { NSSound.beep(); return }
+            save(merge: merge)
+            return
+        }
         guard mayUse, let editor = pane as? TextEditPane, editor.isDirty else { NSSound.beep(); return }
         save(editor: editor)
     }
@@ -978,8 +1023,58 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         return true
     }
 
+    /// 3-way の結果を書く。競合が残っていれば、確かめる。書く先が決まっていなければ、選んでもらう。
+    @discardableResult
+    private func save(merge: Merge3Pane) -> Bool {
+        if merge.outputURL == nil {
+            let panel = NSSavePanel()
+            panel.message = S.t("マージの結果を保存する場所", "Where to save the merged result")
+            panel.nameFieldStringValue = merge.names.mine
+            guard panel.runModal() == .OK, let url = panel.url else { return false }
+            merge.outputURL = url
+        }
+        guard let url = merge.outputURL else { return false }
+        let left = merge.unresolvedCount
+        if left > 0 {
+            let alert = NSAlert()
+            alert.messageText = S.t("解決していない競合が \(left) 件あります", "\(left) conflict(s) are unresolved")
+            alert.informativeText = S.t("このまま保存すると、競合マーカー（<<<<<<< など）が、ファイルに残ります。",
+                                        "Saving now leaves conflict markers (<<<<<<< …) in the file.")
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: S.t("このまま保存", "Save Anyway"))
+            alert.addButton(withTitle: S.t("やめる", "Cancel"))
+            guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        }
+        do {
+            try merge.dataToSave().write(to: url, options: .atomic)
+            merge.didSave()
+        } catch {
+            showWriteError(title: S.mergeWriteFailedTitle, url: url, why: error.localizedDescription)
+            return false
+        }
+        refreshDirtyUI()
+        return true
+    }
+
     /// 未保存の編集があるタブを手放す前の確認。true なら、進んでよい。
     private func resolveUnsaved(_ session: Session) -> Bool {
+        if let merge = session.pane as? Merge3Pane {
+            guard merge.isDirty else { return true }
+            let alert = NSAlert()
+            alert.messageText = S.t("マージの結果を保存しますか？", "Do you want to save the merged result?")
+            alert.informativeText = merge.unresolvedCount > 0
+                ? S.t("解決していない競合が \(merge.unresolvedCount) 件あります。", "\(merge.unresolvedCount) conflict(s) are unresolved.")
+                : S.t("結果が、まだ保存されていません。", "The result has not been saved.")
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: S.t("保存", "Save"))
+            alert.addButton(withTitle: S.t("保存しない", "Don't Save"))
+            alert.addButton(withTitle: S.t("やめる", "Cancel"))
+            switch alert.runModal() {
+            case .alertFirstButtonReturn: return save(merge: merge)
+            case .alertSecondButtonReturn: merge.discardChanges(); return true
+            default: return false
+            }
+        }
         guard let editor = session.pane as? TextEditPane else { return true }
         editor.flushPending()
         guard editor.isDirty else { return true }
@@ -1057,6 +1152,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             spots.titles = []
         }
         refreshNameLabels()
+        headerBox.isHidden = session.pane is Merge3Pane   // 3 画面は、列の見出しを自分で持つ
         summary.stringValue = session.loadError ?? session.summaryText
         statusBar.setInfo(Self.statusInfo(for: session.pane))
         refreshDirtyUI()
@@ -1096,6 +1192,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// ステータスバーの「文字コード · 改行」。テキストの比較のときだけ。
     private static func statusInfo(for pane: DiffPane?) -> String {
         if let csv = pane as? CSVPane { return csv.infoText }
+        if let m = pane as? Merge3Pane { return m.infoText }
         let rows: TextRows?
         switch pane {
         case let t as TextTable: rows = t.rows
@@ -1450,7 +1547,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             item.state = historyVisible ? .on : .off
             return true
         case #selector(saveEdits(_:)):
-            return mayUse && (pane as? TextEditPane)?.isDirty == true
+            return mayUse && ((pane as? TextEditPane)?.isDirty == true || (pane as? Merge3Pane)?.isDirty == true)
         case #selector(toggleEditMode(_:)):
             item.state = current.editMode && pane is TextEditPane ? .on : .off
             guard mayUse, pane is TextEditPane || pane is TextTable || pane is CSVPane else { return false }
@@ -1719,6 +1816,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 切り替えたあとの記録は捨てる）。**書いた後に別の場所で変えられていたら戻さない** ──
     /// 戻すと、その変更を黙って消してしまう。
     @objc func undoMerge(_ sender: Any?) {
+        if let merge = pane as? Merge3Pane { guard mayUse else { NSSound.beep(); return }; merge.undo(); return }
         if let editor = pane as? TextEditPane { guard mayUse else { NSSound.beep(); return }; editor.undo(); return }   // 編集中は、編集の取り消し
         guard mayUse, let urlA, let urlB else { NSSound.beep(); return }
         let session = current
@@ -1771,6 +1869,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 戻した適用をやり直す（⌘⇧Z）。戻した直後の中身のままのときだけ ── 戻したあとに
     /// 別の場所で変えられていたら、その変更を消さない。
     @objc func redoMerge(_ sender: Any?) {
+        if let merge = pane as? Merge3Pane { guard mayUse else { NSSound.beep(); return }; merge.redo(); return }
         if let editor = pane as? TextEditPane { guard mayUse else { NSSound.beep(); return }; editor.redo(); return }
         guard mayUse, let urlA, let urlB else { NSSound.beep(); return }
         let session = current
@@ -1821,6 +1920,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private var canUndoMerge: Bool {
+        if let merge = pane as? Merge3Pane { return mayUse && merge.canUndo }
         if let editor = pane as? TextEditPane { return mayUse && editor.canUndo }
         guard mayUse, let urlA, let urlB else { return false }
         if current.mergeHistory.contains(where: { $0.url == urlA || $0.url == urlB }) {
@@ -1831,6 +1931,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private var canRedoMerge: Bool {
+        if let merge = pane as? Merge3Pane { return mayUse && merge.canRedo }
         if let editor = pane as? TextEditPane { return mayUse && editor.canRedo }
         guard mayUse, let urlA, let urlB else { return false }
         if current.mergeRedo.contains(where: { $0.url == urlA || $0.url == urlB }) {
@@ -1887,7 +1988,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 表が入っているスクロールビュー（Hex・テキスト・一覧・フォント）。画像・PDF は自前の見方なので nil。
     private var paneScrollView: NSScrollView? {
-        (pane as? TextTable)?.scrollView ?? (pane as? TextEditPane)?.scrollView ?? (pane as? CSVPane)?.scrollView ?? (pane as? ListPane)?.scrollView ?? pane?.view as? NSScrollView   // TextTable は地図との入れ物が view
+        (pane as? TextTable)?.scrollView ?? (pane as? TextEditPane)?.scrollView ?? (pane as? CSVPane)?.scrollView ?? (pane as? Merge3Pane)?.scrollView ?? (pane as? ListPane)?.scrollView ?? pane?.view as? NSScrollView   // TextTable は地図との入れ物が view
     }
 
     @objc func scrollToTop(_ sender: Any?) { scrollPane(toBottom: false) }
