@@ -86,7 +86,8 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         if kind == .folder, let roots, case .local = roots.0, case .local = roots.1 { showsFacts = true }
         for c in Column.allCases {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(c.rawValue))
-            col.headerCell.font = .systemFont(ofSize: 11, weight: .semibold)
+            col.headerCell.font = .systemFont(ofSize: 11, weight: .regular)
+            col.headerCell.textColor = .secondaryLabelColor
             col.title = ""          // 余白・操作の列は、見出しを出さない（既定の「Field」を消す）
             col.resizingMask = []
             switch c {
@@ -387,8 +388,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
             let isLeft = column == .nameL
             tint = isLeft ? tints.left : tints.right
             if isLeft ? r.hasLeft : r.hasRight {
-                text = r.name
-                bold = r.isDirectory
+                text = r.name       // 太字にしない（フォルダは、青いアイコンで区別する）
                 leading = 8 + CGFloat(r.depth) * 16
                 disclosure = r.isDirectory ? r.isExpanded : nil
                 icon = Self.icon(for: r)
