@@ -566,7 +566,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// タブを閉じる（ファイル ▸ 比較を消す・⌘⌫・ツールバー「消す」もここ）。
     /// 最後の 1 つを閉じても、窓は閉じない ── 代わりに空のタブへ戻る。
     private func closeTab(at i: Int) {
-        guard sessions.indices.contains(i) else { return }
+        guard sessions.indices.contains(i), resolveUnsaved(sessions[i]) else { return }
         closeTimelineBar()
         // 2 つ揃った比較だけ覚える（片方だけ待っているタブや空のタブは、戻す先が無い）。
         if let a = sessions[i].urlA, let b = sessions[i].urlB, !sessions[i].hasRemote {
@@ -592,6 +592,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `load(a:b:)` の中身。設定変更で開いている複数のタブを読み直すときは、
     /// `target` に今のタブ以外も渡す（`Session` は private なので、この口も private）。
     private func reload(a: URL, b: URL, target: Session) {
+        guard resolveUnsaved(target) else { return }   // 未保存の編集を、黙って捨てない
         // ssh 先を含む組は、取り直してから読む（手元の写しは、その取り直しの途中で作る）。
         if target.hasRemote { reloadRemote(target); return }
         reloadLocal(a: a, b: b, target: target)
@@ -759,7 +760,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case .text(let rows, let a, let b, let raw, let structuredLabels):
             if session.editMode, raw, a + b <= Self.editableByteLimit {
                 // 編集モード：折り畳みなしの全行を、編集できる左右の画面に。
-                let editor = TextEditPane(rows: TextRows(diff: rows.diff, marks: rows.marks, collapseIdentical: false))
+                let editor = TextEditPane(
+                    rows: TextRows(diff: rows.diff, marks: rows.marks, collapseIdentical: false),
+                    left: EditSource.make(url: session.urlA, source: rows.diff.left,
+                                          isLocalFile: session.remoteA == nil && !session.isClipboardA),
+                    right: EditSource.make(url: session.urlB, source: rows.diff.right,
+                                           isLocalFile: session.remoteB == nil && !session.isClipboardB))
+                editor.onDirtyChange = { [weak self] _ in self?.refreshDirtyUI() }
                 // 編集で比較が組み直されたら、要約と違いの一覧を取り直す。
                 editor.onChanged = { [weak self, weak editor] in
                     guard let self, let editor else { return }
@@ -889,9 +896,75 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 編集モードにできる大きさ（左右の合計）。これを超えるものは、軽い表のまま。
     static let editableByteLimit = 4_000_000
 
+    // MARK: - 保存・未保存
+
+    /// 未保存の印（窓の閉じるボタンの点・ステータスバー）。
+    private func refreshDirtyUI() {
+        let dirty = sessions.contains { ($0.pane as? TextEditPane)?.isDirty == true }
+        window?.isDocumentEdited = dirty
+        statusBar.setDirty((pane as? TextEditPane)?.isDirty == true)
+    }
+
+    /// 編集の内容を、ファイルへ書く（⌘S）。書く直前に、ディスクが読み込んだときのままか確かめる。
+    @objc func saveEdits(_ sender: Any?) {
+        guard mayUse, let editor = pane as? TextEditPane, editor.isDirty else { NSSound.beep(); return }
+        save(editor: editor)
+    }
+
+    @discardableResult
+    private func save(editor: TextEditPane) -> Bool {
+        for w in editor.pendingWrites() {
+            if let disk = try? Data(contentsOf: w.url), disk != w.original {
+                let alert = NSAlert()
+                alert.messageText = S.t("ほかで書き換えられています", "The file was changed elsewhere")
+                alert.informativeText = S.t("「\(w.url.lastPathComponent)」は、読み込んだあとに、ほかで書き換えられています。上書きすると、その変更は失われます。",
+                                            "“\(w.url.lastPathComponent)” was modified after it was loaded. Saving will discard those changes.")
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: S.t("上書き", "Overwrite"))
+                alert.addButton(withTitle: S.t("やめる", "Cancel"))
+                guard alert.runModal() == .alertFirstButtonReturn else { return false }
+            }
+            do {
+                try w.data.write(to: w.url, options: .atomic)
+                editor.didSave(left: w.left, data: w.data)
+            } catch {
+                showWriteError(title: S.mergeWriteFailedTitle, url: w.url, why: error.localizedDescription)
+                return false
+            }
+        }
+        refreshDirtyUI()
+        return true
+    }
+
+    /// 未保存の編集があるタブを手放す前の確認。true なら、進んでよい。
+    private func resolveUnsaved(_ session: Session) -> Bool {
+        guard let editor = session.pane as? TextEditPane else { return true }
+        editor.flushPending()
+        guard editor.isDirty else { return true }
+        let names = editor.pendingWrites().map { $0.url.lastPathComponent }.joined(separator: "、")
+        let alert = NSAlert()
+        alert.messageText = S.t("変更を保存しますか？", "Do you want to save the changes?")
+        alert.informativeText = S.t("「\(names)」に、保存されていない変更があります。", "“\(names)” has unsaved changes.")
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: S.t("保存", "Save"))
+        alert.addButton(withTitle: S.t("保存しない", "Don't Save"))
+        alert.addButton(withTitle: S.t("やめる", "Cancel"))
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return save(editor: editor)
+        case .alertSecondButtonReturn: editor.discardChanges(); return true
+        default: return false
+        }
+    }
+
+    /// 窓を閉じる・アプリを終わる前に、全タブの未保存を確かめる。
+    func confirmCanClose() -> Bool { sessions.allSatisfy { resolveUnsaved($0) } }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool { confirmCanClose() }
+
     /// 編集モードの出入り（⌘E）。比較をやり直して、画面を差し替える。
     @objc func toggleEditMode(_ sender: Any?) {
         guard mayUse, let a = urlA, let b = urlB, pane is TextTable || pane is TextEditPane else { NSSound.beep(); return }
+        if current.editMode, !resolveUnsaved(current) { return }   // 抜ける前に、未保存の確認
         if !current.editMode, let table = pane as? TextTable {
             let size = table.rows.diff.left.data.count + table.rows.diff.right.data.count
             guard table.isMergeable, size <= Self.editableByteLimit else {
@@ -941,6 +1014,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         refreshNameLabels()
         summary.stringValue = session.loadError ?? session.summaryText
         statusBar.setInfo(Self.statusInfo(for: session.pane))
+        refreshDirtyUI()
         statusBar.setSpots(index: nil, count: spots.titles.count)
         window?.title = session.pane != nil ? session.windowTitle : "MrkDiff"
     }
@@ -978,7 +1052,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         default: rows = nil
         }
         guard let rows else { return "" }
-        return StatusInfo.combine(left: StatusInfo.describe(rows.diff.left.data), right: StatusInfo.describe(rows.diff.right.data))
+        let base = StatusInfo.combine(left: StatusInfo.describe(rows.diff.left.data), right: StatusInfo.describe(rows.diff.right.data))
+        if let note = (pane as? TextEditPane)?.notEditableNote { return base + "  ·  🔒 " + note }
+        return base
     }
 
     /// 「違い 2 / 3」を押したとき：違いの一覧を、ポップオーバーで。
@@ -1206,6 +1282,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return mayUse && !closedComparisons.isEmpty
         case #selector(nextSpot(_:)), #selector(previousSpot(_:)):
             return pane != nil && mayUse
+        case #selector(saveEdits(_:)):
+            return mayUse && (pane as? TextEditPane)?.isDirty == true
         case #selector(toggleEditMode(_:)):
             item.state = current.editMode && pane is TextEditPane ? .on : .off
             guard mayUse, pane is TextEditPane || pane is TextTable else { return false }
@@ -1449,6 +1527,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 切り替えたあとの記録は捨てる）。**書いた後に別の場所で変えられていたら戻さない** ──
     /// 戻すと、その変更を黙って消してしまう。
     @objc func undoMerge(_ sender: Any?) {
+        if let editor = pane as? TextEditPane { guard mayUse else { NSSound.beep(); return }; editor.undo(); return }   // 編集中は、編集の取り消し
         guard mayUse, let urlA, let urlB else { NSSound.beep(); return }
         let session = current
         while let last = session.mergeHistory.last, last.url != urlA, last.url != urlB {
@@ -1499,6 +1578,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 戻した適用をやり直す（⌘⇧Z）。戻した直後の中身のままのときだけ ── 戻したあとに
     /// 別の場所で変えられていたら、その変更を消さない。
     @objc func redoMerge(_ sender: Any?) {
+        if let editor = pane as? TextEditPane { guard mayUse else { NSSound.beep(); return }; editor.redo(); return }
         guard mayUse, let urlA, let urlB else { NSSound.beep(); return }
         let session = current
         while let last = session.mergeRedo.last, last.url != urlA, last.url != urlB {
@@ -1547,6 +1627,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private var canUndoMerge: Bool {
+        if let editor = pane as? TextEditPane { return mayUse && editor.canUndo }
         guard mayUse, let urlA, let urlB else { return false }
         if current.mergeHistory.contains(where: { $0.url == urlA || $0.url == urlB }) {
             return true
@@ -1556,6 +1637,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private var canRedoMerge: Bool {
+        if let editor = pane as? TextEditPane { return mayUse && editor.canRedo }
         guard mayUse, let urlA, let urlB else { return false }
         if current.mergeRedo.contains(where: { $0.url == urlA || $0.url == urlB }) {
             return true

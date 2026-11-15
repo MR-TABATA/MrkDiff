@@ -20,8 +20,10 @@ enum StatusInfo {
         return encoding + " · " + eol(of: head)
     }
 
-    /// 改行の種類。混ざっていれば「混在」、改行が無ければ「改行なし」。
-    static func eol(of data: Data) -> String {
+    enum LineEnding: Equatable { case none, lf, crlf, cr, mixed }
+
+    /// 改行の種類を数える。
+    static func lineEnding(of data: Data) -> LineEnding {
         var lf = 0, crlf = 0, cr = 0
         var prev: UInt8 = 0
         for b in data {
@@ -31,9 +33,20 @@ enum StatusInfo {
         }
         cr = max(cr, 0)
         let kinds = [lf > 0, crlf > 0, cr > 0].filter { $0 }.count
-        if kinds == 0 { return S.t("改行なし", "no line breaks") }
-        if kinds > 1 { return S.t("改行が混在", "mixed line endings") }
-        return crlf > 0 ? "CRLF" : (cr > 0 ? "CR" : "LF")
+        if kinds == 0 { return .none }
+        if kinds > 1 { return .mixed }
+        return crlf > 0 ? .crlf : (cr > 0 ? .cr : .lf)
+    }
+
+    /// 改行の種類。混ざっていれば「混在」、改行が無ければ「改行なし」。
+    static func eol(of data: Data) -> String {
+        switch lineEnding(of: data) {
+        case .none: return S.t("改行なし", "no line breaks")
+        case .mixed: return S.t("改行が混在", "mixed line endings")
+        case .crlf: return "CRLF"
+        case .cr: return "CR"
+        case .lf: return "LF"
+        }
     }
 
     /// 左右の見立てを 1 つにまとめる（同じなら 1 つ、違えば「左 …／右 …」）。

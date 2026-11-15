@@ -3,14 +3,29 @@ import AppKit
 import MrDiffCore
 @testable import MrkDiffApp
 
+/// 試験用：左右の中身から、編集できる画面を作る（保存先は仮の URL。書き込みはしない）。
+@MainActor
+func makeEditPane(_ a: String, _ b: String) -> TextEditPane {
+    _ = NSApplication.shared
+    return makeEditPane(data: (Data(a.utf8), Data(b.utf8)))
+}
+
+@MainActor
+func makeEditPane(data: (Data, Data), localA: Bool = true, localB: Bool = true) -> TextEditPane {
+    _ = NSApplication.shared
+    let l = TextSource(data: data.0), r = TextSource(data: data.1)
+    let rows = TextRows(diff: compareText(l, r), collapseIdentical: false)
+    let dir = FileManager.default.temporaryDirectory
+    return TextEditPane(rows: rows,
+                        left: EditSource.make(url: dir.appendingPathComponent("mrkdiff-a.txt"), source: l, isLocalFile: localA),
+                        right: EditSource.make(url: dir.appendingPathComponent("mrkdiff-b.txt"), source: r, isLocalFile: localB))
+}
+
 /// 編集画面：左右の行数がそろい、片側にしか無い行の反対側はゴースト（空）になる。
 @MainActor
 final class TextEditPaneTests: XCTestCase {
 
-    private func pane(_ a: String, _ b: String) -> TextEditPane {
-        _ = NSApplication.shared
-        return TextEditPane(rows: TextRows(diff: compareText(a, b), collapseIdentical: false))
-    }
+    private func pane(_ a: String, _ b: String) -> TextEditPane { makeEditPane(a, b) }
 
     private func lines(_ s: String) -> [String] {
         var parts = s.components(separatedBy: "\n")
@@ -50,8 +65,8 @@ final class TextEditPaneTests: XCTestCase {
     }
 
     func testSpotTitlesMatchTheTable() {
-        let rows = TextRows(diff: compareText("a\nb\nc\n", "a\nB\nc\n"), collapseIdentical: false)
-        XCTAssertEqual(TextEditPane(rows: rows).spotTitles, TextTable.spotTitles(rows: rows, structuredLabels: nil))
+        let p = pane("a\nb\nc\n", "a\nB\nc\n")
+        XCTAssertEqual(p.spotTitles, TextTable.spotTitles(rows: p.rows, structuredLabels: nil))
     }
 }
 
@@ -59,10 +74,7 @@ final class TextEditPaneTests: XCTestCase {
 @MainActor
 final class TextEditPaneTypingTests: XCTestCase {
 
-    private func pane(_ a: String, _ b: String) -> TextEditPane {
-        _ = NSApplication.shared
-        return TextEditPane(rows: TextRows(diff: compareText(a, b), collapseIdentical: false))
-    }
+    private func pane(_ a: String, _ b: String) -> TextEditPane { makeEditPane(a, b) }
 
     /// 段落 `index` の先頭の文字位置。
     private func start(_ tv: NSTextView, _ index: Int) -> Int {
@@ -145,5 +157,125 @@ final class TextEditPaneTypingTests: XCTestCase {
         let p = pane(a, b)
         XCTAssertEqual(TextEditPane.realText(of: p.leftTextView), a)
         XCTAssertEqual(TextEditPane.realText(of: p.rightTextView), b)
+    }
+}
+
+
+/// 保存の門・改行の保持・未保存・取り消し。
+@MainActor
+final class TextEditSaveTests: XCTestCase {
+
+    private func type(_ text: String, into tv: NSTextView, at location: Int) {
+        tv.setSelectedRange(NSRange(location: location, length: 0))
+        tv.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+    private func start(_ tv: NSTextView, _ i: Int) -> Int { TextEditPane.scan(tv.textStorage!).map(\.start)[i] }
+
+    func testGateAllowsOnlyWhatRoundTrips() {
+        func make(_ d: Data, local: Bool = true) -> EditSource {
+            EditSource.make(url: URL(fileURLWithPath: "/x"), source: TextSource(data: d), isLocalFile: local)
+        }
+        XCTAssertTrue(make(Data("a\nb\n".utf8)).editable)
+        XCTAssertTrue(make(Data("a\r\nb\r\n".utf8)).editable, "CRLF は元のまま戻せる")
+        XCTAssertTrue(make(Data("a\nb".utf8)).editable, "末尾に改行が無いファイル")
+        XCTAssertTrue(make(Data()).editable, "空のファイル")
+        XCTAssertFalse(make(Data("a\r\nb\n".utf8)).editable, "改行が混在なら、戻せない")
+        XCTAssertFalse(make(Data([0x61, 0xFF, 0xFE, 0x0A])).editable, "UTF-8 でない")
+        XCTAssertFalse(make(Data("a\n".utf8), local: false).editable, "手元のファイルでない")
+        XCTAssertNotNil(make(Data("a\r\nb\n".utf8)).note)
+    }
+
+    func testSavedBytesKeepCRLFAndMissingFinalNewline() throws {
+        let p = makeEditPane(data: (Data("a\r\nb\r\nc".utf8), Data("a\r\nb\r\nc".utf8)))
+        XCTAssertFalse(p.isDirty)
+        let tv = p.leftTextView
+        type("X", into: tv, at: start(tv, 1))                    // b → Xb
+        p.settle()
+        XCTAssertTrue(p.isDirty)
+        let write = try XCTUnwrap(p.pendingWrites().first)
+        XCTAssertEqual(String(decoding: write.data, as: UTF8.self), "a\r\nXb\r\nc", "CRLF のまま、末尾の改行なしのまま")
+        XCTAssertTrue(write.left)
+        XCTAssertEqual(p.pendingWrites().count, 1, "変えていない側は書かない")
+    }
+
+    func testTypingBackToTheOriginalIsNotDirty() {
+        let p = makeEditPane("a\nb\n", "a\nb\n")
+        let tv = p.leftTextView
+        type("X", into: tv, at: start(tv, 1) + 1)
+        p.settle()
+        XCTAssertTrue(p.isDirty)
+        tv.setSelectedRange(NSRange(location: start(tv, 1) + 1, length: 1))
+        tv.insertText("", replacementRange: NSRange(location: NSNotFound, length: 0))
+        p.settle()
+        XCTAssertFalse(p.isDirty, "元に戻ったら、未保存ではない")
+    }
+
+    func testNotEditableSideCannotBeTypedInAndIsNotWritten() {
+        let p = makeEditPane(data: (Data("a\n".utf8), Data("b\n".utf8)), localA: true, localB: false)
+        XCTAssertTrue(p.leftTextView.isEditable)
+        XCTAssertFalse(p.rightTextView.isEditable)
+        XCTAssertNotNil(p.notEditableNote)
+        XCTAssertTrue(p.pendingWrites().isEmpty)
+    }
+
+    func testUndoAndRedoRestoreTextAndDirtiness() {
+        let p = makeEditPane("a\nb\nc\n", "a\nb\nc\n")
+        let tv = p.leftTextView
+        XCTAssertFalse(p.canUndo)
+        type("X", into: tv, at: start(tv, 1))
+        p.settle()
+        XCTAssertTrue(p.canUndo)
+        XCTAssertEqual(TextEditPane.realText(of: tv), "a\nXb\nc\n")
+        p.undo()
+        XCTAssertEqual(TextEditPane.realText(of: p.leftTextView), "a\nb\nc\n")
+        XCTAssertFalse(p.isDirty)
+        XCTAssertEqual(p.rows.hunks.count, 0, "取り消しで、差分も元に戻る")
+        XCTAssertTrue(p.canRedo)
+        p.redo()
+        XCTAssertEqual(TextEditPane.realText(of: p.leftTextView), "a\nXb\nc\n")
+        XCTAssertTrue(p.isDirty)
+        XCTAssertFalse(p.canRedo)
+    }
+
+    func testNewEditAfterUndoDropsTheRedoBranch() {
+        let p = makeEditPane("a\nb\n", "a\nb\n")
+        type("1", into: p.leftTextView, at: start(p.leftTextView, 0)); p.settle()
+        p.undo()
+        type("2", into: p.leftTextView, at: start(p.leftTextView, 0)); p.settle()
+        XCTAssertFalse(p.canRedo, "別の編集をしたら、やり直しの先は消える")
+        XCTAssertEqual(TextEditPane.realText(of: p.leftTextView), "2a\nb\n")
+    }
+
+    func testUndoWhileTypingFlushesFirst() {
+        // 入力が止まる前（反映待ち）に ⌘Z しても、直前の入力が取り消される。
+        let p = makeEditPane("a\n", "a\n")
+        type("X", into: p.leftTextView, at: start(p.leftTextView, 0))
+        XCTAssertTrue(p.canUndo)
+        p.undo()
+        XCTAssertEqual(TextEditPane.realText(of: p.leftTextView), "a\n")
+    }
+
+    func testDidSaveClearsDirtyAndKeepsHistory() throws {
+        let p = makeEditPane("a\n", "a\n")
+        type("X", into: p.leftTextView, at: start(p.leftTextView, 0)); p.settle()
+        let w = try XCTUnwrap(p.pendingWrites().first)
+        p.didSave(left: w.left, data: w.data)
+        XCTAssertFalse(p.isDirty)
+        XCTAssertTrue(p.canUndo, "保存したあとも、取り消せる")
+        p.undo()
+        XCTAssertTrue(p.isDirty, "保存した内容より前に戻したら、未保存")
+    }
+
+    func testDiscardStopsFurtherPrompts() {
+        let p = makeEditPane("a\n", "a\n")
+        type("X", into: p.leftTextView, at: start(p.leftTextView, 0)); p.settle()
+        XCTAssertTrue(p.isDirty)
+        p.discardChanges()
+        XCTAssertFalse(p.isDirty)
+    }
+
+    func testFirstDifferentLine() {
+        XCTAssertEqual(TextEditPane.firstDifferentLine("a\nb\nc\n", "a\nX\nc\n"), 1)
+        XCTAssertEqual(TextEditPane.firstDifferentLine("a\n", "a\nb\n"), 1)
     }
 }

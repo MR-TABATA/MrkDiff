@@ -1,6 +1,49 @@
 import AppKit
 import MrDiffCore
 
+/// 片側のファイルについて、編集・保存に要る事実。**元のバイト列に必ず戻せる側だけ**編集を許す。
+struct EditSource {
+    let url: URL?
+    /// 読み込んだときの中身（保存の前に、ディスクがこのままかを確かめる。変更の有無の基準でもある）。
+    var original: Data
+    /// 書き戻すときの改行。
+    let eol: String
+    /// 元のファイルの末尾に改行があったか（無ければ、無いまま書く）。
+    let hadFinalNewline: Bool
+    let editable: Bool
+    /// 編集できない理由（編集できるときは nil）。
+    let note: String?
+
+    /// 表の本文（各行の後ろに LF）を、元の流儀（改行・末尾改行）のバイト列にする。
+    func data(forRealText text: String) -> Data {
+        if text.isEmpty { return Data() }
+        let out = eol == "\n" ? text : text.replacingOccurrences(of: "\n", with: eol)
+        var d = Data(out.utf8)
+        let tail = Data(eol.utf8)
+        if !hadFinalNewline, d.suffix(tail.count) == tail { d.removeLast(tail.count) }
+        return d
+    }
+
+    /// `isLocalFile` は、手元の普通のファイルか（ssh 先・クリップボードは false）。
+    static func make(url: URL?, source: TextSource, isLocalFile: Bool) -> EditSource {
+        let data = source.data
+        let kind = StatusInfo.lineEnding(of: data)
+        let eol = kind == .crlf ? "\r\n" : (kind == .cr ? "\r" : "\n")
+        let last = data.last
+        let probe = EditSource(url: url, original: data, eol: eol, hadFinalNewline: last == 0x0A || last == 0x0D,
+                               editable: false, note: nil)
+        func no(_ note: String) -> EditSource {
+            EditSource(url: url, original: data, eol: eol, hadFinalNewline: probe.hadFinalNewline, editable: false, note: note)
+        }
+        guard isLocalFile, url != nil else { return no(S.t("手元のファイルではないので編集できません", "Not a local file")) }
+        guard String(data: data, encoding: .utf8) != nil else { return no(S.t("UTF-8 ではないので編集できません", "Not UTF-8")) }
+        // 表の本文から書き戻した結果が、元のバイト列と一致する側だけ（改行の混在などは、ここで落ちる）。
+        let text = (0..<source.count).map { source.line($0) + "\n" }.joined()
+        guard probe.data(forRealText: text) == data else { return no(S.t("改行などを元のまま戻せないので編集できません", "Cannot be written back unchanged")) }
+        return EditSource(url: url, original: data, eol: eol, hadFinalNewline: probe.hadFinalNewline, editable: true, note: nil)
+    }
+}
+
 /// 編集できる 2 画面のテキスト比較（WinMerge の形）。小さいファイルだけ。
 ///
 /// 左右とも `NSTextView`。**行をそろえる**ために、片側にしか無い行の反対側には、本文ではない
@@ -40,13 +83,33 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
     private(set) var leftGhost: [Bool] = []
     private(set) var rightGhost: [Bool] = []
 
-    init(rows: TextRows) {
+    /// 左右の、編集・保存に要る事実。保存したら、`original` を新しい中身に替える。
+    private(set) var leftSource: EditSource
+    private(set) var rightSource: EditSource
+    private var dirtyCache = false
+    /// 「保存しない」と答えたあと、確認を繰り返さないための印。
+    private var discarded = false
+    /// 未保存の有無が変わったとき。
+    var onDirtyChange: ((Bool) -> Void)?
+
+    /// 取り消しの履歴（入力が止まるたびの、左右の本文）。
+    private struct EditState: Equatable { var left: String; var right: String }
+    private var history: [EditState] = []
+    private var historyIndex = 0
+    private static let historyByteBudget = 64_000_000
+
+    init(rows: TextRows, left: EditSource, right: EditSource) {
         self.rows = rows
+        self.leftSource = left
+        self.rightSource = right
         super.init()
         configure(leftText, in: leftScroll, showsVerticalScroller: false)
         configure(rightText, in: rightScroll, showsVerticalScroller: true)
         layout()
         rebuild()
+        leftText.isEditable = left.editable
+        rightText.isEditable = right.editable
+        history = [EditState(left: Self.realText(of: leftText), right: Self.realText(of: rightText))]
         NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.rebuild() }
         }
@@ -239,7 +302,9 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
         guard !leftText.hasMarkedText(), !rightText.hasMarkedText() else { scheduleSettle(); return }
         let carets = [(leftText, Self.carets(of: leftText)), (rightText, Self.carets(of: rightText))]
         let scrolls = [leftScroll.contentView.bounds.origin, rightScroll.contentView.bounds.origin]
-        rows = TextRows(diff: compareText(Self.realText(of: leftText), Self.realText(of: rightText)), collapseIdentical: false)
+        let leftReal = Self.realText(of: leftText), rightReal = Self.realText(of: rightText)
+        recordHistory(EditState(left: leftReal, right: rightReal))
+        rows = TextRows(diff: compareText(leftReal, rightReal), collapseIdentical: false)
         currentSpot = nil
         rebuild()
         syncing = true
@@ -253,7 +318,127 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
         leftNumbers.needsDisplay = true
         rightNumbers.needsDisplay = true
         updateMapViewport()
+        refreshDirty()
         onChanged?()
+    }
+
+    // MARK: - 未保存・保存
+
+    /// 保存されていない変更があるか（「保存しない」と答えたあとは false）。
+    var isDirty: Bool { !discarded && dirtyCache }
+
+    /// 入力が、まだ反映待ちなら、いま反映する（保存・閉じるの前に呼ぶ）。
+    func flushPending() {
+        if settleTimer?.isValid == true { settle() }
+    }
+
+    private func refreshDirty() {
+        let was = isDirty
+        dirtyCache = (leftSource.editable && leftSource.data(forRealText: Self.realText(of: leftText)) != leftSource.original)
+                  || (rightSource.editable && rightSource.data(forRealText: Self.realText(of: rightText)) != rightSource.original)
+        if discarded && dirtyCache { discarded = false }
+        if was != isDirty { onDirtyChange?(isDirty) }
+    }
+
+    /// 書き出すもの（変更のある、編集できる側だけ）。
+    func pendingWrites() -> [(left: Bool, url: URL, data: Data, original: Data)] {
+        flushPending()
+        var out: [(Bool, URL, Data, Data)] = []
+        if leftSource.editable, let url = leftSource.url {
+            let d = leftSource.data(forRealText: Self.realText(of: leftText))
+            if d != leftSource.original { out.append((true, url, d, leftSource.original)) }
+        }
+        if rightSource.editable, let url = rightSource.url {
+            let d = rightSource.data(forRealText: Self.realText(of: rightText))
+            if d != rightSource.original { out.append((false, url, d, rightSource.original)) }
+        }
+        return out
+    }
+
+    /// 書き込みが済んだ。以後の基準を、書いた中身にする（取り消しの履歴は残す）。
+    func didSave(left: Bool, data: Data) {
+        if left { leftSource.original = data } else { rightSource.original = data }
+        refreshDirty()
+    }
+
+    /// 「保存しない」：確認を繰り返さない。
+    func discardChanges() {
+        discarded = true
+        onDirtyChange?(false)
+    }
+
+    /// 編集できない側があれば、その理由（ステータスバーに出す）。
+    var notEditableNote: String? {
+        switch (leftSource.note, rightSource.note) {
+        case (nil, nil): return nil
+        case (let l?, nil): return "\(S.left): \(l)"
+        case (nil, let r?): return "\(S.right): \(r)"
+        case (let l?, let r?): return l == r ? l : "\(S.left): \(l) / \(S.right): \(r)"
+        }
+    }
+
+    // MARK: - 取り消し・やり直し
+
+    /// 状態を積む。直前と同じなら積まない。やり直しの先は捨てる。容量を超えたら、古いものから捨てる。
+    private func recordHistory(_ state: EditState) {
+        guard state != history[historyIndex] else { return }
+        // 変わっていない側は、前の文字列をそのまま使う（同じ領域を共有して、容量を食わない）。
+        var s = state
+        let prev = history[historyIndex]
+        if s.left == prev.left { s.left = prev.left }
+        if s.right == prev.right { s.right = prev.right }
+        history.removeSubrange((historyIndex + 1)...)
+        history.append(s)
+        historyIndex = history.count - 1
+        while history.count > 2, history.reduce(0, { $0 + $1.left.utf8.count + $1.right.utf8.count }) > Self.historyByteBudget {
+            history.removeFirst(); historyIndex -= 1
+        }
+    }
+
+    var canUndo: Bool { settleTimer?.isValid == true || historyIndex > 0 }
+    var canRedo: Bool { settleTimer?.isValid != true && historyIndex < history.count - 1 }
+
+    func undo() {
+        flushPending()
+        guard historyIndex > 0 else { NSSound.beep(); return }
+        historyIndex -= 1
+        apply(history[historyIndex], from: history[historyIndex + 1])
+    }
+
+    func redo() {
+        guard historyIndex < history.count - 1 else { NSSound.beep(); return }
+        historyIndex += 1
+        apply(history[historyIndex], from: history[historyIndex - 1])
+    }
+
+    /// 状態を画面に戻す。カーソルは、変わった最初の行へ。
+    private func apply(_ state: EditState, from old: EditState) {
+        settleTimer?.invalidate()
+        let scrolls = [leftScroll.contentView.bounds.origin, rightScroll.contentView.bounds.origin]
+        rows = TextRows(diff: compareText(state.left, state.right), collapseIdentical: false)
+        currentSpot = nil
+        rebuild()
+        syncing = true
+        for (clip, o) in zip([leftScroll.contentView, rightScroll.contentView], scrolls) {
+            clip.scroll(to: o)
+            (clip.superview as? NSScrollView)?.reflectScrolledClipView(clip)
+        }
+        syncing = false
+        let leftChanged = state.left != old.left
+        let (tv, side, a, b) = leftChanged ? (leftText, TextTable.Side.left, state.left, old.left)
+                                           : (rightText, TextTable.Side.right, state.right, old.right)
+        let line = Self.firstDifferentLine(a, b)
+        restore((Caret(line: line, column: 0), Caret(line: line, column: 0)), in: tv, side: side)
+        refreshDirty()
+        onChanged?()
+    }
+
+    /// 2 つの本文の、最初に違う行（0 始まり）。
+    nonisolated static func firstDifferentLine(_ a: String, _ b: String) -> Int {
+        let x = a.split(separator: "\n", omittingEmptySubsequences: false)
+        let y = b.split(separator: "\n", omittingEmptySubsequences: false)
+        for i in 0..<min(x.count, y.count) where x[i] != y[i] { return i }
+        return min(x.count, y.count)
     }
 
     /// 編集で比較が組み直されたとき（窓が、要約・違いの一覧を取り直す）。

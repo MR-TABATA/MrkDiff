@@ -6,6 +6,7 @@ final class StatusBar: NSView {
     static let height: CGFloat = 26
 
     private let info = NSTextField(labelWithString: "")
+    private let dirty = NSTextField(labelWithString: "")
     private let counter = NSButton()
     private let up = NSButton()
     private let down = NSButton()
@@ -40,7 +41,12 @@ final class StatusBar: NSView {
             b.target = nil          // 窓へ（レスポンダチェーン）。ツールバーの ▲▼ と同じ口。
             b.action = action
         }
-        let row = NSStackView(views: [summary, info, accessNote, counter, up, down])
+        dirty.font = .systemFont(ofSize: 11, weight: .semibold)
+        dirty.textColor = .systemOrange
+        dirty.stringValue = "● " + S.t("未保存", "Unsaved")
+        dirty.isHidden = true
+        dirty.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let row = NSStackView(views: [summary, info, dirty, accessNote, counter, up, down])
         row.orientation = .horizontal
         row.spacing = 12
         row.edgeInsets = NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 12)
@@ -64,6 +70,8 @@ final class StatusBar: NSView {
         info.stringValue = text
         info.isHidden = text.isEmpty
     }
+
+    func setDirty(_ on: Bool) { dirty.isHidden = !on }
 
     /// 「違い 2 / 3」。選んでいなければ「違い 3 件」。無ければ押せない。
     func setSpots(index: Int?, count: Int) {

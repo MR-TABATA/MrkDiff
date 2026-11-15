@@ -86,6 +86,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    /// 終わる前に、未保存の編集を確かめる（保存する・しない・やめる）。
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        windows.allSatisfy { $0.confirmCanClose() } ? .terminateNow : .terminateCancel
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         if !CaptureMode.isEnabled {
             RemoteScratch.removeAll()   // 閉じずに終わったタブの、ssh 先から取ったファイルを消す
@@ -326,6 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let tm = NSMenuItem(title: S.menuTimeMachine, action: #selector(MainWindowController.openTimeMachineSnapshot(_:)), keyEquivalent: "t")
         tm.keyEquivalentModifierMask = [.command, .option]
         fileMenu.addItem(tm)
+        fileMenu.addItem(NSMenuItem(title: S.t("保存", "Save"), action: #selector(MainWindowController.saveEdits(_:)), keyEquivalent: "s"))
         fileMenu.addItem(withTitle: S.menuClose, action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
