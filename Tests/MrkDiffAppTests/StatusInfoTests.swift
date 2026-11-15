@@ -49,4 +49,11 @@ final class StatusInfoTests: XCTestCase {
         let url = URL(fileURLWithPath: "/Users/xavier/f.txt")
         XCTAssertEqual(StatusInfo.breadcrumb(for: url, home: URL(fileURLWithPath: "/Users/x"), keep: 10).first?.title, "Users")
     }
+
+    func testPreviewIsBinaryFollowsTheDataNotTheCurrentPane() {
+        XCTAssertFalse(StatusInfo.previewIsBinary(Data("text\n".utf8), Data("more\n".utf8)))
+        XCTAssertFalse(StatusInfo.previewIsBinary(Data("text\n".utf8), Data()), "最初の版の「前」は空。テキスト扱い")
+        XCTAssertTrue(StatusInfo.previewIsBinary(Data([0x00, 0x01, 0x02]), Data("text".utf8)))
+        XCTAssertTrue(StatusInfo.previewIsBinary(Data("text".utf8), Data([0x89, 0x50, 0x00])))
+    }
 }

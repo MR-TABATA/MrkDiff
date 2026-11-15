@@ -1,4 +1,5 @@
 import Foundation
+import MrDiffCore
 
 /// ステータスバーとパスの階層に出す、画面に依らない判定。
 enum StatusInfo {
@@ -47,6 +48,12 @@ enum StatusInfo {
         case .cr: return "CR"
         case .lf: return "LF"
         }
+    }
+
+    /// プレビューを 16 進で出すか。**比べるデータの中身で決める**（いま開いている画面の種類ではない）。
+    /// 空のデータ（最初の版の「前」）は、テキスト扱い。
+    static func previewIsBinary(_ left: Data, _ right: Data) -> Bool {
+        detectKind(left) == .other || detectKind(right) == .other
     }
 
     /// 左右の見立てを 1 つにまとめる（同じなら 1 つ、違えば「左 …／右 …」）。

@@ -1500,7 +1500,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let keepLine = (previewPane as? TextTable)?.topLine(onLeft: true)
 
         let preview: DiffPane
-        if isBinaryPane {
+        if StatusInfo.previewIsBinary(da, db) {
             let hexRows = HexRows(a: da, b: db, result: BinaryDiff.compare(da, db))
             let hexTable = HexTable(rows: hexRows)
             preview = hexTable
