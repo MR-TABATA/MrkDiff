@@ -524,9 +524,10 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
             let d = direction(for: r)
             if let name = Self.gutterSymbol(status: r.status, direction: d, isDirectory: r.isDirectory) {
                 let on = d != nil && checked.contains(r.path)
-                symbol = GridCellView.symbolImage(name, pointSize: on ? 14 : 10, weight: on ? .bold : .semibold,
+                // 未チェックは、ごく薄く（背景に溶けるほど）。チェック済みは、濃く大きく。対比で、選んだものを際立たせる。
+                symbol = GridCellView.symbolImage(name, pointSize: on ? 15 : 10, weight: on ? .heavy : .regular,
                                                   color: on ? .controlAccentColor
-                                                            : NSColor.secondaryLabelColor.withAlphaComponent(d == nil ? 0.35 : 0.6))
+                                                            : NSColor.secondaryLabelColor.withAlphaComponent(d == nil ? 0.18 : 0.28))
             }
         case .padL:
             tint = tints.left            // 余白の列にも、その側の色を通す（色の帯が、端から始まる）
