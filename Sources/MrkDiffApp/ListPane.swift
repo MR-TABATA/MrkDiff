@@ -309,21 +309,26 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         static let changed = NSColor.systemOrange.withAlphaComponent(0.12)
         static let ghost = NSColor.secondaryLabelColor.withAlphaComponent(0.055)
         static let selection = NSColor.controlAccentColor.withAlphaComponent(0.14)
-        /// 1 行おきの縞（Kaleidoscope と同じ。明るい地でも暗い地でも、見える程度に淡く）。
-        static let stripe = NSColor.controlAccentColor.withAlphaComponent(0.05)
+        /// 1 行おきの縞（Kaleidoscope と同じ）。明るい地でも暗い地でも、見える濃さに。
+        static let stripe = NSColor.controlAccentColor.withAlphaComponent(0.085)
+        /// 色の付いた行（状態の色・空欄）は、縞に隠れて、交互に見えなくなる。奇数行は、色を濃くして、縞を保つ。
+        static let oddBoost: CGFloat = 1.7
+        static func alternating(_ color: NSColor, odd: Bool) -> NSColor {
+            odd ? color.withAlphaComponent(min(1, color.alphaComponent * oddBoost)) : color
+        }
     }
 
     /// 左右それぞれの、行の地の色。片側にしか無い行は、反対側が淡い灰色の空欄。
     /// ディレクトリは、空欄以外は塗らない（中身の違いは、ファイルの行で見る）。
-    static func tints(for r: FolderTree.Row) -> (left: NSColor?, right: NSColor?) {
-        let ghost = Tint.ghost
+    static func tints(for r: FolderTree.Row, odd: Bool = false) -> (left: NSColor?, right: NSColor?) {
+        let ghost = Tint.alternating(Tint.ghost, odd: odd)
         func tint(present: Bool, side: FolderFacts.Side) -> NSColor? {
             guard present else { return ghost }
             guard !r.isDirectory else { return nil }
             switch (r.status, side) {
-            case (.onlyLeft, .left): return Tint.removed
-            case (.onlyRight, .right): return Tint.added
-            case (.changed, _): return Tint.changed
+            case (.onlyLeft, .left): return Tint.alternating(Tint.removed, odd: odd)
+            case (.onlyRight, .right): return Tint.alternating(Tint.added, odd: odd)
+            case (.changed, _): return Tint.alternating(Tint.changed, odd: odd)
             default: return nil
             }
         }
@@ -355,7 +360,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         let selected = tableView.selectedRow == row
         if column == .gutter, selected { return actionCell(for: r, selected: true) }
 
-        let tints = Self.tints(for: r)
+        let tints = Self.tints(for: r, odd: row % 2 == 1)
         let leftFacts = facts(.left, r), rightFacts = facts(.right, r)
         let emphasis = FolderFacts.emphasis(left: leftFacts, right: rightFacts)
         let accent = NSColor.systemBlue
