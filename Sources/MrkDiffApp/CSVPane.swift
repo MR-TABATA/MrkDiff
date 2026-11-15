@@ -393,6 +393,8 @@ final class GridCellView: NSView {
     private var symbol: NSImage?
     private var showsSeparator = true
     private var selectionFill: NSColor?
+    /// 行の縞（1 行おきの、ごく淡い地）。状態の色は、その上に重ねる。
+    private var stripe: NSColor?
 
     override var isFlipped: Bool { true }
 
@@ -400,7 +402,8 @@ final class GridCellView: NSView {
                         rightAligned: Bool = false, dim: Bool = false, current: Bool = false,
                         leading: CGFloat = 6, bold: Bool = false, textColor: NSColor? = nil, thinEmphasis: Bool = false, small: Bool = false,
                         systemText: Bool = false, icon: NSImage? = nil, disclosure: Bool? = nil, symbol: NSImage? = nil,
-                        separator: Bool = true, selectionFill: NSColor? = nil) {
+                        separator: Bool = true, selectionFill: NSColor? = nil, stripe: NSColor? = nil) {
+        self.stripe = stripe
         self.emphasized3 = current
         self.thinEmphasis = thinEmphasis
         self.small = small
@@ -421,7 +424,7 @@ final class GridCellView: NSView {
         self.edgeColor = nil; self.rightAligned = false; self.dim = false; self.emphasized3 = false
         self.textLeading = 6; self.textColorOverride = nil; self.thinEmphasis = false; self.small = false
         self.systemText = false; self.icon = nil; self.disclosure = nil; self.symbol = nil
-        self.showsSeparator = true; self.selectionFill = nil
+        self.showsSeparator = true; self.selectionFill = nil; self.stripe = nil
         needsDisplay = true
     }
 
@@ -432,6 +435,7 @@ final class GridCellView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        if let stripe { stripe.setFill(); bounds.fill() }
         if let tint { tint.setFill(); bounds.fill() }
         if let selectionFill { selectionFill.setFill(); bounds.fill() }
         let font = small ? NSFont.systemFont(ofSize: max(10, Settings.fontSize - 2), weight: emphasized ? .bold : .regular)

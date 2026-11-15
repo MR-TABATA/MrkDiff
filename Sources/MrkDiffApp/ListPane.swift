@@ -308,6 +308,8 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         static let changed = NSColor.systemOrange.withAlphaComponent(0.12)
         static let ghost = NSColor.secondaryLabelColor.withAlphaComponent(0.055)
         static let selection = NSColor.controlAccentColor.withAlphaComponent(0.14)
+        /// 1 行おきの縞（Kaleidoscope と同じ。明るい地でも暗い地でも、見える程度に淡く）。
+        static let stripe = NSColor.controlAccentColor.withAlphaComponent(0.05)
     }
 
     /// 左右それぞれの、行の地の色。片側にしか無い行は、反対側が淡い灰色の空欄。
@@ -405,7 +407,8 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         cell.configureMerge(text: text, tint: tint, edgeColor: nil, top: false, bottom: false,
                             rightAligned: rightAligned, dim: dim, current: false, leading: leading, bold: bold, textColor: textColor,
                             thinEmphasis: true, small: small, systemText: true, icon: icon, disclosure: disclosure, symbol: symbol,
-                            separator: separator, selectionFill: selected ? Tint.selection : nil)
+                            separator: separator, selectionFill: selected ? Tint.selection : nil,
+                            stripe: row % 2 == 1 ? Tint.stripe : nil)
         cell.toolTip = column == .gutter ? Self.statusLabel(r.status) : nil
         return cell
     }
