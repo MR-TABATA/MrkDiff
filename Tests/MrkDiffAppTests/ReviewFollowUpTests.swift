@@ -626,3 +626,20 @@ final class ListPaneCheckTests: XCTestCase {
         XCTAssertTrue(pane.checked.isEmpty)
     }
 }
+
+@MainActor
+final class GutterSymbolTests: XCTestCase {
+    func testTheMiddleArrowShowsTheRealDirection() {
+        XCTAssertEqual(ListPane.gutterSymbol(status: .onlyLeft, direction: .leftToRight, isDirectory: false), "arrowtriangle.right.fill")
+        XCTAssertEqual(ListPane.gutterSymbol(status: .onlyRight, direction: .rightToLeft, isDirectory: false), "arrowtriangle.left.fill")
+        XCTAssertEqual(ListPane.gutterSymbol(status: .changed, direction: .leftToRight, isDirectory: false), "arrowtriangle.right.fill", "新しい左から、古い右へ")
+        XCTAssertEqual(ListPane.gutterSymbol(status: .changed, direction: .rightToLeft, isDirectory: false), "arrowtriangle.left.fill")
+    }
+
+    func testAChangedRowWithoutADirectionShowsAFaintTwoWayArrowAndOthersShowNothing() {
+        XCTAssertEqual(ListPane.gutterSymbol(status: .changed, direction: nil, isDirectory: false), "arrow.left.arrow.right")
+        XCTAssertNil(ListPane.gutterSymbol(status: .identical, direction: nil, isDirectory: false))
+        XCTAssertNil(ListPane.gutterSymbol(status: .changed, direction: .leftToRight, isDirectory: true), "ディレクトリには出さない")
+        XCTAssertNil(ListPane.gutterSymbol(status: .onlyLeft, direction: nil, isDirectory: false), "向きが無ければ（手元でない等）出さない")
+    }
+}

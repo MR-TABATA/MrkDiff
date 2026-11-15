@@ -67,7 +67,8 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     /// 名前以外の列は、狭く（履歴パネルを出した窓は、一覧に約 800pt しか使えない。名前に、できるだけ残す）。
     static let padWidth: CGFloat = 12
     /// 左端の、チェックボックスの列の幅。
-    static let checkWidth: CGFloat = 28
+    /// 真ん中の列（矢印＝チェックボックス）の幅。テキスト比較の背骨と同じ。
+    static let gutterWidth: CGFloat = 40
     static let dateWidth: CGFloat = 118
     static let sizeWidth: CGFloat = 66
     /// 更新日時・サイズの列を出すか（手元のフォルダ同士のときだけ。zip・ssh 先は、調べられない）。
@@ -99,8 +100,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
             col.title = ""          // 余白・操作の列は、見出しを出さない（既定の「Field」を消す）
             col.resizingMask = []
             switch c {
-            case .padL: col.width = Self.checkWidth
-            case .padR: col.width = Self.padWidth
+            case .padL, .padR: col.width = Self.padWidth
             case .padEnd: col.width = 14
             case .nameL, .nameR:
                 col.title = S.t("名前", "Name")
@@ -114,7 +114,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
                 col.title = S.t("サイズ", "Size")
                 col.width = Self.sizeWidth
                 col.isHidden = !showsFacts
-            case .gutter: col.width = ListActionCell.width
+            case .gutter: col.width = Self.gutterWidth
             }
             col.minWidth = min(col.minWidth, col.width)
             col.maxWidth = c == .nameL || c == .nameR ? 100_000 : col.width
@@ -261,7 +261,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
 
     private func refreshApplyBar() {
         let n = plannedItems().count
-        applyLabel.stringValue = n == 0 ? S.t("写す行に、チェックを入れてください", "Check the rows to copy")
+        applyLabel.stringValue = n == 0 ? S.t("真ん中の矢印を押して、写す行を選んでください", "Click the middle arrows to choose rows to copy")
                                         : S.t("\(n) 件をコピー", "\(n) item(s) to copy")
         applyButton.isEnabled = n > 0
         clearButton.isHidden = checked.isEmpty
@@ -480,7 +480,6 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
               visible.indices.contains(row) else { return nil }
         let r = visible[row]
         let selected = tableView.selectedRow == row
-        if column == .gutter, selected { return actionCell(for: r, selected: true) }
 
         let tints = Self.tints(for: r, odd: row % 2 == 1)
         let leftFacts = facts(.left, r), rightFacts = facts(.right, r)
@@ -521,19 +520,16 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
                 if emphasis.sizeDiffers { textColor = accent; dim = false }
             }
         case .gutter:
-            // 選ばれていない行は、静かな記号だけ（操作は、選んだ行に出る）。
-            if let name = Self.statusSymbol(r.status, isDirectory: r.isDirectory) {
-                symbol = GridCellView.symbolImage(name, pointSize: 10, weight: .semibold,
-                                                  color: NSColor.secondaryLabelColor.withAlphaComponent(0.55))
+            // 真ん中の矢印が、そのままチェックボックス。未チェック＝灰色の小さな三角、チェック済み＝アクセント色の大きな三角。
+            let d = direction(for: r)
+            if let name = Self.gutterSymbol(status: r.status, direction: d, isDirectory: r.isDirectory) {
+                let on = d != nil && checked.contains(r.path)
+                symbol = GridCellView.symbolImage(name, pointSize: on ? 14 : 10, weight: on ? .bold : .semibold,
+                                                  color: on ? .controlAccentColor
+                                                            : NSColor.secondaryLabelColor.withAlphaComponent(d == nil ? 0.35 : 0.6))
             }
         case .padL:
             tint = tints.left            // 余白の列にも、その側の色を通す（色の帯が、端から始まる）
-            // 左端のチェックボックス：写せる行だけ（向きが決まる・手元のフォルダ）。チェック済みは、青い印。
-            if direction(for: r) != nil {
-                let on = checked.contains(r.path)
-                symbol = GridCellView.symbolImage(on ? "checkmark.square.fill" : "square", pointSize: 13, weight: .regular,
-                                                  color: on ? .controlAccentColor : NSColor.secondaryLabelColor.withAlphaComponent(0.7))
-            }
         case .padR, .padEnd: tint = tints.right
         }
         let cell = gridCell("list-grid")
@@ -544,19 +540,36 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
                             thinEmphasis: true, small: small, systemText: true, icon: icon, disclosure: disclosure, symbol: symbol,
                             separator: separator, selectionFill: nil,
                             stripe: row % 2 == 1 ? Tint.stripe : Tint.base)
-        cell.toolTip = column == .gutter ? Self.statusLabel(r.status) : nil
+        cell.toolTip = column == .gutter ? Self.gutterTip(r, direction: direction(for: r), checked: checked.contains(r.path)) : nil
         return cell
     }
 
-    /// 状態の記号（操作が出ていない行）。ファイルを持っている側から、空の側へ向く三角（「写すなら、この向き」）。
-    /// 違うものは左右の矢印。同じものとディレクトリは、何も出さない。
-    static func statusSymbol(_ s: TreeDiff.Status, isDirectory: Bool) -> String? {
-        if isDirectory { return nil }
-        switch s {
-        case .identical: return nil
-        case .changed: return "arrow.left.arrow.right"
-        case .onlyLeft: return "arrowtriangle.right.fill"
-        case .onlyRight: return "arrowtriangle.left.fill"
+    /// 真ん中の矢印の吹き出し。何が起きるか（どちら向きに写すか）と、押せない理由。
+    static func gutterTip(_ r: FolderTree.Row, direction: FolderPlan.Direction?, checked: Bool) -> String? {
+        if r.isDirectory || r.status == .identical { return nil }
+        switch direction {
+        case .leftToRight?:
+            return checked ? S.t("写す対象です（左 → 右）。押すと外します", "Selected (left → right). Click to deselect")
+                           : S.t("押すと、左 → 右へ写す対象に入れます", "Click to copy left → right")
+        case .rightToLeft?:
+            return checked ? S.t("写す対象です（右 → 左）。押すと外します", "Selected (right → left). Click to deselect")
+                           : S.t("押すと、右 → 左へ写す対象に入れます", "Click to copy right → left")
+        case nil:
+            return r.status == .changed
+                ? S.t("更新日時が同じ（または不明）なので、向きを決められません。ファイルを開いて確かめてください（ダブルクリック）",
+                      "Same (or unknown) modification time, so the direction cannot be decided. Open the files to compare (double-click)")
+                : nil
+        }
+    }
+
+    /// 真ん中の記号。**向きが決まるなら、実際の向きの三角**（押すと、その向きで写す対象に入る）。
+    /// 違うのに向きが決まらない（日時が同じ・不明）ものは、押せない薄い左右の矢印。同じものとディレクトリは、何も出さない。
+    static func gutterSymbol(status: TreeDiff.Status, direction: FolderPlan.Direction?, isDirectory: Bool) -> String? {
+        if isDirectory || status == .identical { return nil }
+        switch direction {
+        case .leftToRight?: return "arrowtriangle.right.fill"
+        case .rightToLeft?: return "arrowtriangle.left.fill"
+        case nil: return status == .changed ? "arrow.left.arrow.right" : nil
         }
     }
 
@@ -586,9 +599,9 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     /// ディレクトリの行は、クリックで開閉する。
     @objc private func clickRow(_ sender: Any?) {
         let row = tableView.clickedRow
-        // 左端の列（チェックボックス）：チェックの入れ外し。行の選択や、開閉は、動かさない。
+        // 真ん中の列（矢印）：チェックの入れ外し。開閉は、動かさない。
         if visible.indices.contains(row), tableView.clickedColumn >= 0,
-           tableView.tableColumns[tableView.clickedColumn].identifier.rawValue == Column.padL.rawValue {
+           tableView.tableColumns[tableView.clickedColumn].identifier.rawValue == Column.gutter.rawValue {
             toggleCheck(path: visible[row].path)
             return
         }
@@ -623,25 +636,6 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         return (l, r)
     }
 
-    private func actionCell(for r: FolderTree.Row, selected: Bool) -> NSView {
-        let id = NSUserInterfaceItemIdentifier("list-actions")
-        let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? ListActionCell) ?? {
-            let c = ListActionCell(); c.identifier = id; return c
-        }()
-        let available = selected && !r.isDirectory && syncRoots != nil
-        let path = r.path
-        cell.configure(
-            copyToRight: available && (r.status == .changed || r.status == .onlyLeft),
-            copyToLeft: available && (r.status == .changed || r.status == .onlyRight),
-            trash: available && (r.status == .onlyLeft || r.status == .onlyRight),
-            trashTip: r.status == .onlyLeft ? S.t("左のファイルをゴミ箱へ", "Move the left file to Trash")
-                                            : S.t("右のファイルをゴミ箱へ", "Move the right file to Trash"))
-        cell.onCopyRight = { [weak self] in self?.copy(path, status: r.status, toRight: true) }
-        cell.onCopyLeft = { [weak self] in self?.copy(path, status: r.status, toRight: false) }
-        cell.onTrash = { [weak self] in self?.trash(path, status: r.status) }
-        return cell
-    }
-
     /// 選択が動いたとき、前の行と今の行の 2 行だけを描き直す（全行は、描き直さない）。
     private func refreshActionCells() {
         var rows = IndexSet()
@@ -665,32 +659,6 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         else { handle(alert.runModal()) }
     }
 
-    private func fail(_ error: Error) {
-        let alert = NSAlert()
-        alert.messageText = S.t("操作できませんでした", "The operation failed")
-        alert.informativeText = error.localizedDescription
-        alert.alertStyle = .warning
-        if let window = container.window { alert.beginSheetModal(for: window) } else { alert.runModal() }
-    }
-
-    private func copy(_ path: String, status: TreeDiff.Status, toRight: Bool) {
-        guard let (left, right) = syncRoots else { return }
-        let from = toRight ? left : right, to = toRight ? right : left
-        let run = { [weak self] in
-            do { try FolderSync.copy(relative: path, from: from, to: to); self?.onChanged?() }
-            catch { self?.fail(error) }
-        }
-        // 新しく作るだけなら、確認は要らない。ただし、**書く時点で、相手に実在する**なら確認する
-        // （一覧を作ったあとに、現れたファイルを、黙って上書きしない）。
-        let existsNow = (try? FolderSync.resolve(root: to, relative: path)).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
-        guard Self.needsOverwriteConfirmation(status: status, destinationExists: existsNow) else { run(); return }
-        let side = toRight ? S.t("右", "right") : S.t("左", "left")
-        confirm(S.t("\(side)のファイルを上書きしますか？", "Overwrite the \(side) file?"),
-                detail: S.t("「\(path)」を、もう片方の内容で置き換えます。上書きした内容は、元に戻せません。",
-                            "“\(path)” will be replaced with the other side's content. The old content cannot be restored."),
-                button: S.t("上書き", "Overwrite"), then: run)
-    }
-
     /// 上書きの確認を出すか。一覧の状態が「違う」なら出す。さらに、**書く時点で相手に実在する**なら、
     /// 状態に関わらず出す（一覧を作ったあとに現れたファイルを、黙って上書きしない）。
     static func needsOverwriteConfirmation(status: TreeDiff.Status, destinationExists: Bool) -> Bool {
@@ -699,17 +667,6 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
 
     /// ゴミ箱へ移す対象は、その行がある側だけ（左だけなら左、それ以外は右）。
     static func trashesLeft(status: TreeDiff.Status) -> Bool { status == .onlyLeft }
-
-    private func trash(_ path: String, status: TreeDiff.Status) {
-        guard let (left, right) = syncRoots else { return }
-        let root = Self.trashesLeft(status: status) ? left : right
-        confirm(S.t("ゴミ箱へ移しますか？", "Move to Trash?"),
-                detail: S.t("「\(path)」をゴミ箱へ移します（Finder から戻せます）。", "“\(path)” will be moved to the Trash (you can restore it from Finder)."),
-                button: S.t("ゴミ箱へ移す", "Move to Trash")) { [weak self] in
-            do { try FolderSync.trash(relative: path, in: root); self?.onChanged?() }
-            catch { self?.fail(error) }
-        }
-    }
 
     static func statusLabel(_ s: TreeDiff.Status) -> String {
         switch s {
@@ -728,63 +685,4 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         case .onlyRight: return .systemGreen
         }
     }
-}
-
-/// 行の右端の操作。選んだ行にだけ出る（常に並べない）。[→] 左を右へ、[←] 右を左へ、[ゴミ箱]。
-@MainActor
-final class ListActionCell: NSView {
-    /// 同時に出るのは最大 2 つ（左だけ＝[→]とゴミ箱、違う＝[←][→]、右だけ＝[←]とゴミ箱）。
-    /// 幅は、テキスト比較の背骨（40pt）と同じ。ボタンは 2 つで、隙間なしに収める。
-    static let width: CGFloat = 40
-    var onCopyRight: (() -> Void)?
-    var onCopyLeft: (() -> Void)?
-    var onTrash: (() -> Void)?
-    private let toRight = NSButton()
-    private let toLeft = NSButton()
-    private let bin = NSButton()
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        let items: [(NSButton, String, String, Selector)] = [
-            (toLeft, "arrow.left", S.menuApplyToLeft, #selector(tapLeft)),
-            (toRight, "arrow.right", S.menuApplyToRight, #selector(tapRight)),
-            (bin, "trash", S.t("ゴミ箱へ", "Move to Trash"), #selector(tapTrash)),
-        ]
-        for (b, symbol, tip, action) in items {
-            b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)?
-                .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
-            b.imagePosition = .imageOnly
-            b.isBordered = false
-            b.contentTintColor = .secondaryLabelColor
-            b.toolTip = tip
-            b.target = self
-            b.action = action
-            b.translatesAutoresizingMaskIntoConstraints = false
-            b.widthAnchor.constraint(equalToConstant: 19).isActive = true
-        }
-        // 出ているものだけを、中央に寄せる（隠したボタンは、場所を取らない）。
-        let stack = NSStackView(views: [toLeft, toRight, bin])
-        stack.orientation = .horizontal
-        stack.spacing = 0
-        stack.detachesHiddenViews = true
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
-
-    func configure(copyToRight: Bool, copyToLeft: Bool, trash: Bool, trashTip: String) {
-        toRight.isHidden = !copyToRight
-        toLeft.isHidden = !copyToLeft
-        bin.isHidden = !trash
-        bin.toolTip = trashTip
-    }
-
-    @objc private func tapRight() { onCopyRight?() }
-    @objc private func tapLeft() { onCopyLeft?() }
-    @objc private func tapTrash() { onTrash?() }
 }
