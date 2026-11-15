@@ -792,6 +792,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 sizeA = a; sizeB = b
                 break
             }
+            if raw, !session.editMode, let table = Self.tablePane(session: session, rows: rows, bytes: a + b) {
+                // CSV/TSV は、セルの表で比べる（⌘E でテキストの編集に切り替わる）。
+                pane = table
+                sizeA = a; sizeB = b
+                break
+            }
             let t = TextTable(rows: rows)
             t.onLayoutChanged = { [weak self] in self?.refreshNameLabels() }
             t.isMergeable = raw && !session.hasRemote    // ssh 先へは書き戻さない
@@ -910,6 +916,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 編集モードにできる大きさ（左右の合計）。これを超えるものは、軽い表のまま。
     static let editableByteLimit = 4_000_000
+    /// 表（CSV/TSV）で見せる上限。これを超えたら、テキストの比較のまま。
+    static let tableByteLimit = 8_000_000
+    static let tableRowLimit = 400_000
+
+    /// 左右とも CSV か TSV（同じ区切り）のとき、セルの表で比べる画面を作る。
+    private static func tablePane(session: Session, rows: TextRows, bytes: Int) -> CSVPane? {
+        guard bytes <= tableByteLimit, !session.hasRemote, let ua = session.urlA, let ub = session.urlB,
+              let delimiter = CSV.delimiter(forExtension: ua.pathExtension),
+              delimiter == CSV.delimiter(forExtension: ub.pathExtension) else { return nil }
+        let left = CSV.parse(rows.diff.left.data, delimiter: delimiter)
+        let right = CSV.parse(rows.diff.right.data, delimiter: delimiter)
+        guard left.count + right.count <= tableRowLimit else { return nil }
+        let info = StatusInfo.combine(left: StatusInfo.describe(rows.diff.left.data), right: StatusInfo.describe(rows.diff.right.data))
+        return CSVPane(table: TableRows(left: left, right: right), infoText: info, byteCount: bytes)
+    }
 
     // MARK: - 保存・未保存
 
@@ -978,8 +999,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 編集モードの出入り（⌘E）。比較をやり直して、画面を差し替える。
     @objc func toggleEditMode(_ sender: Any?) {
-        guard mayUse, let a = urlA, let b = urlB, pane is TextTable || pane is TextEditPane else { NSSound.beep(); return }
+        guard mayUse, let a = urlA, let b = urlB, pane is TextTable || pane is TextEditPane || pane is CSVPane else { NSSound.beep(); return }
         if current.editMode, !resolveUnsaved(current) { return }   // 抜ける前に、未保存の確認
+        if !current.editMode, let csv = pane as? CSVPane, csv.byteCount > Self.editableByteLimit { NSSound.beep(); return }
         if !current.editMode, let table = pane as? TextTable {
             let size = table.rows.diff.left.data.count + table.rows.diff.right.data.count
             guard table.isMergeable, size <= Self.editableByteLimit else {
@@ -1067,6 +1089,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// ステータスバーの「文字コード · 改行」。テキストの比較のときだけ。
     private static func statusInfo(for pane: DiffPane?) -> String {
+        if let csv = pane as? CSVPane { return csv.infoText }
         let rows: TextRows?
         switch pane {
         case let t as TextTable: rows = t.rows
@@ -1429,7 +1452,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return mayUse && (pane as? TextEditPane)?.isDirty == true
         case #selector(toggleEditMode(_:)):
             item.state = current.editMode && pane is TextEditPane ? .on : .off
-            guard mayUse, pane is TextEditPane || pane is TextTable else { return false }
+            guard mayUse, pane is TextEditPane || pane is TextTable || pane is CSVPane else { return false }
+            if let csv = pane as? CSVPane { return csv.byteCount <= Self.editableByteLimit }
             if let table = pane as? TextTable {
                 return table.isMergeable && table.rows.diff.left.data.count + table.rows.diff.right.data.count <= Self.editableByteLimit
             }
@@ -1859,7 +1883,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 表が入っているスクロールビュー（Hex・テキスト・一覧・フォント）。画像・PDF は自前の見方なので nil。
     private var paneScrollView: NSScrollView? {
-        (pane as? TextTable)?.scrollView ?? (pane as? TextEditPane)?.scrollView ?? (pane as? ListPane)?.scrollView ?? pane?.view as? NSScrollView   // TextTable は地図との入れ物が view
+        (pane as? TextTable)?.scrollView ?? (pane as? TextEditPane)?.scrollView ?? (pane as? CSVPane)?.scrollView ?? (pane as? ListPane)?.scrollView ?? pane?.view as? NSScrollView   // TextTable は地図との入れ物が view
     }
 
     @objc func scrollToTop(_ sender: Any?) { scrollPane(toBottom: false) }
