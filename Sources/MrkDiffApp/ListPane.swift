@@ -325,7 +325,8 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
                 ? NSColor.black.withAlphaComponent(0.16) : NSColor.white.withAlphaComponent(0.55)
         }
-        static let selection = NSColor.controlAccentColor.withAlphaComponent(0.20)
+        /// 選んだ行：色味を変えず、暗くするだけ（青を重ねると、桃や緑の行が紫になる）。明るい外観は黒、暗い外観は白。
+        static let selection = NSColor.labelColor.withAlphaComponent(0.10)
         /// 色の付いた行（追加・削除）は、縞に隠れて、交互に見えなくなる。奇数行は、色を濃くして、縞を保つ。
         static let oddBoost: CGFloat = 1.7
         static func alternating(_ color: NSColor, odd: Bool) -> NSColor {
@@ -428,7 +429,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         cell.configureMerge(text: text, tint: tint, edgeColor: nil, top: false, bottom: false,
                             rightAligned: rightAligned, dim: dim, current: false, leading: leading, bold: bold, textColor: textColor,
                             thinEmphasis: true, small: small, systemText: true, icon: icon, disclosure: disclosure, symbol: symbol,
-                            separator: separator, selectionFill: nil,
+                            separator: separator, selectionFill: selected ? Tint.selection : nil,
                             stripe: row % 2 == 1 ? Tint.stripe : Tint.base)
         cell.toolTip = column == .gutter ? Self.statusLabel(r.status) : nil
         return cell
