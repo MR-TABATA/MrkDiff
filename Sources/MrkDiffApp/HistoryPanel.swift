@@ -67,7 +67,9 @@ final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
         previewLabel.font = .systemFont(ofSize: 11)
         previewLabel.lineBreakMode = .byTruncatingTail
-        let exit = NSButton(title: S.t("やめる", "Exit"), target: self, action: #selector(exitPreview))
+        let exit = NSButton(title: S.t("現在に戻る", "Back to current"), target: self, action: #selector(exitPreview))
+        exit.toolTip = S.t("過去の版どうしの比較をやめて、開いている現在のファイルの比較に戻ります",
+                           "Leave the history comparison and return to the files you opened")
         exit.bezelStyle = .inline
         exit.controlSize = .small
         previewBar.setViews([previewLabel, exit], in: .leading)
