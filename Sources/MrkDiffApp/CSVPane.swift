@@ -386,15 +386,26 @@ final class GridCellView: NSView {
     private var thinEmphasis = false
     /// 日時・サイズなど、補足の文字（等幅でなく、小さめのシステムフォント）。
     private var small = false
+    /// 一覧（フォルダ比較）の見た目：システムの文字・アイコン・開閉の印・中央の記号・縦線なし・選択の地。
+    private var systemText = false
+    private var icon: NSImage?
+    private var disclosure: Bool?
+    private var symbol: NSImage?
+    private var showsSeparator = true
+    private var selectionFill: NSColor?
 
     override var isFlipped: Bool { true }
 
     func configureMerge(text: String, tint: NSColor?, edgeColor: NSColor?, top: Bool, bottom: Bool,
                         rightAligned: Bool = false, dim: Bool = false, current: Bool = false,
-                        leading: CGFloat = 6, bold: Bool = false, textColor: NSColor? = nil, thinEmphasis: Bool = false, small: Bool = false) {
+                        leading: CGFloat = 6, bold: Bool = false, textColor: NSColor? = nil, thinEmphasis: Bool = false, small: Bool = false,
+                        systemText: Bool = false, icon: NSImage? = nil, disclosure: Bool? = nil, symbol: NSImage? = nil,
+                        separator: Bool = true, selectionFill: NSColor? = nil) {
         self.emphasized3 = current
         self.thinEmphasis = thinEmphasis
         self.small = small
+        self.systemText = systemText; self.icon = icon; self.disclosure = disclosure; self.symbol = symbol
+        self.showsSeparator = separator; self.selectionFill = selectionFill
         self.textLeading = leading
         self.textColorOverride = textColor
         self.text = text; self.tint = tint; self.emphasized = bold; self.changedRow = false
@@ -409,13 +420,23 @@ final class GridCellView: NSView {
         self.kind = kind; self.top = top; self.bottom = bottom
         self.edgeColor = nil; self.rightAligned = false; self.dim = false; self.emphasized3 = false
         self.textLeading = 6; self.textColorOverride = nil; self.thinEmphasis = false; self.small = false
+        self.systemText = false; self.icon = nil; self.disclosure = nil; self.symbol = nil
+        self.showsSeparator = true; self.selectionFill = nil
         needsDisplay = true
+    }
+
+    /// 色つきの SF Symbols（一覧の記号・アイコンの絵）。
+    static func symbolImage(_ name: String, pointSize: CGFloat, weight: NSFont.Weight = .regular, color: NSColor) -> NSImage? {
+        let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight).applying(.init(paletteColors: [color]))
+        return NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         if let tint { tint.setFill(); bounds.fill() }
+        if let selectionFill { selectionFill.setFill(); bounds.fill() }
         let font = small ? NSFont.systemFont(ofSize: max(10, Settings.fontSize - 2), weight: emphasized ? .bold : .regular)
-                         : Settings.font(weight: emphasized ? .bold : .regular)
+                 : systemText ? NSFont.systemFont(ofSize: Settings.fontSize, weight: emphasized ? .semibold : .regular)
+                 : Settings.font(weight: emphasized ? .bold : .regular)
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         style.alignment = rightAligned ? .right : .left
@@ -423,9 +444,26 @@ final class GridCellView: NSView {
         let s = NSAttributedString(string: text.replacingOccurrences(of: "\n", with: "⏎").replacingOccurrences(of: "\t", with: "→"),
                                    attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
         let h = s.size().height
-        s.draw(in: NSRect(x: textLeading, y: (bounds.height - h) / 2, width: max(0, bounds.width - textLeading - 4), height: h))
-        NSColor.separatorColor.withAlphaComponent(0.35).setFill()
-        NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
+        // [開閉の印][アイコン][名前]
+        var x = textLeading
+        if let disclosure {
+            let img = Self.symbolImage(disclosure ? "chevron.down" : "chevron.right", pointSize: 9, weight: .bold, color: .secondaryLabelColor)
+            img?.draw(in: NSRect(x: x, y: (bounds.height - 10) / 2, width: 10, height: 10))
+        }
+        if disclosure != nil || icon != nil { x += 14 }
+        if let icon {
+            icon.draw(in: NSRect(x: x, y: (bounds.height - 15) / 2, width: 17, height: 15))
+            x += 23
+        }
+        s.draw(in: NSRect(x: x, y: (bounds.height - h) / 2, width: max(0, bounds.width - x - 4), height: h))
+        if let symbol {
+            let side: CGFloat = 12
+            symbol.draw(in: NSRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side))
+        }
+        if showsSeparator {
+            NSColor.separatorColor.withAlphaComponent(0.35).setFill()
+            NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
+        }
         if let edgeColor {
             let t = emphasized3 && !thinEmphasis ? HunkEdges.thickness + 2 : HunkEdges.thickness
             (emphasized3 ? NSColor.controlAccentColor : edgeColor).setFill()

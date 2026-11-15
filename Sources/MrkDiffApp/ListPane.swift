@@ -231,7 +231,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
 
     private func applySettings() {
         font = Settings.font(weight: .regular)
-        tableView.rowHeight = (Settings.fontSize * 1.6).rounded()
+        tableView.rowHeight = (Settings.fontSize * 1.9).rounded()
         tableView.backgroundColor = Settings.background ?? .controlBackgroundColor
         tableView.usesAlternatingRowBackgroundColors = false
         fitColumns()
@@ -301,17 +301,26 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     // 行の地は、各セルが自分で描く（選択の見た目も、セルが太い線で示す）。
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { nil }
 
-    /// 左右それぞれの、行の地の色。片側にしか無い行は、反対側が灰色の空欄。
+    /// 一覧の地の色（テキスト比較より、ずっと淡い。行が並ぶので、濃いと、うるさい）。
+    enum Tint {
+        static let removed = NSColor.systemRed.withAlphaComponent(0.10)
+        static let added = NSColor.systemGreen.withAlphaComponent(0.12)
+        static let changed = NSColor.systemOrange.withAlphaComponent(0.12)
+        static let ghost = NSColor.secondaryLabelColor.withAlphaComponent(0.055)
+        static let selection = NSColor.controlAccentColor.withAlphaComponent(0.14)
+    }
+
+    /// 左右それぞれの、行の地の色。片側にしか無い行は、反対側が淡い灰色の空欄。
     /// ディレクトリは、空欄以外は塗らない（中身の違いは、ファイルの行で見る）。
     static func tints(for r: FolderTree.Row) -> (left: NSColor?, right: NSColor?) {
-        let ghost = NSColor.secondaryLabelColor.withAlphaComponent(0.10)
+        let ghost = Tint.ghost
         func tint(present: Bool, side: FolderFacts.Side) -> NSColor? {
             guard present else { return ghost }
             guard !r.isDirectory else { return nil }
             switch (r.status, side) {
-            case (.onlyLeft, .left): return TextTable.Tint.removed
-            case (.onlyRight, .right): return TextTable.Tint.added
-            case (.changed, _): return TextTable.Tint.changed
+            case (.onlyLeft, .left): return Tint.removed
+            case (.onlyRight, .right): return Tint.added
+            case (.changed, _): return Tint.changed
             default: return nil
             }
         }
@@ -349,16 +358,18 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         let accent = NSColor.systemBlue
 
         var text = "", tint: NSColor? = nil, rightAligned = false, dim = false, bold = false, small = false
+        var icon: NSImage?, disclosure: Bool?, symbol: NSImage?
         var textColor: NSColor?, leading: CGFloat = 6
         switch column {
         case .nameL, .nameR:
             let isLeft = column == .nameL
             tint = isLeft ? tints.left : tints.right
             if isLeft ? r.hasLeft : r.hasRight {
-                let glyph = r.isDirectory ? (r.isExpanded ? "▾ " : "▸ ") : "   "
-                text = glyph + r.name + (r.isDirectory ? "/" : "")
+                text = r.name
                 bold = r.isDirectory
                 leading = 8 + CGFloat(r.depth) * 16
+                disclosure = r.isDirectory ? r.isExpanded : nil
+                icon = Self.icon(for: r)
             }
         case .dateL, .dateR:
             let isLeft = column == .dateL
@@ -380,31 +391,50 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
                 if emphasis.sizeDiffers { textColor = accent; dim = false }
             }
         case .gutter:
-            // 選ばれていない行は、状態の印だけ（操作は、選んだ行に出る）。
-            text = Self.statusGlyph(r.status, isDirectory: r.isDirectory)
-            dim = true
-            textColor = r.isDirectory ? nil : Self.statusColor(r.status)
-            leading = 30
+            // 選ばれていない行は、静かな記号だけ（操作は、選んだ行に出る）。
+            if let name = Self.statusSymbol(r.status, isDirectory: r.isDirectory) {
+                symbol = GridCellView.symbolImage(name, pointSize: 10, weight: .semibold,
+                                                  color: NSColor.secondaryLabelColor.withAlphaComponent(0.55))
+            }
         case .padL, .padR, .padEnd:
             break
         }
         let cell = gridCell("list-grid")
-        cell.configureMerge(text: text, tint: tint, edgeColor: selected ? .controlAccentColor : nil, top: selected, bottom: selected,
-                            rightAligned: rightAligned, dim: dim, current: selected, leading: leading, bold: bold, textColor: textColor,
-                            thinEmphasis: true, small: small)
+        // 左と右の半分ずつの間（操作の列）にだけ、縦線。列ごとの線は、引かない。
+        let separator = column == .sizeL || column == .gutter
+        cell.configureMerge(text: text, tint: tint, edgeColor: nil, top: false, bottom: false,
+                            rightAligned: rightAligned, dim: dim, current: false, leading: leading, bold: bold, textColor: textColor,
+                            thinEmphasis: true, small: small, systemText: true, icon: icon, disclosure: disclosure, symbol: symbol,
+                            separator: separator, selectionFill: selected ? Tint.selection : nil)
         cell.toolTip = column == .gutter ? Self.statusLabel(r.status) : nil
         return cell
     }
 
-    /// 状態の印（操作が出ていない行）。左だけ・右だけは、向きで。
-    static func statusGlyph(_ s: TreeDiff.Status, isDirectory: Bool) -> String {
-        if isDirectory { return "" }
+    /// 状態の記号（操作が出ていない行）。ファイルを持っている側から、空の側へ向く三角（「写すなら、この向き」）。
+    /// 違うものは左右の矢印。同じものとディレクトリは、何も出さない。
+    static func statusSymbol(_ s: TreeDiff.Status, isDirectory: Bool) -> String? {
+        if isDirectory { return nil }
         switch s {
-        case .identical: return "＝"
-        case .changed: return "≠"
-        case .onlyLeft: return "◁"
-        case .onlyRight: return "▷"
+        case .identical: return nil
+        case .changed: return "arrow.left.arrow.right"
+        case .onlyLeft: return "arrowtriangle.right.fill"
+        case .onlyRight: return "arrowtriangle.left.fill"
         }
+    }
+
+    /// 行のアイコン：フォルダは青、ファイルは、種類に応じた絵（拡張子から）。
+    private static var iconCache: [String: NSImage] = [:]
+    static func icon(for r: FolderTree.Row) -> NSImage? {
+        let key = r.isDirectory ? "/dir" : (r.name as NSString).pathExtension.lowercased()
+        if let cached = iconCache[key] { return cached }
+        let image: NSImage
+        if r.isDirectory {
+            image = GridCellView.symbolImage("folder.fill", pointSize: 13, color: NSColor.systemBlue.withAlphaComponent(0.75)) ?? NSImage()
+        } else {
+            image = GridCellView.symbolImage("doc", pointSize: 13, color: NSColor.secondaryLabelColor) ?? NSImage()
+        }
+        iconCache[key] = image
+        return image
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
