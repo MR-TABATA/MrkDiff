@@ -13,13 +13,8 @@ struct HistoryItem {
     let load: @Sendable () -> Data?
 }
 
-/// A / B の選択の規則。同じ行をもう一度押すと外れ、別の行を押すと、その側だけ替わる（反対側は残る）。
-enum HistoryPicks {
-    static func toggled(current: String?, pressed id: String) -> String? { current == id ? nil : id }
-}
-
-/// 右サイドバー：選んだファイルの変更履歴。各行の A / B で、その版を左／右に置いて、もう片側の
-/// 現在のファイルと比べる（保存済みのファイルは書き換えない。読み取り専用のプレビュー）。
+/// 右サイドバー：選んだファイルの変更履歴。**行を押すと、その変更の「後」（その版）と「前」（1 つ古い版）を
+/// 比べる**（A ＝ 後、B ＝ 前）。保存済みのファイルは書き換えない、読み取り専用のプレビュー。
 @MainActor
 final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
@@ -34,20 +29,20 @@ final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let scroll = NSScrollView()
 
     private(set) var items: [HistoryItem] = []
-    /// A（左）と B（右）に選んでいる版。行の A / B に色をつける。
-    private(set) var pickedA: String?
-    private(set) var pickedB: String?
+    /// いま比べている変更（その行を強調する）。
+    private(set) var selectedID: String?
 
-    func setPicked(a: String?, b: String?) {
-        guard (a, b) != (pickedA, pickedB) else { return }
-        pickedA = a; pickedB = b
+    func setSelected(_ id: String?) {
+        guard id != selectedID else { return }
+        selectedID = id
         tableView.reloadData()
     }
+
     /// 履歴を出す対象のファイル（左 = true）。
     var forLeft: Bool { side.selectedSegment == 0 }
     var onSideChange: (() -> Void)?
-    /// 行の A（= 左に置く）／B（= 右に置く）。
-    var onPick: ((HistoryItem, Bool) -> Void)?
+    /// 行が押された。2 つ目は、1 つ古い版（無ければ nil ＝ 最初の版）。
+    var onSelect: ((HistoryItem, HistoryItem?) -> Void)?
     var onExitPreview: (() -> Void)?
 
     init() {
@@ -89,6 +84,8 @@ final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         tableView.delegate = self
         tableView.rowHeight = 58
         tableView.selectionHighlightStyle = .none
+        tableView.target = self
+        tableView.action = #selector(rowClicked)
         tableView.backgroundColor = .clear
         scroll.documentView = tableView
         scroll.hasVerticalScroller = true
@@ -151,6 +148,12 @@ final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         NSRect(x: 0, y: 0, width: 1, height: bounds.height).fill()
     }
 
+    @objc private func rowClicked() {
+        let row = tableView.clickedRow
+        guard items.indices.contains(row) else { return }
+        onSelect?(items[row], items.indices.contains(row + 1) ? items[row + 1] : nil)
+    }
+
     @objc private func sideChanged() { onSideChange?() }
     @objc private func exitPreview() { onExitPreview?() }
 
@@ -165,100 +168,62 @@ final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
             let c = HistoryRowView(); c.identifier = id; return c
         }()
         let item = items[row]
-        cell.configure(item, pickedA: item.id == pickedA, pickedB: item.id == pickedB)
-        cell.onPick = { [weak self] left in self?.onPick?(item, left) }
+        cell.configure(item, selected: item.id == selectedID)
         return cell
     }
 
     // 試験用の読み口。
-    func pickForTesting(_ row: Int, left: Bool) { onPick?(items[row], left) }
+    func selectForTesting(_ row: Int) { onSelect?(items[row], items.indices.contains(row + 1) ? items[row + 1] : nil) }
 }
 
 /// 履歴 1 行の見た目。
 @MainActor
 final class HistoryRowView: NSView {
-    var onPick: ((Bool) -> Void)?
     private let badge = NSTextField(labelWithString: "")
     private let title = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
-    private let a = NSButton(title: "A", target: nil, action: nil)
-    private let b = NSButton(title: "B", target: nil, action: nil)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        wantsLayer = true
         badge.font = .systemFont(ofSize: 10, weight: .bold)
         badge.wantsLayer = true
         badge.layer?.cornerRadius = 3
         badge.setContentHuggingPriority(.required, for: .horizontal)
-        badge.setContentCompressionResistancePriority(.required, for: .horizontal)   // 印とボタンは潰さない。縮むのは件名だけ
-        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        badge.setContentCompressionResistancePriority(.required, for: .horizontal)
         title.font = .systemFont(ofSize: 12, weight: .semibold)
         title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         detail.font = .systemFont(ofSize: 11)
         detail.textColor = .secondaryLabelColor
         detail.lineBreakMode = .byTruncatingTail
         detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for (btn, tip) in [(a, S.t("この版を左に置いて、右の現在のファイルと比べる", "Put this version on the left and compare")),
-                           (b, S.t("この版を右に置いて、左の現在のファイルと比べる", "Put this version on the right and compare"))] {
-            btn.bezelStyle = .inline
-            btn.controlSize = .small
-            btn.font = .systemFont(ofSize: 11, weight: .semibold)
-            btn.toolTip = tip
-            btn.target = self
-            btn.setContentHuggingPriority(.required, for: .horizontal)
-            btn.setContentCompressionResistancePriority(.required, for: .horizontal)
-        }
-        a.action = #selector(tapA); b.action = #selector(tapB)
         let line1 = NSStackView(views: [badge, title])
         line1.spacing = 6
+        line1.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let texts = NSStackView(views: [line1, detail])
         texts.orientation = .vertical
         texts.alignment = .leading
         texts.spacing = 3
-        let buttons = NSStackView(views: [a, b])
-        buttons.spacing = 4
-        let row = NSStackView(views: [texts, buttons])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 8
-        row.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 10)
-        row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
+        texts.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+        texts.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(texts)
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor),
-            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+            texts.leadingAnchor.constraint(equalTo: leadingAnchor),
+            texts.trailingAnchor.constraint(equalTo: trailingAnchor),
+            texts.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
-        texts.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        line1.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        buttons.setContentCompressionResistancePriority(.required, for: .horizontal)
-        buttons.setContentHuggingPriority(.required, for: .horizontal)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
 
-    func configure(_ item: HistoryItem, pickedA: Bool, pickedB: Bool) {
-        style(a, on: pickedA)
-        style(b, on: pickedB)
+    func configure(_ item: HistoryItem, selected: Bool) {
         badge.stringValue = " \(item.badge) "
         badge.textColor = item.badgeColor
         badge.layer?.backgroundColor = item.badgeColor.withAlphaComponent(0.15).cgColor
         title.stringValue = item.title
         detail.stringValue = item.detail
-        toolTip = item.title
+        toolTip = item.title + "\n" + S.t("押すと、この変更の前と後を比べます", "Click to compare this change with the one before")
+        layer?.backgroundColor = selected ? NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor : nil
     }
-
-    /// 選んでいる A / B は、アクセント色で塗る。
-    private func style(_ button: NSButton, on: Bool) {
-        button.wantsLayer = true
-        button.isBordered = !on ? true : false
-        button.layer?.cornerRadius = 4
-        button.layer?.backgroundColor = on ? NSColor.controlAccentColor.cgColor : nil
-        button.attributedTitle = NSAttributedString(string: button.title, attributes: [
-            .foregroundColor: on ? NSColor.white : NSColor.labelColor,
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold)])
-    }
-
-    @objc private func tapA() { onPick?(true) }
-    @objc private func tapB() { onPick?(false) }
 }

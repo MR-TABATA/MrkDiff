@@ -61,10 +61,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let historyPanel = HistoryPanel()
     private let bodySplit = NSSplitView()
     private var historyKey: URL?
-    /// 履歴で A（左）・B（右）に選んでいる版。選んでいない側は、現在のファイル。
-    private var pickedA: HistoryItem?
-    private var pickedB: HistoryItem?
-    private var pickedData: [String: Data] = [:]
+    /// 履歴で比べている変更（行の id）と、読んだ版の中身。
+    private var selectedHistoryID: String?
+    private var historyData: [String: Data] = [:]
+    /// プレビュー中の、左右の見出し（A 後 / B 前）。nil なら、現在のファイルの名前。
+    private var previewNames: (a: String, b: String)?
     private var historyToken = UUID()
     private static let historyVisibleKey = "MrkDiff.historyVisible"
     private var historyVisible: Bool {
@@ -997,7 +998,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 今のタブの状態を画面へ映す（タブ切り替え・読み込み完了・消す、共通の出口）。
     private func renderActiveSession() {
-        if previewPane == nil { historyPanel.setPreviewing(nil); if pickedA != nil || pickedB != nil { clearHistoryPicks() } }
+        if previewPane == nil { historyPanel.setPreviewing(nil); if selectedHistoryID != nil { clearHistorySelection(); refreshNameLabels() } }
         defer { refreshHistory() }
         paneHost.subviews.forEach { $0.removeFromSuperview() }
         let session = current
@@ -1054,6 +1055,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 name = String(text[..<r.lowerBound])
             }
             let decorated = unified ? mark + "  " + name : name
+            if let names = previewNames {   // 履歴のプレビュー中は、現在のファイルではなく「A 後 / B 前」を見出しに
+                path.show(badge: path === pathA ? "A 後" : "B 前", color: path === pathA ? .systemGreen : .systemOrange,
+                          url: nil, text: path === pathA ? names.a : names.b, size: nil, chromeText: t.chromeText)
+                continue
+            }
             path.show(badge: badge, color: unified ? color : .secondaryLabelColor,
                       url: hasLocalFile ? url : nil, text: decorated, size: size, chromeText: t.chromeText)
         }
@@ -1129,65 +1135,52 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         })
     }
 
-    /// 履歴の A（左に置く）／B（右に置く）。**A と B は、それぞれ選んだ版を覚える。**
-    /// 両方を選べば「A の版 ↔ B の版」、片方だけなら、もう片側は現在のファイル。同じ行をもう一度押すと外す。
-    private func pickHistory(_ item: HistoryItem, left: Bool) {
+    /// 履歴の行を押した：**その変更の「後」（その版）と「前」（1 つ古い版）を比べる。**
+    /// A ＝ 後（左）、B ＝ 前（右）。最初の版には前が無いので、空と比べる。同じ行をもう一度押すと、やめる。
+    private func selectHistory(_ item: HistoryItem, older: HistoryItem?) {
         guard mayUse, urlA != nil, urlB != nil else { NSSound.beep(); return }
-        let now = HistoryPicks.toggled(current: (left ? pickedA : pickedB)?.id, pressed: item.id)
-        if left { pickedA = now == nil ? nil : item } else { pickedB = now == nil ? nil : item }
-        updateHistoryPreview()
-    }
-
-    /// 選んでいる A / B から、プレビューを組み直す。選んだ版の中身は、初めて使うときだけ読む。
-    private func updateHistoryPreview() {
-        historyPanel.setPicked(a: pickedA?.id, b: pickedB?.id)
-        guard pickedA != nil || pickedB != nil else { exitHistoryPreview(); return }
-        let needed = [pickedA, pickedB].compactMap { $0 }.filter { pickedData[$0.id] == nil }
-        guard !needed.isEmpty else { rebuildHistoryPreview(); return }
-        let loads = needed.map { ($0.id, $0.load) }
+        if selectedHistoryID == item.id { exitHistoryPreview(); return }
+        selectedHistoryID = item.id
+        historyPanel.setSelected(item.id)
+        let wanted = [item] + (older.map { [$0] } ?? [])
+        let missing = wanted.filter { historyData[$0.id] == nil }.map { ($0.id, $0.load) }
+        guard !missing.isEmpty else { showHistoryChange(item, older: older); return }
         Task.detached(priority: .userInitiated) { [weak self] in
-            let loaded = loads.map { ($0.0, $0.1()) }
-            await self?.finishLoad(loaded)
+            let loaded = missing.map { ($0.0, $0.1()) }
+            await self?.finishLoad(loaded, item: item, older: older)
         }
     }
 
-    private func finishLoad(_ loaded: [(String, Data?)]) {
+    private func finishLoad(_ loaded: [(String, Data?)], item: HistoryItem, older: HistoryItem?) {
+        guard selectedHistoryID == item.id else { return }   // 読んでいる間に、別の行へ移った
         for (id, data) in loaded {
             guard let data else {
-                // 読めなかった版は、選択から外す。
-                if pickedA?.id == id { pickedA = nil }
-                if pickedB?.id == id { pickedB = nil }
-                historyPanel.setPicked(a: pickedA?.id, b: pickedB?.id)
                 summary.stringValue = "⚠️ " + S.t("この版の中身を読めませんでした。", "Could not read this version.")
-                if pickedA == nil && pickedB == nil { exitHistoryPreview() }
+                exitHistoryPreview()
                 return
             }
-            pickedData[id] = data
+            historyData[id] = data
         }
-        rebuildHistoryPreview()
+        showHistoryChange(item, older: older)
     }
 
-    private func rebuildHistoryPreview() {
-        guard let urlA, let urlB else { return }
-        func data(_ picked: HistoryItem?, current: URL) -> Data? {
-            picked.flatMap { pickedData[$0.id] } ?? (try? Data(contentsOf: current))
-        }
-        guard let da = data(pickedA, current: urlA), let db = data(pickedB, current: urlB) else {
-            summary.stringValue = "⚠️ " + S.t("現在のファイルを読めませんでした。", "Could not read the current file.")
-            return
-        }
-        let now = S.t("現在", "current")
-        let label = "A: \(pickedA?.title ?? now)  /  B: \(pickedB?.title ?? now)"
-        showPreview(left: da, right: db, label: label)
+    private func showHistoryChange(_ item: HistoryItem, older: HistoryItem?) {
+        guard let after = historyData[item.id] else { return }
+        let before = older.flatMap { historyData[$0.id] } ?? Data()
+        let beforeName = older?.title ?? S.t("（最初の版より前：空）", "(before the first version: empty)")
+        previewNames = (item.title, beforeName)
+        showPreview(left: after, right: before,
+                    label: S.t("後(A): ", "After (A): ") + item.title + "  /  " + S.t("前(B): ", "Before (B): ") + beforeName)
+        refreshNameLabels()
     }
 
-    private func clearHistoryPicks() {
-        pickedA = nil; pickedB = nil; pickedData = [:]
-        historyPanel.setPicked(a: nil, b: nil)
+    private func clearHistorySelection() {
+        selectedHistoryID = nil; historyData = [:]; previewNames = nil
+        historyPanel.setSelected(nil)
     }
 
     private func exitHistoryPreview() {
-        clearHistoryPicks()
+        clearHistorySelection()
         previewPane = nil
         historyPanel.setPreviewing(nil)
         renderActiveSession()
@@ -2022,8 +2015,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         minW.priority = .init(999); maxW.priority = .init(999)
         NSLayoutConstraint.activate([minW, maxW])
         historyPanel.isHidden = !historyVisible
-        historyPanel.onSideChange = { [weak self] in self?.clearHistoryPicks(); self?.refreshHistory(force: true) }
-        historyPanel.onPick = { [weak self] item, left in self?.pickHistory(item, left: left) }
+        historyPanel.onSideChange = { [weak self] in self?.clearHistorySelection(); self?.refreshHistory(force: true) }
+        historyPanel.onSelect = { [weak self] item, older in self?.selectHistory(item, older: older) }
         historyPanel.onExitPreview = { [weak self] in self?.exitHistoryPreview() }
         bodySplit.setContentHuggingPriority(.defaultLow, for: .vertical)
         bodySplit.setContentCompressionResistancePriority(.defaultLow, for: .vertical)

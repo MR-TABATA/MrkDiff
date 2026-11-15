@@ -20,16 +20,17 @@ final class HistoryPanelTests: XCTestCase {
         XCTAssertTrue(p.items.isEmpty)
     }
 
-    func testPickReportsTheItemAndTheSide() {
+    func testSelectingARowReportsItAndTheOlderOne() {
         _ = NSApplication.shared
         let p = HistoryPanel()
-        p.show(items: [item("first"), item("second")])
-        var got: [(String, Bool)] = []
-        p.onPick = { got.append(($0.title, $1)) }
-        p.pickForTesting(1, left: true)
-        p.pickForTesting(0, left: false)
-        XCTAssertEqual(got.map(\.0), ["second", "first"])
-        XCTAssertEqual(got.map(\.1), [true, false], "A = 左、B = 右")
+        p.show(items: [item("newest"), item("middle"), item("oldest")])
+        var got: [(String, String?)] = []
+        p.onSelect = { got.append(($0.title, $1?.title)) }
+        p.selectForTesting(0)
+        p.selectForTesting(2)
+        XCTAssertEqual(got.map(\.0), ["newest", "oldest"])
+        XCTAssertEqual(got[0].1, "middle", "前 ＝ 1 つ古い版")
+        XCTAssertNil(got[1].1, "最初の版には、前が無い")
     }
 
     func testLoadIsLazy() {
@@ -48,27 +49,13 @@ final class HistoryPanelTests: XCTestCase {
         XCTAssertFalse(HistoryPanel().forLeft, "既定は右のファイルの履歴")
     }
 
-    func testPicksAreKeptPerSideAndToggleOff() {
-        // A を選び、続けて B を選んでも、A は残る（A と B は、それぞれ覚える）。
-        var a: String? = nil, b: String? = nil
-        a = HistoryPicks.toggled(current: a, pressed: "x")
-        b = HistoryPicks.toggled(current: b, pressed: "y")
-        XCTAssertEqual(a, "x"); XCTAssertEqual(b, "y")
-        a = HistoryPicks.toggled(current: a, pressed: "z")      // 別の行を A にすると、A だけ替わる
-        XCTAssertEqual(a, "z"); XCTAssertEqual(b, "y")
-        a = HistoryPicks.toggled(current: a, pressed: "z")      // 同じ行をもう一度 → 外れる
-        XCTAssertNil(a); XCTAssertEqual(b, "y")
-    }
-
-    func testPanelRemembersWhichRowsAreChosen() {
+    func testPanelRemembersTheSelectedRow() {
         _ = NSApplication.shared
         let p = HistoryPanel()
         p.show(items: [item("one"), item("two")])
-        let ids = p.items.map(\.id)
-        p.setPicked(a: ids[0], b: ids[1])
-        XCTAssertEqual(p.pickedA, ids[0])
-        XCTAssertEqual(p.pickedB, ids[1])
-        p.setPicked(a: nil, b: nil)
-        XCTAssertNil(p.pickedA)
+        p.setSelected(p.items[1].id)
+        XCTAssertEqual(p.selectedID, p.items[1].id)
+        p.setSelected(nil)
+        XCTAssertNil(p.selectedID)
     }
 }
