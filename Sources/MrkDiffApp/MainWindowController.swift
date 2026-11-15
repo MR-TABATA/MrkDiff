@@ -54,6 +54,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var closedComparisons = ClosedComparisons()
     /// 買っていない人向けの 1 行（試用中 ── ◯月◯日 ◯:◯◯ まで）。買っていれば空。
     private let accessNote = NSTextField(labelWithString: "")
+    private lazy var statusBar = StatusBar(summary: summary, accessNote: accessNote)
+    private lazy var pathA = PathBarView(fallback: labelA)
+    private lazy var pathB = PathBarView(fallback: labelB)
+    private let spotsPopover = NSPopover()
     /// 試用が終わったときに表の代わりに出す板。
     private let lock = LockView()
     private let access: () -> Access
@@ -203,6 +207,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         buildLayout()
         buildToolbar()
         spots.onSelect = { [weak self] i in self?.pane?.reveal(spot: i) }
+        spots.onChange = { [weak self] in
+            guard let self else { return }
+            self.statusBar.setSpots(index: self.spots.selected, count: self.spots.titles.count)
+        }
         timelineBar.onSnapshotSelected = { [weak self] snapshot, url in
             self?.previewSnapshot(snapshot, targetURL: url)
         }
@@ -252,6 +260,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         summary.textColor = t.chromeSecondaryText
         accessNote.textColor = t.chromeSecondaryText
         spots.applyColors()
+        statusBar.applyColors(t)
         tabs.applyColors()
     }
 
@@ -931,6 +940,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         refreshNameLabels()
         summary.stringValue = session.loadError ?? session.summaryText
+        statusBar.setInfo(Self.statusInfo(for: session.pane))
+        statusBar.setSpots(index: nil, count: spots.titles.count)
         window?.title = session.pane != nil ? session.windowTitle : "MrkDiff"
     }
 
@@ -940,16 +951,59 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let session = current
         let t = Theme.current()
         let unified = (session.pane as? TextTable)?.isUnifiedLayout ?? false
-        for (label, text, mark, color) in [(labelA, session.labelAText, "−", NSColor.systemRed),
-                                           (labelB, session.labelBText, "+", NSColor.systemGreen)] {
-            label.textColor = t.chromeText
-            guard unified else { label.stringValue = text; continue }
-            let s = NSMutableAttributedString(string: mark + "  ", attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .bold), .foregroundColor: color])
-            s.append(NSAttributedString(string: text, attributes: [
-                .font: label.font ?? NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: t.chromeText]))
-            label.attributedStringValue = s
+        // 手元のファイルなら、パスを階層で。ssh 先・クリップボード・空は、これまでどおりの 1 行。
+        for (path, text, url, remote, clip, mark, color, badge) in [
+            (pathA, session.labelAText, session.urlA, session.remoteA, session.isClipboardA, "−", NSColor.systemRed, S.left),
+            (pathB, session.labelBText, session.urlB, session.remoteB, session.isClipboardB, "+", NSColor.systemGreen, S.right)] {
+            let hasLocalFile = url != nil && remote == nil && !clip && session.pane != nil
+            // 末尾の「(6,492 B)」は、薄い字で別に添える。
+            var size: String?
+            var name = text
+            if let r = text.range(of: #"\s*\([^()]*\)\s*$"#, options: .regularExpression) {
+                size = String(text[r]).trimmingCharacters(in: .whitespaces)
+                name = String(text[..<r.lowerBound])
+            }
+            let decorated = unified ? mark + "  " + name : name
+            path.show(badge: badge, color: unified ? color : .secondaryLabelColor,
+                      url: hasLocalFile ? url : nil, text: decorated, size: size, chromeText: t.chromeText)
         }
+    }
+
+    /// ステータスバーの「文字コード · 改行」。テキストの比較のときだけ。
+    private static func statusInfo(for pane: DiffPane?) -> String {
+        let rows: TextRows?
+        switch pane {
+        case let t as TextTable: rows = t.rows
+        case let e as TextEditPane: rows = e.rows
+        default: rows = nil
+        }
+        guard let rows else { return "" }
+        return StatusInfo.combine(left: StatusInfo.describe(rows.diff.left.data), right: StatusInfo.describe(rows.diff.right.data))
+    }
+
+    /// 「違い 2 / 3」を押したとき：違いの一覧を、ポップオーバーで。
+    private func showSpotsList(from button: NSButton) {
+        guard !spots.titles.isEmpty else { return }
+        if spotsPopover.isShown { spotsPopover.close(); return }
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 300))
+        spots.scrollView.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(spots.scrollView)
+        NSLayoutConstraint.activate([
+            spots.scrollView.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            spots.scrollView.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            spots.scrollView.topAnchor.constraint(equalTo: host.topAnchor),
+            spots.scrollView.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+        ])
+        let vc = NSViewController()
+        vc.view = host
+        spotsPopover.contentViewController = vc
+        spotsPopover.contentSize = host.frame.size
+        spotsPopover.behavior = .transient
+        NotificationCenter.default.addObserver(forName: NSPopover.didCloseNotification, object: spotsPopover, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.spots.scrollView.removeFromSuperview() }
+        }
+        spotsPopover.show(relativeTo: button.bounds, of: button, preferredEdge: .maxY)
+        if let i = spots.selected { spots.select(i) }
     }
 
     /// A だけ、B だけを選び直す（ファイル ▸ 左を選び直す… / 右を選び直す…）。今のタブの中身を差し替える
@@ -1297,7 +1351,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let moreA = NSButton()
     private let moreB = NSButton()
 
-    private func nameHead(label: NSTextField, button: NSButton, side: Selector) -> NSStackView {
+    private func nameHead(path: PathBarView, button: NSButton, side: Selector) -> NSStackView {
         button.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: S.t("メニュー", "Menu"))
         button.imagePosition = .imageOnly
         button.isBordered = false
@@ -1306,9 +1360,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         button.target = self
         button.action = side
         button.setContentHuggingPriority(.required, for: .horizontal)
-        label.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let head = NSStackView(views: [label, button])
+        path.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let head = NSStackView(views: [path, button])
         head.orientation = .horizontal
         head.spacing = 6
         return head
@@ -1705,8 +1758,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         hintStack.addArrangedSubview(hintAlt)
         hintStack.addArrangedSubview(recentBlock)
 
-        let names = NSStackView(views: [nameHead(label: labelA, button: moreA, side: #selector(showMoreA(_:))),
-                                        nameHead(label: labelB, button: moreB, side: #selector(showMoreB(_:)))])
+        let names = NSStackView(views: [nameHead(path: pathA, button: moreA, side: #selector(showMoreA(_:))),
+                                        nameHead(path: pathB, button: moreB, side: #selector(showMoreB(_:)))])
         names.orientation = .horizontal
         names.distribution = .fillEqually
 
@@ -1714,16 +1767,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         accessNote.textColor = .secondaryLabelColor
         accessNote.alignment = .right
         accessNote.setContentHuggingPriority(.required, for: .horizontal)
-        let summaryRow = NSStackView(views: [summary, accessNote])
-        summaryRow.orientation = .horizontal
-        summaryRow.distribution = .fill
-        summary.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let header = NSStackView(views: [names, summaryRow])
+        let header = NSStackView(views: [names])
         header.orientation = .vertical
         header.alignment = .leading
         header.spacing = 4
-        header.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 8, right: 16)
+        header.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 8, right: 16)
         header.translatesAutoresizingMaskIntoConstraints = false
         headerBox.addSubview(header)
         NSLayoutConstraint.activate([
@@ -1733,18 +1782,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             header.bottomAnchor.constraint(equalTo: headerBox.bottomAnchor),
         ])
 
-        let split = NSSplitView()
-        split.isVertical = true
-        split.dividerStyle = .thin
-        split.addArrangedSubview(paneHost)
-        split.addArrangedSubview(spots.scrollView)
-        split.setHoldingPriority(.defaultLow, forSubviewAt: 0)
-        split.setHoldingPriority(.defaultHigh, forSubviewAt: 1)
-        spots.scrollView.widthAnchor.constraint(greaterThanOrEqualToConstant: 230).isActive = true
-        spots.scrollView.widthAnchor.constraint(lessThanOrEqualToConstant: 320).isActive = true
+        paneHost.setContentHuggingPriority(.defaultLow, for: .vertical)
+        paneHost.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        statusBar.onShowList = { [weak self] button in self?.showSpotsList(from: button) }
+        statusBar.setContentHuggingPriority(.required, for: .vertical)
 
         timelineBar.isHidden = true
-        let root = NSStackView(views: [headerBox, timelineBar, split])
+        let root = NSStackView(views: [headerBox, timelineBar, paneHost, statusBar])
         root.orientation = .vertical
         root.alignment = .leading
         root.spacing = 0
@@ -1780,7 +1824,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         NSLayoutConstraint.activate([
             lock.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             lock.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            lock.topAnchor.constraint(equalTo: split.topAnchor),
+            lock.topAnchor.constraint(equalTo: paneHost.topAnchor),
             lock.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
 
@@ -1797,8 +1841,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             root.topAnchor.constraint(equalTo: content.topAnchor),
             root.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             headerBox.widthAnchor.constraint(equalTo: root.widthAnchor),
-            summaryRow.widthAnchor.constraint(equalTo: header.widthAnchor, constant: -32),
-            split.widthAnchor.constraint(equalTo: root.widthAnchor),
+            paneHost.widthAnchor.constraint(equalTo: root.widthAnchor),
+            statusBar.widthAnchor.constraint(equalTo: root.widthAnchor),
             hintStack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             hintStack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
             hintCard.leadingAnchor.constraint(equalTo: hintStack.leadingAnchor, constant: -28),
@@ -1814,8 +1858,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 final class SpotList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     let tableView = NSTableView()
     let scrollView = NSScrollView()
-    var titles: [String] = [] { didSet { tableView.reloadData() } }
+    var titles: [String] = [] { didSet { selected = nil; tableView.reloadData(); onChange?() } }
     var onSelect: ((Int) -> Void)?
+    /// いま選んでいる違い（ステータスバーの「2 / 3」）と、その変化。
+    private(set) var selected: Int?
+    var onChange: (() -> Void)?
     private var suppress = false
 
     override init() {
@@ -1845,6 +1892,7 @@ final class SpotList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         tableView.selectRowIndexes(IndexSet(integer: i), byExtendingSelection: false)
         tableView.scrollRowToVisible(i)
         suppress = false
+        if selected != i { selected = i; onChange?() }
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { titles.count }
@@ -1860,6 +1908,8 @@ final class SpotList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !suppress, tableView.selectedRow >= 0 else { return }
+        selected = tableView.selectedRow
+        onChange?()
         onSelect?(tableView.selectedRow)
     }
 }
