@@ -2,6 +2,8 @@ import AppKit
 import MrDiffCore
 
 /// フォルダ同士・zip の中身の一覧。**どのファイルが違うか・片側にしか無いか**を 1 行 1 ファイルで。
+/// 表は 1 つで、1 行を「左（名前・更新日時・サイズ）｜操作｜右（同じ）」に分けて、行をそろえる
+/// （片側にしか無い行は、反対側が灰色の空欄。違うサイズ・新しい日時は青）。
 ///
 /// 判定は公開コア（`TreeDiff`、指紋は `RemoteTree.local` か `ZipArchive`）。ここは行に
 /// 並べて色を付けるだけ。フォルダなら行をダブルクリックでその 2 本を新しい窓で開く
@@ -49,7 +51,29 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
 
     private var font = Settings.font(weight: .regular)
 
-    enum Column: String, CaseIterable { case name, status, actions }
+    /// 左（名前・更新日時・サイズ）｜操作｜右（同じ）。1 つの表の中で、行をそろえる
+    /// （片側にしか無い行は、反対側が灰色の空欄）。余白の列は、窓の見出し（左・右の名前）の位置に合わせるため。
+    enum Column: String, CaseIterable {
+        case padL, nameL, dateL, sizeL, gutter, padR, nameR, dateR, sizeR, padEnd
+        var isName: Bool { self == .nameL || self == .nameR }
+        var side: FolderFacts.Side? {
+            switch self {
+            case .nameL, .dateL, .sizeL: return .left
+            case .nameR, .dateR, .sizeR: return .right
+            default: return nil
+            }
+        }
+    }
+    /// 名前以外の列は、狭く（履歴パネルを出した窓は、一覧に約 800pt しか使えない。名前に、できるだけ残す）。
+    static let padWidth: CGFloat = 12
+    static let dateWidth: CGFloat = 92
+    static let sizeWidth: CGFloat = 66
+    /// 更新日時・サイズの列を出すか（手元のフォルダ同士のときだけ。zip・ssh 先は、調べられない）。
+    private var showsFacts = false
+    /// 行ごとのサイズ・日時（見えている行だけ、必要になったときに調べて覚える）。
+    private var factsCache: [String: FileFacts?] = [:]
+    /// 前に選んでいた行（選択の見た目を、その 2 行だけ描き直すため）。
+    private var lastSelectedRow: Int?
 
     init(diff: TreeDiff, roots: (Endpoint, Endpoint)?, kind: ListKind, restoring: State? = nil) {
         self.diff = diff
@@ -59,25 +83,31 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         self.state = restoring ?? State(filter: .all, query: "", expanded: tree.defaultExpanded)
         self.spotOrder = tree.visibleRows(expanded: [], filter: .different, query: "").compactMap(\.diffIndex)
         super.init()
+        if kind == .folder, let roots, case .local = roots.0, case .local = roots.1 { showsFacts = true }
         for c in Column.allCases {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(c.rawValue))
+            col.headerCell.font = .systemFont(ofSize: 11, weight: .semibold)
+            col.title = ""          // 余白・操作の列は、見出しを出さない（既定の「Field」を消す）
+            col.resizingMask = []
             switch c {
-            case .name:
-                col.title = S.listPath
-                col.minWidth = 200
-                col.resizingMask = .autoresizingMask
-            case .status:
-                col.title = ""
-                col.width = 90
-                col.minWidth = 90
-                col.resizingMask = []
-            case .actions:
-                col.title = ""
-                col.width = ListActionCell.width
-                col.minWidth = ListActionCell.width
-                col.maxWidth = ListActionCell.width
-                col.resizingMask = []
+            case .padL, .padR: col.width = Self.padWidth
+            case .padEnd: col.width = 14
+            case .nameL, .nameR:
+                col.title = S.t("名前", "Name")
+                col.width = 240
+                col.minWidth = 100
+            case .dateL, .dateR:
+                col.title = S.t("更新日時", "Modified")
+                col.width = Self.dateWidth
+                col.isHidden = !showsFacts
+            case .sizeL, .sizeR:
+                col.title = S.t("サイズ", "Size")
+                col.width = Self.sizeWidth
+                col.isHidden = !showsFacts
+            case .gutter: col.width = ListActionCell.width
             }
+            col.minWidth = min(col.minWidth, col.width)
+            col.maxWidth = c == .nameL || c == .nameR ? 100_000 : col.width
             tableView.addTableColumn(col)
         }
         tableView.dataSource = self
@@ -89,13 +119,23 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.applySettings() }
         }
-        tableView.intercellSpacing = NSSize(width: 6, height: 0)
+        tableView.intercellSpacing = .zero
         tableView.allowsMultipleSelection = false
-        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        tableView.headerView = nil
+        tableView.selectionHighlightStyle = .none        // 選んだ行は、セルが太い線で示す
+        tableView.columnAutoresizingStyle = .noColumnAutoresizing
+        tableView.headerView = NSTableHeaderView()
         scrollView.documentView = tableView
         scrollView.hasVerticalScroller = true
         scrollView.borderType = .noBorder
+        // 窓の幅が変わるたびに、左右の名前の列を、同じ幅に割り直す。
+        scrollView.contentView.postsFrameChangedNotifications = true
+        scrollView.postsFrameChangedNotifications = true
+        for object in [scrollView, scrollView.contentView] as [NSView] {
+            NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: object, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.fitColumns() }
+            }
+        }
+        DispatchQueue.main.async { [weak self] in self?.fitColumns() }   // 窓に載ったあとの、最初の幅で
         buildFilterBar()
         rebuild()
     }
@@ -174,7 +214,19 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         selectingProgrammatically = true
         tableView.reloadData()
         selectingProgrammatically = false
+        lastSelectedRow = nil
         currentSpot = nil
+    }
+
+    /// 名前以外の列は固定。残りの幅を、左右の名前で、半分ずつ。
+    func fitColumns() {
+        let available = scrollView.contentView.bounds.width
+        guard available > 0 else { return }
+        let fixed = tableView.tableColumns.filter { !$0.isHidden && Column(rawValue: $0.identifier.rawValue)?.isName == false }
+            .reduce(CGFloat(0)) { $0 + $1.width }
+        let each = max(100, ((available - fixed) / 2).rounded(.down))
+        for col in tableView.tableColumns where Column(rawValue: col.identifier.rawValue)?.isName == true { col.width = each }
+        tableView.sizeToFit()
     }
 
     private func applySettings() {
@@ -182,6 +234,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         tableView.rowHeight = (Settings.fontSize * 1.6).rounded()
         tableView.backgroundColor = Settings.background ?? .controlBackgroundColor
         tableView.usesAlternatingRowBackgroundColors = false
+        fitColumns()
         tableView.reloadData()
     }
 
@@ -245,42 +298,120 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
 
     func numberOfRows(in tableView: NSTableView) -> Int { visible.count }
 
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        tableView.makeRowView("list-row") { OutlineRowView() }
+    // 行の地は、各セルが自分で描く（選択の見た目も、セルが太い線で示す）。
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { nil }
+
+    /// 左右それぞれの、行の地の色。片側にしか無い行は、反対側が灰色の空欄。
+    /// ディレクトリは、空欄以外は塗らない（中身の違いは、ファイルの行で見る）。
+    static func tints(for r: FolderTree.Row) -> (left: NSColor?, right: NSColor?) {
+        let ghost = NSColor.secondaryLabelColor.withAlphaComponent(0.10)
+        func tint(present: Bool, side: FolderFacts.Side) -> NSColor? {
+            guard present else { return ghost }
+            guard !r.isDirectory else { return nil }
+            switch (r.status, side) {
+            case (.onlyLeft, .left): return TextTable.Tint.removed
+            case (.onlyRight, .right): return TextTable.Tint.added
+            case (.changed, _): return TextTable.Tint.changed
+            default: return nil
+            }
+        }
+        return (tint(present: r.hasLeft, side: .left), tint(present: r.hasRight, side: .right))
+    }
+
+    /// ファイルのサイズ・日時（手元のフォルダのときだけ。覚えておく）。
+    private func facts(_ side: FolderFacts.Side, _ r: FolderTree.Row) -> FileFacts? {
+        guard showsFacts, !r.isDirectory, let roots else { return nil }
+        let key = (side == .left ? "L|" : "R|") + r.path
+        if let cached = factsCache[key] { return cached }
+        let endpoint = side == .left ? roots.0 : roots.1
+        let loaded = endpoint.localURL.flatMap { FolderFacts.load($0.appendingPathComponent(r.path)) }
+        factsCache[key] = .some(loaded)
+        return loaded
+    }
+
+    private func gridCell(_ id: String) -> GridCellView {
+        let cellID = NSUserInterfaceItemIdentifier(id)
+        return (tableView.makeView(withIdentifier: cellID, owner: nil) as? GridCellView) ?? {
+            let v = GridCellView(); v.identifier = cellID; return v
+        }()
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let column = tableColumn.flatMap({ Column(rawValue: $0.identifier.rawValue) }),
               visible.indices.contains(row) else { return nil }
         let r = visible[row]
-        if column == .actions { return actionCell(for: r, selected: tableView.selectedRow == row) }
-        let cell = tableView.makeLabelCell(NSUserInterfaceItemIdentifier("list-" + column.rawValue), font: font)
+        let selected = tableView.selectedRow == row
+        if column == .gutter, selected { return actionCell(for: r, selected: true) }
+
+        let tints = Self.tints(for: r)
+        let leftFacts = facts(.left, r), rightFacts = facts(.right, r)
+        let emphasis = FolderFacts.emphasis(left: leftFacts, right: rightFacts)
+        let accent = NSColor.systemBlue
+
+        var text = "", tint: NSColor? = nil, rightAligned = false, dim = false, bold = false, small = false
+        var textColor: NSColor?, leading: CGFloat = 6
         switch column {
-        case .name:
-            let style = NSMutableParagraphStyle()
-            style.firstLineHeadIndent = CGFloat(r.depth) * 16
-            style.headIndent = CGFloat(r.depth) * 16
-            style.lineBreakMode = .byTruncatingMiddle
-            let glyph = r.isDirectory ? (r.isExpanded ? "▾ " : "▸ ") : "   "
-            cell.attributedStringValue = NSAttributedString(
-                string: glyph + r.name + (r.isDirectory ? "/" : ""),
-                attributes: [.font: r.isDirectory ? Settings.font(weight: .semibold) : font,
-                             .foregroundColor: NSColor.labelColor,
-                             .paragraphStyle: style])
-        case .status:
-            cell.stringValue = Self.statusLabel(r.status)
-            cell.textColor = Self.statusColor(r.status)
-            cell.font = font
-        case .actions:
+        case .nameL, .nameR:
+            let isLeft = column == .nameL
+            tint = isLeft ? tints.left : tints.right
+            if isLeft ? r.hasLeft : r.hasRight {
+                let glyph = r.isDirectory ? (r.isExpanded ? "▾ " : "▸ ") : "   "
+                text = glyph + r.name + (r.isDirectory ? "/" : "")
+                bold = r.isDirectory
+                leading = 8 + CGFloat(r.depth) * 16
+            }
+        case .dateL, .dateR:
+            let isLeft = column == .dateL
+            tint = isLeft ? tints.left : tints.right
+            if let date = (isLeft ? leftFacts : rightFacts)?.date {
+                text = FolderFacts.dateText(date)
+                small = true
+                dim = true
+                if emphasis.newerDate == (isLeft ? .left : .right) { textColor = accent; dim = false }
+            }
+        case .sizeL, .sizeR:
+            let isLeft = column == .sizeL
+            tint = isLeft ? tints.left : tints.right
+            rightAligned = true
+            if let size = (isLeft ? leftFacts : rightFacts)?.size {
+                text = FolderFacts.sizeText(size)
+                small = true
+                dim = true
+                if emphasis.sizeDiffers { textColor = accent; dim = false }
+            }
+        case .gutter:
+            // 選ばれていない行は、状態の印だけ（操作は、選んだ行に出る）。
+            text = Self.statusGlyph(r.status, isDirectory: r.isDirectory)
+            dim = true
+            textColor = r.isDirectory ? nil : Self.statusColor(r.status)
+            leading = 30
+        case .padL, .padR, .padEnd:
             break
         }
+        let cell = gridCell("list-grid")
+        cell.configureMerge(text: text, tint: tint, edgeColor: selected ? .controlAccentColor : nil, top: selected, bottom: selected,
+                            rightAligned: rightAligned, dim: dim, current: selected, leading: leading, bold: bold, textColor: textColor,
+                            thinEmphasis: true, small: small)
+        cell.toolTip = column == .gutter ? Self.statusLabel(r.status) : nil
         return cell
     }
 
+    /// 状態の印（操作が出ていない行）。左だけ・右だけは、向きで。
+    static func statusGlyph(_ s: TreeDiff.Status, isDirectory: Bool) -> String {
+        if isDirectory { return "" }
+        switch s {
+        case .identical: return "＝"
+        case .changed: return "≠"
+        case .onlyLeft: return "◁"
+        case .onlyRight: return "▷"
+        }
+    }
+
     func tableViewSelectionDidChange(_ notification: Notification) {
-        guard !selectingProgrammatically, tableView.selectedRow >= 0 else { refreshActionCells(); return }
-        let r = visible[tableView.selectedRow]
-        if let i = r.diffIndex, let spot = spotOrder.firstIndex(of: i) { currentSpot = spot }
+        if !selectingProgrammatically, tableView.selectedRow >= 0 {
+            let r = visible[tableView.selectedRow]
+            if let i = r.diffIndex, let spot = spotOrder.firstIndex(of: i) { currentSpot = spot }
+        }
         refreshActionCells()
     }
 
@@ -337,10 +468,15 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         return cell
     }
 
+    /// 選択が動いたとき、前の行と今の行の 2 行だけを描き直す（全行は、描き直さない）。
     private func refreshActionCells() {
-        guard let col = tableView.column(withIdentifier: NSUserInterfaceItemIdentifier(Column.actions.rawValue)) as Int?,
-              col >= 0 else { return }
-        tableView.reloadData(forRowIndexes: IndexSet(integersIn: 0..<visible.count), columnIndexes: IndexSet(integer: col))
+        var rows = IndexSet()
+        if let old = lastSelectedRow, visible.indices.contains(old) { rows.insert(old) }
+        let now = tableView.selectedRow
+        if now >= 0, visible.indices.contains(now) { rows.insert(now) }
+        lastSelectedRow = now >= 0 ? now : nil
+        guard !rows.isEmpty else { return }
+        tableView.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integersIn: 0..<tableView.numberOfColumns))
     }
 
     private func confirm(_ message: String, detail: String, button: String, then run: @escaping () -> Void) {

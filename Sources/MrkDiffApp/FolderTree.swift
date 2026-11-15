@@ -20,6 +20,10 @@ struct FolderTree {
         let diffIndex: Int?
         /// ディレクトリのときだけ、いま開いているか。
         let isExpanded: Bool
+        /// この行が、左・右に存在するか（ディレクトリは、配下のどれかが存在すれば存在）。
+        /// 片側にしか無いとき、反対側は、空欄（灰色）で出す。
+        var hasLeft = true
+        var hasRight = true
     }
 
     private final class Node {
@@ -28,6 +32,8 @@ struct FolderTree {
         var children: [String: Node] = [:]
         var diffIndex: Int?
         var status: TreeDiff.Status = .identical
+        var hasLeft = true
+        var hasRight = true
         /// 大文字小文字・濁点などを無視する比較用に、パスを 1 度だけ正規化して覚える
         /// （打つたびに、5 万ファイルぶんを正規化しながら検索すると、1 回 0.3 秒かかる）。
         lazy var searchBytes: [UInt8] = Array(Self.fold(path).utf8)
@@ -59,12 +65,22 @@ struct FolderTree {
 
     /// ディレクトリの状態。配下がすべて同じ状態ならそれ、すべて同一なら同一、混ざれば「違う」。
     private static func aggregate(_ node: Node) {
-        guard node.isDirectory else { return }
+        guard node.isDirectory else {
+            node.hasLeft = node.status != .onlyRight
+            node.hasRight = node.status != .onlyLeft
+            return
+        }
         var statuses = Set<StatusKey>()
+        node.hasLeft = false
+        node.hasRight = false
         for c in node.children.values {
             aggregate(c)
             statuses.insert(StatusKey(c.status))
+            if c.hasLeft { node.hasLeft = true }
+            if c.hasRight { node.hasRight = true }
         }
+        // 中身の無いディレクトリは、どちらにも、あるものとして扱う（片側の空ディレクトリは、比較の対象に出ない）。
+        if node.children.isEmpty { node.hasLeft = true; node.hasRight = true }
         if statuses.count == 1, let only = statuses.first { node.status = only.status }
         else if statuses.isEmpty { node.status = .identical }
         else { node.status = .changed }
@@ -145,11 +161,13 @@ struct FolderTree {
                 if c.isDirectory {
                     let open = filtering || expanded.contains(c.path)
                     out.append(Row(path: c.path, name: c.name, depth: depth, isDirectory: true,
-                                   status: c.status, diffIndex: nil, isExpanded: open))
+                                   status: c.status, diffIndex: nil, isExpanded: open,
+                                   hasLeft: c.hasLeft, hasRight: c.hasRight))
                     if open { walk(c, depth: depth + 1) }
                 } else {
                     out.append(Row(path: c.path, name: c.name, depth: depth, isDirectory: false,
-                                   status: c.status, diffIndex: c.diffIndex, isExpanded: false))
+                                   status: c.status, diffIndex: c.diffIndex, isExpanded: false,
+                                   hasLeft: c.hasLeft, hasRight: c.hasRight))
                 }
             }
         }

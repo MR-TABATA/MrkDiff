@@ -379,13 +379,25 @@ final class GridCellView: NSView {
     private var dim = false
     /// いま選んでいる塊：線を太く、アクセント色にする。
     private var emphasized3 = false
+    /// 文字の左の余白・文字色（フォルダ比較の表が使う。既定は、従来どおり）。
+    private var textLeading: CGFloat = 6
+    private var textColorOverride: NSColor?
+    /// 選んだ行の線を、細くする（文字に重ならない。行の高さが小さい一覧用）。
+    private var thinEmphasis = false
+    /// 日時・サイズなど、補足の文字（等幅でなく、小さめのシステムフォント）。
+    private var small = false
 
     override var isFlipped: Bool { true }
 
     func configureMerge(text: String, tint: NSColor?, edgeColor: NSColor?, top: Bool, bottom: Bool,
-                        rightAligned: Bool = false, dim: Bool = false, current: Bool = false) {
+                        rightAligned: Bool = false, dim: Bool = false, current: Bool = false,
+                        leading: CGFloat = 6, bold: Bool = false, textColor: NSColor? = nil, thinEmphasis: Bool = false, small: Bool = false) {
         self.emphasized3 = current
-        self.text = text; self.tint = tint; self.emphasized = false; self.changedRow = false
+        self.thinEmphasis = thinEmphasis
+        self.small = small
+        self.textLeading = leading
+        self.textColorOverride = textColor
+        self.text = text; self.tint = tint; self.emphasized = bold; self.changedRow = false
         self.kind = .equal; self.top = top; self.bottom = bottom
         self.edgeColor = edgeColor; self.rightAligned = rightAligned; self.dim = dim
         needsDisplay = true
@@ -396,24 +408,26 @@ final class GridCellView: NSView {
         self.text = text; self.tint = tint; self.emphasized = emphasized; self.changedRow = changedRow
         self.kind = kind; self.top = top; self.bottom = bottom
         self.edgeColor = nil; self.rightAligned = false; self.dim = false; self.emphasized3 = false
+        self.textLeading = 6; self.textColorOverride = nil; self.thinEmphasis = false; self.small = false
         needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
         if let tint { tint.setFill(); bounds.fill() }
-        let font = Settings.font(weight: emphasized ? .bold : .regular)
+        let font = small ? NSFont.systemFont(ofSize: max(10, Settings.fontSize - 2), weight: emphasized ? .bold : .regular)
+                         : Settings.font(weight: emphasized ? .bold : .regular)
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         style.alignment = rightAligned ? .right : .left
-        let color = dim ? Settings.dimText : (changedRow ? TextTable.Tint.changedText : Settings.text)
+        let color = textColorOverride ?? (dim ? Settings.dimText : (changedRow ? TextTable.Tint.changedText : Settings.text))
         let s = NSAttributedString(string: text.replacingOccurrences(of: "\n", with: "⏎").replacingOccurrences(of: "\t", with: "→"),
                                    attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
         let h = s.size().height
-        s.draw(in: NSRect(x: 6, y: (bounds.height - h) / 2, width: max(0, bounds.width - 10), height: h))
+        s.draw(in: NSRect(x: textLeading, y: (bounds.height - h) / 2, width: max(0, bounds.width - textLeading - 4), height: h))
         NSColor.separatorColor.withAlphaComponent(0.35).setFill()
         NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
         if let edgeColor {
-            let t = emphasized3 ? HunkEdges.thickness + 2 : HunkEdges.thickness
+            let t = emphasized3 && !thinEmphasis ? HunkEdges.thickness + 2 : HunkEdges.thickness
             (emphasized3 ? NSColor.controlAccentColor : edgeColor).setFill()
             if top { NSRect(x: 0, y: 0, width: bounds.width, height: t).fill() }
             if bottom { NSRect(x: 0, y: bounds.height - t, width: bounds.width, height: t).fill() }

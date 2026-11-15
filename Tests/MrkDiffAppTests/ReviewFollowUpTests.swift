@@ -406,3 +406,93 @@ final class MergeToolExitCodeTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: merged, encoding: .utf8), "alpha\nshared\nbeta\nshared\n")
     }
 }
+
+// MARK: - フォルダ比較の、左右に分けた表
+
+final class FolderFactsTests: XCTestCase {
+    private func facts(_ size: Int64?, _ secondsAgo: TimeInterval?) -> FileFacts {
+        FileFacts(size: size, date: secondsAgo.map { Date(timeIntervalSince1970: 1_000_000 - $0) })
+    }
+
+    func testTheNewerDateIsEmphasisedOnItsSide() {
+        let older = facts(10, 100), newer = facts(10, 10)
+        XCTAssertEqual(FolderFacts.emphasis(left: newer, right: older).newerDate, .left)
+        XCTAssertEqual(FolderFacts.emphasis(left: older, right: newer).newerDate, .right)
+    }
+
+    func testDatesWithinTheFilesystemGranularityAreTheSame() {
+        XCTAssertNil(FolderFacts.emphasis(left: facts(1, 5), right: facts(1, 5.5)).newerDate)
+        XCTAssertNil(FolderFacts.emphasis(left: facts(1, 5), right: facts(1, 5)).newerDate)
+    }
+
+    func testSizesDifferOnlyWhenBothExistAndDiffer() {
+        XCTAssertTrue(FolderFacts.emphasis(left: facts(15, 1), right: facts(22, 1)).sizeDiffers)
+        XCTAssertFalse(FolderFacts.emphasis(left: facts(15, 1), right: facts(15, 9)).sizeDiffers)
+        XCTAssertFalse(FolderFacts.emphasis(left: facts(15, 1), right: nil).sizeDiffers, "片側にしか無いなら、比べない")
+        XCTAssertFalse(FolderFacts.emphasis(left: nil, right: nil).sizeDiffers)
+        XCTAssertNil(FolderFacts.emphasis(left: facts(nil, nil), right: facts(1, 1)).newerDate)
+    }
+
+    func testSizeTextKeepsSmallSizesAsBytesAndUsesUnitsAbove() {
+        XCTAssertTrue(FolderFacts.sizeText(0).hasPrefix("0 "))
+        XCTAssertTrue(FolderFacts.sizeText(370).hasPrefix("370 "))
+        XCTAssertTrue(FolderFacts.sizeText(999).hasPrefix("999 "))
+        XCTAssertTrue(FolderFacts.sizeText(78_000).contains("78"))
+        XCTAssertTrue(FolderFacts.sizeText(78_000).uppercased().contains("KB"))
+        XCTAssertTrue(FolderFacts.sizeText(5_000_000).uppercased().contains("MB"))
+    }
+
+    func testLoadReadsTheSizeAndModificationDateOfAFile() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("mrkdiff-facts-\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(repeating: 0x61, count: 1234).write(to: url)
+        let f = try XCTUnwrap(FolderFacts.load(url))
+        XCTAssertEqual(f.size, 1234)
+        XCTAssertLessThan(abs(f.date?.timeIntervalSinceNow ?? 999), 60)
+        XCTAssertNil(FolderFacts.load(url.appendingPathExtension("missing")))
+    }
+}
+
+@MainActor
+final class FolderTreePresenceTests: XCTestCase {
+    private func rows(_ left: [String: String], _ right: [String: String]) -> [FolderTree.Row] {
+        let diff = TreeDiff.compare(leftPaths: left.keys.sorted(), rightPaths: right.keys.sorted(), leftHash: { left[$0] }, rightHash: { right[$0] })
+        return FolderTree(rows: diff.rows).visibleRows(expanded: ["a", "b", "mix"], filter: .all, query: "")
+    }
+
+    func testAFileOnOneSideLeavesTheOtherSideEmpty() {
+        let r = rows(["a/x.txt": "1"], ["b/y.txt": "1"])
+        let x = r.first { $0.path == "a/x.txt" }!, y = r.first { $0.path == "b/y.txt" }!
+        XCTAssertTrue(x.hasLeft); XCTAssertFalse(x.hasRight)
+        XCTAssertFalse(y.hasLeft); XCTAssertTrue(y.hasRight)
+    }
+
+    func testADirectoryExistsOnASideIfAnyOfItsContentsDoes() {
+        let r = rows(["a/x.txt": "1", "mix/p.txt": "1"], ["b/y.txt": "1", "mix/q.txt": "1"])
+        let a = r.first { $0.path == "a" }!, b = r.first { $0.path == "b" }!, mix = r.first { $0.path == "mix" }!
+        XCTAssertTrue(a.hasLeft); XCTAssertFalse(a.hasRight, "左にだけある中身のディレクトリは、右では空欄")
+        XCTAssertFalse(b.hasLeft); XCTAssertTrue(b.hasRight)
+        XCTAssertTrue(mix.hasLeft && mix.hasRight, "両側に中身があれば、両側にある")
+    }
+
+    func testRowsTintByStatusAndLeaveTheMissingSideGrey() {
+        let r = rows(["a/x.txt": "1", "mix/same.txt": "s", "mix/diff.txt": "1"], ["b/y.txt": "1", "mix/same.txt": "s", "mix/diff.txt": "2"])
+        func tints(_ path: String) -> (left: NSColor?, right: NSColor?) { ListPane.tints(for: r.first { $0.path == path }!) }
+        let onlyLeft = tints("a/x.txt")
+        XCTAssertEqual(onlyLeft.left, TextTable.Tint.removed)
+        XCTAssertNotNil(onlyLeft.right, "右は、灰色の空欄")
+        XCTAssertNotEqual(onlyLeft.right, TextTable.Tint.removed)
+        let onlyRight = tints("b/y.txt")
+        XCTAssertEqual(onlyRight.right, TextTable.Tint.added)
+        XCTAssertNotNil(onlyRight.left)
+        let changed = tints("mix/diff.txt")
+        XCTAssertEqual(changed.left, TextTable.Tint.changed)
+        XCTAssertEqual(changed.right, TextTable.Tint.changed)
+        let same = tints("mix/same.txt")
+        XCTAssertNil(same.left); XCTAssertNil(same.right)
+        let dir = tints("mix")
+        XCTAssertNil(dir.left); XCTAssertNil(dir.right, "両側にあるディレクトリは、塗らない")
+        let onlyLeftDir = tints("a")
+        XCTAssertNil(onlyLeftDir.left); XCTAssertNotNil(onlyLeftDir.right, "片側だけのディレクトリは、反対側が空欄")
+    }
+}
