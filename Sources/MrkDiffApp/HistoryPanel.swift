@@ -124,6 +124,21 @@ final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     /// 履歴を出すファイルの切り替え。**ボタンの文字は、実際のファイル名**（「左／右」では、何を選ぶのか分からない）。
     /// 同じファイルを開いているときは、切り替えを出さず、名前だけ出す。
+    /// 見るだけ（行を押しても、比較に切り替えない）。3-way マージ中は、結果の編集を邪魔しないよう、これにする。
+    var readOnly = false {
+        didSet {
+            guard oldValue != readOnly else { return }
+            refreshHeader()
+            tableView.toolTip = readOnly ? S.t("マージ中は、履歴を見るだけです", "History is view-only while merging") : nil
+        }
+    }
+    private var headerName: String?
+
+    private func refreshHeader() {
+        let base = headerName.map { S.t("履歴 — ", "History — ") + $0 } ?? S.t("履歴", "History")
+        header.stringValue = base + (readOnly ? S.t("（見るだけ）", " (view only)") : "")
+    }
+
     func setFiles(left: String?, right: String?, sameFile: Bool) {
         let l = left ?? "—", r = right ?? "—"
         side.setLabel(Self.shortened(l), forSegment: 0)
@@ -131,7 +146,8 @@ final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         side.setToolTip(S.t("左のファイル：", "Left file: ") + l, forSegment: 0)
         side.setToolTip(S.t("右のファイル：", "Right file: ") + r, forSegment: 1)
         side.isHidden = sameFile
-        header.stringValue = sameFile ? S.t("履歴 — ", "History — ") + r : S.t("履歴", "History")
+        headerName = sameFile ? r : nil
+        refreshHeader()
         header.lineBreakMode = .byTruncatingMiddle
     }
 
@@ -175,6 +191,14 @@ final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     @objc private func rowClicked() {
         let row = tableView.clickedRow
         guard items.indices.contains(row) else { return }
+        if readOnly { NSSound.beep(); return }
+        onSelect?(items[row], olderItem(at: row))
+    }
+
+    // 試験用：行を押したことにする（押したときと同じ道を通る）。
+    func clickForTesting(_ row: Int) {
+        guard items.indices.contains(row) else { return }
+        if readOnly { return }
         onSelect?(items[row], olderItem(at: row))
     }
 

@@ -1224,6 +1224,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let histB = target ?? session.urlB
         historyPanel.setFiles(left: histA?.lastPathComponent, right: histB?.lastPathComponent,
                               sameFile: histA != nil && histA == histB)
+        historyPanel.readOnly = session.pane is Merge3Pane   // マージ中は、結果の編集を邪魔しない
         let left = historyPanel.forLeft   // 同じファイルのときは、どちらでも同じ
         let url = left ? histA : histB
         let remote = left ? session.remoteA : session.remoteB
