@@ -8,6 +8,14 @@ enum FolderSync {
         case escapesRoot(String)
         case sourceMissing(String)
         case notAFile(String)
+        /// 書き込み先が、ディレクトリ（ファイルで置き換えると、中身ごと消える）。
+        case destinationIsDirectory(String)
+        /// シンボリックリンク（リンク先が、根の外かもしれない）。
+        case isSymlink(String)
+    }
+
+    private static func isSymlink(_ url: URL) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType == .typeSymbolicLink
     }
 
     /// `root` の下の `relative`。**根の外へ出るパス（`..`・絶対パス）は拒む。**
@@ -17,6 +25,19 @@ enum FolderSync {
         let url = base.appendingPathComponent(relative).standardizedFileURL
         let prefix = base.path.hasSuffix("/") ? base.path : base.path + "/"
         guard url.path.hasPrefix(prefix) else { throw Failure.escapesRoot(relative) }
+        // 字面だけでなく、**リンクを解決した実体**も、根の中か（根の中のリンクが、外のフォルダを指していても、外へ出ない）。
+        // まだ無いパス（これから作る先）は、実在する一番深い親まで遡って、解決する。
+        let fm = FileManager.default
+        var existing = url
+        var rest: [String] = []
+        while !fm.fileExists(atPath: existing.path), !isSymlink(existing), existing.path != "/" {
+            rest.insert(existing.lastPathComponent, at: 0)
+            existing = existing.deletingLastPathComponent()
+        }
+        var real = existing.resolvingSymlinksInPath()
+        for component in rest { real.appendPathComponent(component) }
+        let realBase = base.resolvingSymlinksInPath().path
+        guard real.path.hasPrefix(realBase.hasSuffix("/") ? realBase : realBase + "/") else { throw Failure.escapesRoot(relative) }
         return url
     }
 
@@ -29,6 +50,14 @@ enum FolderSync {
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: src.path, isDirectory: &isDir) else { throw Failure.sourceMissing(relative) }
         guard !isDir.boolValue else { throw Failure.notAFile(relative) }
+        // リンクそのものは複製しない（リンクだけが、もう片方へ写って、中身は写らない）。
+        guard !isSymlink(src) else { throw Failure.isSymlink(relative) }
+        var dstIsDir: ObjCBool = false
+        if fm.fileExists(atPath: dst.path, isDirectory: &dstIsDir) {
+            // ディレクトリを、ファイルで置き換えない（中身が、ゴミ箱にも行かず、消える）。
+            guard !dstIsDir.boolValue else { throw Failure.destinationIsDirectory(relative) }
+            guard !isSymlink(dst) else { throw Failure.isSymlink(relative) }
+        }
         try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
         if fm.fileExists(atPath: dst.path) {
             let tmp = dst.deletingLastPathComponent().appendingPathComponent(".mrkdiff-\(UUID().uuidString).tmp")

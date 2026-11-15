@@ -51,7 +51,9 @@ enum GitHistory {
         p.executableURL = git
         p.arguments = ["-c", "core.quotepath=false", "-c", "core.pager=cat"] + args
         p.currentDirectoryURL = directory
-        var env = ProcessInfo.processInfo.environment
+        // GIT_DIR・GIT_WORK_TREE・GIT_INDEX_FILE など、呼び出し元（git mergetool・フック）の環境を引き継がない
+        // （引き継ぐと、どのファイルの履歴も、呼び出し元のリポジトリを見てしまう）。
+        var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
         env["GIT_CONFIG_GLOBAL"] = "/dev/null"          // 利用者の設定を読まない
         env["GIT_CONFIG_SYSTEM"] = "/dev/null"
         env["GIT_TERMINAL_PROMPT"] = "0"
@@ -86,10 +88,22 @@ enum GitHistory {
 
     /// ファイルの履歴（新しい順）。改名も追う。
     static func entries(for file: URL, limit: Int = 200, git: URL? = locate()) -> [Entry] {
+        entriesChecked(for: file, limit: limit, git: git) ?? []
+    }
+
+    /// `entries` と同じ。ただし、git が失敗したとき（時間切れ・所有者の検査・起動できない）は nil
+    /// （「履歴が無い」と「読めなかった」を、区別するため）。
+    /// `--cc` は、**競合を解消したマージコミット**（両方の親と違う内容）を拾うため。無いと、いちばん知りたい版が落ちる。
+    static func entriesChecked(for file: URL, limit: Int = 200, git: URL? = locate()) -> [Entry]? {
         let dir = file.deletingLastPathComponent()
-        let args = ["log", "--follow", "--name-only", "-n", String(limit),
+        let args = ["log", "--follow", "--name-only", "--cc", "-n", String(limit),
                     "--format=%x1e%H%x1f%an%x1f%aI%x1f%s", "--", file.lastPathComponent]
-        guard let data = run(args, in: dir, git: git), let text = String(data: data, encoding: .utf8) else { return [] }
+        guard let git else { return nil }
+        guard let data = run(args, in: dir, git: git), let text = String(data: data, encoding: .utf8) else {
+            // コミットが 1 つも無いリポジトリでは、log が失敗する。それは「履歴なし」で、「読めなかった」ではない。
+            if repoRoot(for: file, git: git) != nil, run(["rev-parse", "--verify", "-q", "HEAD"], in: dir, git: git) == nil { return [] }
+            return nil
+        }
         return parse(text)
     }
 

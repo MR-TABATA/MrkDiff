@@ -97,4 +97,63 @@ final class GitHistoryTests: XCTestCase {
         let out = GitHistory.run(["config", "--global", "--list"], in: tmp)
         XCTAssertTrue(out == nil || out!.isEmpty, "global 設定は空として扱われる")
     }
+
+    // MARK: - レビューの指摘の回帰（本物の git で）
+
+    private func gitCommand(_ args: [String], in dir: URL, env: [String: String] = [:]) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        p.arguments = args
+        p.currentDirectoryURL = dir
+        var e = ["GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "PATH": "/usr/bin:/bin", "HOME": dir.path]
+        e.merge(env) { $1 }
+        p.environment = e
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        try? p.run(); p.waitUntilExit()
+    }
+
+    private func makeRepo(_ name: String) throws -> URL {
+        let d = FileManager.default.temporaryDirectory.appendingPathComponent("mrkdiff-\(name)-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        gitCommand(["init", "-q", "-b", "main"], in: d)
+        gitCommand(["config", "user.email", "t@e.com"], in: d); gitCommand(["config", "user.name", "t"], in: d)
+        return d
+    }
+
+    func testHistoryIncludesAConflictResolvingMergeCommit() throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/git") else { throw XCTSkip("git が無い") }
+        let d = try makeRepo("evil"); defer { try? FileManager.default.removeItem(at: d) }
+        func w(_ s: String) { try? Data(s.utf8).write(to: d.appendingPathComponent("f.txt")) }
+        w("a\nb\nc\n"); gitCommand(["add", "."], in: d); gitCommand(["commit", "-qm", "base"], in: d)
+        gitCommand(["switch", "-qc", "feat"], in: d); w("a\nB-theirs\nc\n"); gitCommand(["commit", "-qam", "theirs"], in: d)
+        gitCommand(["switch", "-q", "main"], in: d); w("a\nB-mine\nc\n"); gitCommand(["commit", "-qam", "mine"], in: d)
+        gitCommand(["merge", "feat"], in: d)
+        w("a\nB-RESOLVED\nc\n"); gitCommand(["add", "."], in: d); gitCommand(["commit", "-qm", "RESOLVE-MERGE"], in: d)
+        let subjects = GitHistory.entries(for: d.appendingPathComponent("f.txt")).map(\.subject)
+        XCTAssertTrue(subjects.contains("RESOLVE-MERGE"), "競合を解消したマージが、履歴に出ない: \(subjects)")
+        XCTAssertEqual(subjects.first, "RESOLVE-MERGE")
+    }
+
+    func testHistoryIgnoresTheCallersGitEnvironment() throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/git") else { throw XCTSkip("git が無い") }
+        let other = try makeRepo("other"), repo = try makeRepo("repo")
+        defer { try? FileManager.default.removeItem(at: other); try? FileManager.default.removeItem(at: repo) }
+        try Data("1\n".utf8).write(to: repo.appendingPathComponent("f.txt"))
+        gitCommand(["add", "."], in: repo); gitCommand(["commit", "-qm", "inRepo"], in: repo)
+        setenv("GIT_DIR", other.appendingPathComponent(".git").path, 1)     // git mergetool・フックから起動された状況
+        setenv("GIT_WORK_TREE", other.path, 1)
+        defer { unsetenv("GIT_DIR"); unsetenv("GIT_WORK_TREE") }
+        XCTAssertEqual(GitHistory.entries(for: repo.appendingPathComponent("f.txt")).map(\.subject), ["inRepo"])
+    }
+
+    func testEntriesCheckedDistinguishesFailureFromNoHistory() throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/git") else { throw XCTSkip("git が無い") }
+        let repo = try makeRepo("empty"); defer { try? FileManager.default.removeItem(at: repo) }
+        try Data("1\n".utf8).write(to: repo.appendingPathComponent("f.txt"))     // 追跡していない
+        XCTAssertEqual(GitHistory.entriesChecked(for: repo.appendingPathComponent("f.txt"))?.count, 0, "履歴が無いだけ（失敗ではない）")
+        let notARepo = FileManager.default.temporaryDirectory.appendingPathComponent("mrkdiff-norepo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: notARepo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: notARepo) }
+        XCTAssertNil(GitHistory.entriesChecked(for: notARepo.appendingPathComponent("f.txt")), "git が失敗したら、nil")
+    }
 }

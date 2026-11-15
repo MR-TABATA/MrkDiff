@@ -289,6 +289,20 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
         scheduleSettle()
     }
 
+    /// 文字が入るすべての道（貼り付け・「書式を合わせて貼り付け」・ドラッグ・サービス）で、改行を LF にそろえる。
+    /// CR・CRLF・U+2028/9 がそのまま入ると、行の数え方が、比較とずれ、保存で改行が混ざる。
+    func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        guard let s = replacementString, s.utf8.contains(0x0D) || s.contains("\u{2028}") || s.contains("\u{2029}") else { return true }
+        textView.insertText(Self.normalizeNewlines(s), replacementRange: affectedCharRange)   // そろえた文字列は、もう一度ここへ来ても、通る
+        return false
+    }
+
+    /// CR・CRLF・U+2028/9 を、LF にそろえる。
+    nonisolated static func normalizeNewlines(_ s: String) -> String {
+        s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{2028}", with: "\n").replacingOccurrences(of: "\u{2029}", with: "\n")
+    }
+
     func textViewDidChangeSelection(_ notification: Notification) {
         guard !rebuilding, let tv = notification.object as? LineBandTextView else { return }
         tv.typingAttributes = baseAttributes   // 隣の行の目印・太字・背景を、打つ文字に引き継がない
@@ -331,7 +345,17 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
     // MARK: - 未保存・保存
 
     /// 保存されていない変更があるか（「保存しない」と答えたあとは false）。
-    var isDirty: Bool { !discarded && dirtyCache }
+    /// 入力の反映待ち・変換中は、キャッシュが古いので、その場で計算する（⌘S や閉じるの確認が、取りこぼさない）。
+    var isDirty: Bool {
+        guard !discarded else { return false }
+        if settleTimer?.isValid == true || leftText.hasMarkedText() || rightText.hasMarkedText() { return computeDirty() }
+        return dirtyCache
+    }
+
+    private func computeDirty() -> Bool {
+        (leftSource.editable && leftSource.data(forRealText: Self.realText(of: leftText)) != leftSource.original)
+            || (rightSource.editable && rightSource.data(forRealText: Self.realText(of: rightText)) != rightSource.original)
+    }
 
     /// 入力が、まだ反映待ちなら、いま反映する（保存・閉じるの前に呼ぶ）。
     func flushPending() {
@@ -340,8 +364,7 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
 
     private func refreshDirty() {
         let was = isDirty
-        dirtyCache = (leftSource.editable && leftSource.data(forRealText: Self.realText(of: leftText)) != leftSource.original)
-                  || (rightSource.editable && rightSource.data(forRealText: Self.realText(of: rightText)) != rightSource.original)
+        dirtyCache = computeDirty()
         if discarded && dirtyCache { discarded = false }
         if was != isDirty { onDirtyChange?(isDirty) }
     }
@@ -642,11 +665,7 @@ final class LineBandTextView: NSTextView {
     /// 貼り付けは、書式なしで。改行の種類（CR・CRLF・U+2028/9）は、LF にそろえる（行の数え方が、ずれないように）。
     override func paste(_ sender: Any?) {
         guard let raw = NSPasteboard.general.string(forType: .string) else { return }
-        let text = raw.replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .replacingOccurrences(of: "\u{2028}", with: "\n")
-            .replacingOccurrences(of: "\u{2029}", with: "\n")
-        insertText(text, replacementRange: selectedRange())
+        insertText(TextEditPane.normalizeNewlines(raw), replacementRange: selectedRange())
     }
 
     /// 段落 `index` の行の外枠（このビューの座標）。

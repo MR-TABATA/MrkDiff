@@ -49,10 +49,20 @@ enum HistorySources {
         }
     }
 
-    /// 新しい順。同じ日付なら、渡した順を保つ。
+    /// 出どころをまたいで、新しい順に混ぜる。**各出どころの中の順序は、そのまま保つ**
+    /// （git は、リベース・チェリーピックのあと、作者日付の順にならない。並べ直すと、「1 つ古い行」が、
+    /// 親の版でなくなる）。同じ日付なら、渡した順。
     static func merged(_ lists: [[HistoryItem]]) -> [HistoryItem] {
-        lists.flatMap { $0 }.enumerated()
-            .sorted { $0.element.date != $1.element.date ? $0.element.date > $1.element.date : $0.offset < $1.offset }
-            .map(\.element)
+        var heads = [Int](repeating: 0, count: lists.count)
+        var out: [HistoryItem] = []
+        while true {
+            var pick: Int?
+            for (i, list) in lists.enumerated() where heads[i] < list.count {
+                if pick == nil || list[heads[i]].date > lists[pick!][heads[pick!]].date { pick = i }
+            }
+            guard let i = pick else { return out }
+            out.append(lists[i][heads[i]])
+            heads[i] += 1
+        }
     }
 }

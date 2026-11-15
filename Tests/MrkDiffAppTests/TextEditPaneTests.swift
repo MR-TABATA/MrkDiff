@@ -297,4 +297,30 @@ final class TextEditSaveTests: XCTestCase {
         pane.settle()
         XCTAssertEqual(pane.spotTitles.count, 0, "比べ直したあとも、出ない")
     }
+
+    // MARK: - レビューの指摘の回帰
+
+    func testIsDirtyIsCurrentEvenBeforeTheIdleRecompare() {
+        // 打ってすぐ（0.3 秒の反映待ちの間）でも、未保存と答える（⌘S・閉じる確認が、取りこぼさない）。
+        let p = makeEditPane("a\nb\n", "a\nb\n")
+        XCTAssertFalse(p.isDirty)
+        p.leftTextView.insertText("x", replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertTrue(p.isDirty, "反映待ちの間も、未保存")
+        p.discardChanges()
+        XCTAssertFalse(p.isDirty)
+    }
+
+    func testEveryInsertionPathNormalisesLineEndings() {
+        // 「書式を合わせて貼り付け」・ドラッグ・サービスは、paste(_:) を通らず insertText に来る。
+        for raw in ["x\r\ny", "x\ry", "x\u{2028}y", "x\u{2029}y"] {
+            let p = makeEditPane("a\nb\n", "a\nb\n")
+            let tv = p.leftTextView
+            tv.insertText(raw, replacementRange: NSRange(location: 0, length: 0))
+            let real = TextEditPane.realText(of: tv)
+            XCTAssertFalse(real.utf8.contains(0x0D), "CR が残った: \(raw.debugDescription)")
+            XCTAssertFalse(real.contains("\u{2028}") || real.contains("\u{2029}"))
+            XCTAssertTrue(real.hasPrefix("x\ny"), "改行は LF 1 つ: \(real.debugDescription)")
+        }
+        XCTAssertEqual(TextEditPane.normalizeNewlines("a\r\nb\rc\u{2028}d"), "a\nb\nc\nd")
+    }
 }

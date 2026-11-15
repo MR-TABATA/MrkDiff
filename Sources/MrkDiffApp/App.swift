@@ -102,7 +102,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
 
     /// 終わる前に、未保存の編集を確かめる（保存する・しない・やめる）。
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        windows.allSatisfy { $0.confirmCanClose() } ? .terminateNow : .terminateCancel
+        // 全部の窓の確認が済んでから、「保存しない」の後始末をする（途中で「やめる」なら、何も捨てない）。
+        var discards: [() -> Void] = []
+        for window in windows {
+            guard window.confirmCanClose(collecting: &discards) else { return .terminateCancel }
+        }
+        discards.forEach { $0() }
+        return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {

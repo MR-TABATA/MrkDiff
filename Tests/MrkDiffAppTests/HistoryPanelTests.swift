@@ -107,4 +107,17 @@ final class HistorySourcesTests: XCTestCase {
     func test_版が無いファイルでも落ちない() {
         XCTAssertTrue(HistorySources.versionItems(for: URL(fileURLWithPath: "/nonexistent/file.txt")).isEmpty)
     }
+
+    func test_出どころの中の順序は_日付が前後していても保つ() {
+        _ = NSApplication.shared
+        func item(_ id: String, _ t: TimeInterval) -> HistoryItem {
+            HistoryItem(id: id, badge: "git", badgeColor: .systemGreen, title: id, detail: "", date: Date(timeIntervalSince1970: t), load: { nil })
+        }
+        // git の順（親子の順）では、リベースのあと、作者日付が前後する
+        let gitList = [item("c3", 50), item("c2", 90), item("c1", 10)]
+        let other = [HistoryItem(id: "m", badge: "MrkDiff", badgeColor: .systemPurple, title: "m", detail: "", date: Date(timeIntervalSince1970: 70), load: { nil })]
+        let merged = HistorySources.merged([gitList, other])
+        XCTAssertEqual(merged.filter { $0.badge == "git" }.map(\.id), ["c3", "c2", "c1"], "git の順を並べ替えない")
+        XCTAssertEqual(merged.map(\.id), ["m", "c3", "c2", "c1"], "他の出どころは、日付の位置へ混ざる")
+    }
 }

@@ -370,7 +370,10 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
             do { try FolderSync.copy(relative: path, from: from, to: to); self?.onChanged?() }
             catch { self?.fail(error) }
         }
-        guard status == .changed else { run(); return }   // 新しく作るだけなら、確認は要らない
+        // 新しく作るだけなら、確認は要らない。ただし、**書く時点で、相手に実在する**なら確認する
+        // （一覧を作ったあとに、現れたファイルを、黙って上書きしない）。
+        let existsNow = (try? FolderSync.resolve(root: to, relative: path)).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        guard status == .changed || existsNow else { run(); return }
         let side = toRight ? S.t("右", "right") : S.t("左", "left")
         confirm(S.t("\(side)のファイルを上書きしますか？", "Overwrite the \(side) file?"),
                 detail: S.t("「\(path)」を、もう片方の内容で置き換えます。上書きした内容は、元に戻せません。",

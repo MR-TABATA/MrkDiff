@@ -715,8 +715,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                                              leftHash: { l[$0] }, rightHash: { r[$0] })
                     return .list(d, roots: (.local(a), .local(b)), kind: .folder, 0, 0)
                 }
-                let da = try Data(contentsOf: a, options: .mappedIfSafe)
-                let db = try Data(contentsOf: b, options: .mappedIfSafe)
+                // 小さいファイルは、メモリに写さずに読む（写したままだと、別のプログラムがファイルを縮めたとき、
+                // 触った所でクラッシュする。編集の保存の基準としても持ち続けるので、実体を持つ）。
+                func read(_ url: URL) throws -> Data {
+                    let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+                    return try Data(contentsOf: url, options: size > 8_000_000 ? .mappedIfSafe : [])
+                }
+                let da = try read(a)
+                let db = try read(b)
                 if isText(a, da) && isText(b, db) {
                     // JSON/YAML として両方読めたら、キーをソートして整形した正規化テキストへ
                     // 直してから、いつもの 2 画面テキスト diff に掛ける。**表は増やさない**
@@ -1102,7 +1108,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     /// 未保存の編集があるタブを手放す前の確認。true なら、進んでよい。
-    private func resolveUnsaved(_ session: Session) -> Bool {
+    /// `discard` は「保存しない」を選ばれたときの後始末。**すぐ実行せず、呼び出し側に渡す**
+    /// （全部のタブの確認が済む前に、別のタブで「やめる」を選ばれたとき、先に捨てた分を、元に戻せないため）。
+    private func resolveUnsaved(_ session: Session, discard: (@escaping () -> Void) -> Void = { $0() }) -> Bool {
         if let merge = session.pane as? Merge3Pane {
             guard merge.isDirty else { return true }
             let alert = NSAlert()
@@ -1116,7 +1124,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             alert.addButton(withTitle: S.t("やめる", "Cancel"))
             switch alert.runModal() {
             case .alertFirstButtonReturn: return save(merge: merge)
-            case .alertSecondButtonReturn: merge.discardChanges(); return true
+            case .alertSecondButtonReturn: discard { merge.discardChanges() }; return true
             default: return false
             }
         }
@@ -1133,13 +1141,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         alert.addButton(withTitle: S.t("やめる", "Cancel"))
         switch alert.runModal() {
         case .alertFirstButtonReturn: return save(editor: editor)
-        case .alertSecondButtonReturn: editor.discardChanges(); return true
+        case .alertSecondButtonReturn: discard { editor.discardChanges() }; return true
         default: return false
         }
     }
 
     /// 窓を閉じる・アプリを終わる前に、全タブの未保存を確かめる。
-    func confirmCanClose() -> Bool { sessions.allSatisfy { resolveUnsaved($0) } }
+    func confirmCanClose() -> Bool {
+        var discards: [() -> Void] = []
+        guard confirmCanClose(collecting: &discards) else { return false }
+        discards.forEach { $0() }
+        return true
+    }
+
+    /// 確認だけ行い、「保存しない」の後始末は `discards` に溜める（実行は、全部の窓が進んでよいと答えたあと）。
+    func confirmCanClose(collecting discards: inout [() -> Void]) -> Bool {
+        var mine: [() -> Void] = []
+        let ok = sessions.allSatisfy { resolveUnsaved($0) { mine.append($0) } }
+        if ok { discards += mine }
+        return ok
+    }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { confirmCanClose() }
 
@@ -1301,15 +1322,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         historyToken = token
         Task.detached(priority: .utility) { [weak self] in
             let root = GitHistory.repoRoot(for: url)
-            let git = root.map { HistorySources.gitItems(root: $0, entries: GitHistory.entries(for: url)) } ?? []
+            let checked = root == nil ? [] : GitHistory.entriesChecked(for: url)
+            let git = root.map { HistorySources.gitItems(root: $0, entries: checked ?? []) } ?? []
             let items = HistorySources.merged([git, HistorySources.mergeItems(for: url, store: .shared),
                                                HistorySources.versionItems(for: url)])
-            await self?.finishHistory(token: token, inGit: root != nil, items: items)
+            await self?.finishHistory(token: token, inGit: root != nil, gitFailed: checked == nil, items: items)
         }
     }
 
-    private func finishHistory(token: UUID, inGit: Bool, items: [HistoryItem]) {
+    private func finishHistory(token: UUID, inGit: Bool, gitFailed: Bool = false, items: [HistoryItem]) {
         guard historyToken == token else { return }   // 古い読み込みの結果は、捨てる
+        if items.isEmpty, gitFailed {
+            // 「履歴が無い」と「読めなかった」を、混ぜない。
+            historyPanel.show(message: S.t("git の履歴を読めませんでした（時間切れ、または git のエラー）。", "Could not read the git history (timed out, or a git error)."))
+            return
+        }
         if items.isEmpty, !inGit {
             historyPanel.show(message: S.t("git のリポジトリの外にあり、MrkDiff の記録も版もありません。",
                                            "Not in a git repository, and no MrkDiff records or versions."))
@@ -1838,6 +1865,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let url = target == .left ? urlA : urlB
         // 書き換える前の中身（いま表に出ているもの）。⌘Z で戻すために取っておく。
         let before = (target == .left ? rows.diff.left : rows.diff.right).data
+        // 書く直前に、ディスクが、比べたときのままか確かめる（ほかで書き換えられていたら、上書きしない）。
+        guard let onDisk = try? Data(contentsOf: url), onDisk == before else {
+            let alert = NSAlert()
+            alert.messageText = S.t("ほかで書き換えられています", "The file was changed elsewhere")
+            alert.informativeText = S.t("「\(url.lastPathComponent)」は、比べたあとに変わったので、適用しませんでした。読み直します。",
+                                        "“\(url.lastPathComponent)” changed after the comparison, so nothing was applied. Reloading.")
+            alert.alertStyle = .warning
+            alert.runModal()
+            load(a: urlA, b: urlB)
+            return
+        }
         rememberPosition(modifyingLeft: target == .left, spot: index)
         do {
             try data.write(to: url, options: .atomic)
