@@ -61,26 +61,6 @@ final class HistoryPanelTests: XCTestCase {
 }
 
 @MainActor
-final class HistoryReadOnlyTests: XCTestCase {
-    func test_見るだけのときは_行を押しても選ばれず_見出しに出る() {
-        _ = NSApplication.shared
-        let p = HistoryPanel()
-        p.setFiles(left: "a.txt", right: "a.txt", sameFile: true)
-        p.show(items: [HistoryItem(id: "1", badge: "git", badgeColor: .systemGreen, title: "t", detail: "d", date: Date(), load: { nil })])
-        var selected = 0
-        p.onSelect = { _, _ in selected += 1 }
-        p.clickForTesting(0)
-        XCTAssertEqual(selected, 1, "普段は押せる")
-        p.readOnly = true
-        p.clickForTesting(0)
-        XCTAssertEqual(selected, 1, "見るだけのときは、押しても選ばれない")
-        p.readOnly = false
-        p.clickForTesting(0)
-        XCTAssertEqual(selected, 2, "戻せば、また押せる")
-    }
-}
-
-@MainActor
 final class HistorySourcesTests: XCTestCase {
     private func store() throws -> TimeMachineStore { try TimeMachineStore(path: ":memory:") }
 

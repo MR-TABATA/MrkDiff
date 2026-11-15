@@ -1048,7 +1048,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         do {
             try merge.dataToSave().write(to: url, options: .atomic)
             merge.didSave()
-            refreshHistory(force: true)   // 書き出し先が決まった（変わった）ので、履歴を読み直す
         } catch {
             showWriteError(title: S.mergeWriteFailedTitle, url: url, why: error.localizedDescription)
             return false
@@ -1123,6 +1122,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 今のタブの状態を画面へ映す（タブ切り替え・読み込み完了・消す、共通の出口）。
     private func renderActiveSession() {
         if previewPane == nil { historyPanel.setPreviewing(nil); if selectedHistoryID != nil { clearHistorySelection(); refreshNameLabels() } }
+        applyHistoryVisibility()
         defer { refreshHistory() }
         paneHost.subviews.forEach { $0.removeFromSuperview() }
         let session = current
@@ -1208,9 +1208,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     // MARK: - 履歴（右サイドバー）
 
+    /// 3-way マージのタブでは、履歴を出さない（押して比べる使い方と合わず、3 画面の横幅も要る）。
+    /// 利用者の「履歴を出す／隠す」の設定は変えず、他のタブへ移れば元に戻る。
+    private var historyShown: Bool { historyVisible && !(current.pane is Merge3Pane) }
+
+    private func applyHistoryVisibility() {
+        let shown = historyShown
+        guard historyPanel.isHidden == shown else { return }
+        historyPanel.isHidden = !shown
+    }
+
     @objc func toggleHistory(_ sender: Any?) {
+        guard !(current.pane is Merge3Pane) else { NSSound.beep(); return }
         historyVisible.toggle()
-        historyPanel.isHidden = !historyVisible
+        applyHistoryVisibility()
         if historyVisible { refreshHistory(force: true) }
     }
 
@@ -1218,15 +1229,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func refreshHistory(force: Bool = false) {
         guard !historyPanel.isHidden else { return }
         let session = current
-        // 3-way マージでは、履歴は「結果を書き出す先」のファイルのもの（自分・元・相手は、git mergetool では一時ファイル）。
-        let target: URL? = (session.pane as? Merge3Pane).map { $0.outputURL ?? session.urlA } ?? nil
-        let histA = target ?? session.urlA
-        let histB = target ?? session.urlB
-        historyPanel.setFiles(left: histA?.lastPathComponent, right: histB?.lastPathComponent,
-                              sameFile: histA != nil && histA == histB)
-        historyPanel.readOnly = session.pane is Merge3Pane   // マージ中は、結果の編集を邪魔しない
+        historyPanel.setFiles(left: session.urlA?.lastPathComponent, right: session.urlB?.lastPathComponent,
+                              sameFile: session.urlA != nil && session.urlA == session.urlB)
         let left = historyPanel.forLeft   // 同じファイルのときは、どちらでも同じ
-        let url = left ? histA : histB
+        let url = left ? session.urlA : session.urlB
         let remote = left ? session.remoteA : session.remoteB
         let clip = left ? session.isClipboardA : session.isClipboardB
         guard session.pane != nil else {
@@ -1550,7 +1556,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(nextSpot(_:)), #selector(previousSpot(_:)):
             return pane != nil && mayUse
         case #selector(toggleHistory(_:)):
-            item.state = historyVisible ? .on : .off
+            item.state = historyShown ? .on : .off
+            if current.pane is Merge3Pane { return false }
             return true
         case #selector(saveEdits(_:)):
             return mayUse && ((pane as? TextEditPane)?.isDirty == true || (pane as? Merge3Pane)?.isDirty == true)
@@ -2168,7 +2175,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let maxW = historyPanel.widthAnchor.constraint(lessThanOrEqualToConstant: 380)
         minW.priority = .init(999); maxW.priority = .init(999)
         NSLayoutConstraint.activate([minW, maxW])
-        historyPanel.isHidden = !historyVisible
+        historyPanel.isHidden = !historyShown
         historyPanel.onSideChange = { [weak self] in self?.clearHistorySelection(); self?.refreshHistory(force: true) }
         historyPanel.onSelect = { [weak self] item, older in self?.selectHistory(item, older: older) }
         historyPanel.onExitPreview = { [weak self] in self?.exitHistoryPreview() }
