@@ -1,0 +1,51 @@
+# MrkDiff の SwiftLint 設定。
+# 既定のままだと、このプロジェクトの書き方（短い名前・日本語のコメント・ `S.t(...)` の文言表）と合わない指摘が
+# 1,800 件以上出て、本物の指摘が埋もれる（2026-11-16 に実測）。書き方に合わせたルールだけを外し、
+# 意味が変わりうるもの（force_try・for_where・テストのメッセージなど）は、有効のまま残す。
+
+included:
+  - Sources
+  - Tests
+
+disabled_rules:
+  # 外部のバイト列（git の出力・ssh 先の出力・CSV）は、壊れた 1 バイトで全体を読めなくしない。
+  # `String(decoding:as:)` で、置き換えて読むのが、意図した動き。失敗する読み方（`String(bytes:encoding:)`）にすると、
+  # 1 バイトの不正で、履歴や表が、丸ごと消える。
+  - optional_data_string_conversion
+  # 末尾のカンマは、複数行の並び（制約の配列など）で、行の増減を、1 行の差分にするために、付けている。
+  - trailing_comma
+  # 大きさ（型・ファイル）は、分割が要る別の課題。ここで数を出しても、直せない。
+  - type_body_length
+  - file_length
+  # `if … { } else if … { } else { }` を、1 行ずつ並べて書いている（短い分岐の連なり）。自動修正は、1 行の長い文につなぐので、使わない。
+  - statement_position
+  # `switch x { case .a: …; case .b: … }` の 1 行の switch を、使っている（値を 1 対 1 に写す短い対応）。
+  - switch_case_alignment
+  # 値の型を、使う型の中に入れる書き方（`DiffMapView.Span` など）を、使っている。
+  - nesting
+
+# 1〜2 文字の名前（i・r・s・m）が、このプロジェクトの書き方。長すぎる名前と、大文字始まりだけを見る。
+identifier_name:
+  min_length: 1
+  max_length:
+    warning: 60
+    error: 80
+  excluded:
+    - id
+
+# 日本語のコメントは、全角で幅を取る。コメント・URL・文言表（`S.t("…", "…")`）の行は、数えない。
+line_length:
+  warning: 200
+  error: 400
+  ignores_comments: true
+  ignores_urls: true
+  ignores_interpolated_strings: true
+
+# 文言を引く `S`（Strings）と、テストの短い名前の入れ物は、短く呼ぶ。
+type_name:
+  min_length: 1
+
+# 3 つ組の名前つきの戻り値（`(data:, mark:, edit:)` など）を、使っている。4 つ以上になったら、型にする。
+large_tuple:
+  warning: 4
+  error: 6

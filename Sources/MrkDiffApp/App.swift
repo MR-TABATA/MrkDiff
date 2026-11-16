@@ -539,7 +539,6 @@ extension Notification.Name {
     static let accessChanged = Notification.Name("MrkDiff.accessChanged")
 }
 
-
 /// 「パスを指定して開く」の入力欄が Esc を受けたときの動き。文字があれば欄を空にし、
 /// 空ならダイアログを閉じる（キャンセル）。検索欄は Esc を自分で受けるので、ダイアログの
 /// キャンセルへは届かない ── ここで決める。

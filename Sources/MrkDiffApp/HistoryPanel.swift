@@ -13,7 +13,7 @@ struct HistoryItem {
     let load: @Sendable () -> Data?
     /// この変更の「前」を、出どころが自分で持っているとき（MrkDiff の記録は「適用の前」）。
     /// 無ければ、同じ出どころの、1 つ古い行が「前」になる。
-    var before: (title: String, load: @Sendable () -> Data?)? = nil
+    var before: (title: String, load: @Sendable () -> Data?)?
 }
 
 extension HistoryItem: @unchecked Sendable {}   // NSColor は変えない値。load は @Sendable。

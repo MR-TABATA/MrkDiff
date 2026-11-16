@@ -50,7 +50,7 @@ enum MinimalDiff {
                 var y = x - k
                 while x < n, y < m, a[aStart + x] == b[bStart + y] { x += 1; y += 1 }
                 v[off + k] = x
-                if x >= n, y >= m { 
+                if x >= n, y >= m {
                     trace.append(Array(v[(off - d)...(off + d)]))
                     found = d
                     break search

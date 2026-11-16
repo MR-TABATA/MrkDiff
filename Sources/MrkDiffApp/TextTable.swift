@@ -598,7 +598,7 @@ final class TextRowView: OutlineRowView {
         defer { HunkEdges.draw(in: bounds, kind: edgeKind, top: edgeTop, bottom: edgeBottom) }
         if stripe {
             ListPane.Tint.stripe.withAlphaComponent(0.7).setFill()
-            if (ghostLeft || ghostRight), fullTint == nil, let table {
+            if ghostLeft || ghostRight, fullTint == nil, let table {
                 let end = table.rect(ofColumn: 1).maxX + table.intercellSpacing.width / 2
                 if !ghostLeft { NSRect(x: 0, y: 0, width: end, height: bounds.height).fill() }
                 if !ghostRight { NSRect(x: end, y: 0, width: bounds.width - end, height: bounds.height).fill() }

@@ -160,7 +160,6 @@ final class TextEditPaneTypingTests: XCTestCase {
     }
 }
 
-
 /// 保存の門・改行の保持・未保存・取り消し。
 @MainActor
 final class TextEditSaveTests: XCTestCase {

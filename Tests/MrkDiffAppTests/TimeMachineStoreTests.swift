@@ -42,8 +42,8 @@ final class TimeMachineStoreTests: XCTestCase {
 
     func testRecordMergeAndUndoCycle() throws {
         let fileURL = URL(fileURLWithPath: "/path/to/test.txt")
-        let beforeData = "line 1\nold line\nline 3\n".data(using: .utf8)!
-        let afterData = "line 1\nnew line\nline 3\n".data(using: .utf8)!
+        let beforeData = Data("line 1\nold line\nline 3\n".utf8)
+        let afterData = Data("line 1\nnew line\nline 3\n".utf8)
 
         // マージを記録
         let mergeId = try store.recordMerge(
@@ -88,9 +88,9 @@ final class TimeMachineStoreTests: XCTestCase {
 
     func testSequentialMultiMergeUndoRedo() throws {
         let fileURL = URL(fileURLWithPath: "/path/to/doc.txt")
-        let v0 = "version 0\n".data(using: .utf8)!
-        let v1 = "version 1\n".data(using: .utf8)!
-        let v2 = "version 2\n".data(using: .utf8)!
+        let v0 = Data("version 0\n".utf8)
+        let v1 = Data("version 1\n".utf8)
+        let v2 = Data("version 2\n".utf8)
 
         // 1回目のマージ (v0 -> v1)
         let id1 = try store.recordMerge(
@@ -149,8 +149,8 @@ final class TimeMachineStoreTests: XCTestCase {
     }
 
     func testRecordComparisonAndRecentList() throws {
-        let dataA = "content of A".data(using: .utf8)!
-        let dataB = "content of B".data(using: .utf8)!
+        let dataA = Data("content of A".utf8)
+        let dataB = Data("content of B".utf8)
 
         let compId = try store.recordComparison(
             sourceA: "/path/a.txt",
@@ -177,7 +177,7 @@ final class TimeMachineStoreTests: XCTestCase {
     }
 
     func testPurgeRemovesOrphanBlobs() throws {
-        let dummyData = "dummy content".data(using: .utf8)!
+        let dummyData = Data("dummy content".utf8)
         let hash = try store.storeBlob(dummyData)
         XCTAssertNotNil(try store.fetchBlob(hash: hash))
 
@@ -190,7 +190,7 @@ final class TimeMachineStoreTests: XCTestCase {
         // 100 バイト上限に設定変更
         store.updateConfig(TimeMachineStore.Config(enabled: true, maxFileSize: 100))
 
-        let smallData = "small text".data(using: .utf8)!
+        let smallData = Data("small text".utf8)
         let largeData = String(repeating: "Large content exceeds limit! ", count: 20).data(using: .utf8)!
 
         let compId = try store.recordComparison(
@@ -215,7 +215,7 @@ final class TimeMachineStoreTests: XCTestCase {
         // 無効化に設定
         store.updateConfig(TimeMachineStore.Config(enabled: false))
 
-        let data = "test data".data(using: .utf8)!
+        let data = Data("test data".utf8)
         let mergeId = try store.recordMerge(
             targetURL: URL(fileURLWithPath: "/file.txt"),
             spotIndex: 0,
@@ -235,9 +235,9 @@ final class TimeMachineStoreTests: XCTestCase {
 
     func testSnapshotsRetrieval() throws {
         let fileURL = URL(fileURLWithPath: "/work/main.swift")
-        let v1 = "print(1)".data(using: .utf8)!
-        let v2 = "print(2)".data(using: .utf8)!
-        let v3 = "print(3)".data(using: .utf8)!
+        let v1 = Data("print(1)".utf8)
+        let v2 = Data("print(2)".utf8)
+        let v3 = Data("print(3)".utf8)
 
         // 比較記録
         try store.recordComparison(
@@ -288,8 +288,8 @@ final class TimeMachineStoreTests: XCTestCase {
         let id = try store.recordMerge(
             targetURL: fileURL,
             spotIndex: 0,
-            beforeData: "A".data(using: .utf8)!,
-            afterData: "B".data(using: .utf8)!
+            beforeData: Data("A".utf8),
+            afterData: Data("B".utf8)
         )
         XCTAssertTrue(store.hasUndoableMerge(for: fileURL))
         XCTAssertFalse(store.hasRedoableMerge(for: fileURL))
@@ -301,10 +301,10 @@ final class TimeMachineStoreTests: XCTestCase {
 
     func testNewMergeDiscardsRedoBranch() throws {
         let fileURL = URL(fileURLWithPath: "/test/branch.txt")
-        let v0 = "v0".data(using: .utf8)!
-        let v1 = "v1".data(using: .utf8)!
-        let v2 = "v2".data(using: .utf8)!
-        let v3 = "v3".data(using: .utf8)!
+        let v0 = Data("v0".utf8)
+        let v1 = Data("v1".utf8)
+        let v2 = Data("v2".utf8)
+        let v3 = Data("v3".utf8)
 
         // v0 -> v1, v1 -> v2
         _ = try store.recordMerge(targetURL: fileURL, spotIndex: 0, beforeData: v0, afterData: v1)
@@ -324,7 +324,7 @@ final class TimeMachineStoreTests: XCTestCase {
 
     func testClearAllDeletesEverything() throws {
         let fileURL = URL(fileURLWithPath: "/test/all.txt")
-        let data = "hello".data(using: .utf8)!
+        let data = Data("hello".utf8)
 
         _ = try store.recordComparison(
             sourceA: fileURL.path,
@@ -337,7 +337,7 @@ final class TimeMachineStoreTests: XCTestCase {
             targetURL: fileURL,
             spotIndex: 0,
             beforeData: data,
-            afterData: "world".data(using: .utf8)!
+            afterData: Data("world".utf8)
         )
 
         XCTAssertTrue(store.hasUndoableMerge(for: fileURL))

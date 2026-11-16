@@ -78,8 +78,8 @@ final class GitIntegrationTests: XCTestCase {
         XCTAssertEqual(decoded[0]["SupportsMergeTool"] as? Bool, false)
     }
 
-    func testDecodeThrowsWhenTopLevelIsNotAnArray() {
-        let data = try! PropertyListSerialization.data(fromPropertyList: ["not": "an array"], format: .xml, options: 0)
+    func testDecodeThrowsWhenTopLevelIsNotAnArray() throws {
+        let data = try PropertyListSerialization.data(fromPropertyList: ["not": "an array"], format: .xml, options: 0)
         XCTAssertThrowsError(try TowerCompareTools.decode(data))
     }
 

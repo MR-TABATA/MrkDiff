@@ -291,6 +291,8 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
         guard !rebuilding else { return }
         // 行の位置（段落の先頭）は、打つたびに取り直す。行数が変わったら、帯と番号は、組み直すまで出さない。
         for (tv, numbers) in [(leftText, leftNumbers), (rightText, rightNumbers)] {
+            // 呼び出しが、段落の位置を更新する（副作用）ので、`where` に入れず、`if` で呼ぶ。
+            // swiftlint:disable:next for_where
             if tv.refreshStarts() { numbers.labels = []; spine.kinds = [] }
         }
         spine.hunkRows = []   // 反映するまで、矢印は出さない（違いの番号が入れ替わるため）

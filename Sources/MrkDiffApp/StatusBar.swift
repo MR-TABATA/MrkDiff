@@ -183,11 +183,11 @@ final class PathBarView: NSView {
 
 /// 階層 1 つぶんのボタン。
 final class CrumbButton: NSButton {
-    private let target_: URL
+    private let targetURL: URL
     private let isFile: Bool
 
     init(title: String, url: URL, isFile: Bool) {
-        self.target_ = url
+        self.targetURL = url
         self.isFile = isFile
         super.init(frame: .zero)
         self.title = title
@@ -202,7 +202,7 @@ final class CrumbButton: NSButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
 
     @objc private func open() {
-        if isFile { NSWorkspace.shared.activateFileViewerSelecting([target_]) }
-        else { NSWorkspace.shared.open(target_) }
+        if isFile { NSWorkspace.shared.activateFileViewerSelecting([targetURL]) }
+        else { NSWorkspace.shared.open(targetURL) }
     }
 }

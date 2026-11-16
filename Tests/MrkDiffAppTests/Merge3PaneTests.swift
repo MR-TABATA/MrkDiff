@@ -94,7 +94,7 @@ final class Merge3PaneTests: XCTestCase {
         try Data("a\n".utf8).write(to: b); try Data("a\n".utf8).write(to: t); try Data([0xFF, 0xFE, 0x00, 0xD8]).write(to: m)
         guard case .failure(let e) = Merge3Pane.load(mine: m, base: b, theirs: t, output: nil) else { return XCTFail("開けてはいけない") }
         XCTAssertEqual(e, .notUTF8("m"))
-        guard case .failure(let e2) = Merge3Pane.load(mine: dir.appendingPathComponent("none"), base: b, theirs: t, output: nil) else { return XCTFail() }
+        guard case .failure(let e2) = Merge3Pane.load(mine: dir.appendingPathComponent("none"), base: b, theirs: t, output: nil) else { return XCTFail("存在しないファイルは、読めないはず（成功してしまった）") }
         XCTAssertEqual(e2, .unreadable("none"))
     }
 
@@ -111,7 +111,7 @@ final class Merge3PaneTests: XCTestCase {
         XCTAssertTrue(p.resolve(chunk: p.merge.conflictChunks[0], as: .both))
         XCTAssertEqual(p.resultString, "alpha\nshared\nbeta\nshared\n")
         // 自分・相手が無いのは、読めない
-        guard case .failure = Merge3Pane.load(mine: none, base: none, theirs: t, output: nil) else { return XCTFail() }
+        guard case .failure = Merge3Pane.load(mine: none, base: none, theirs: t, output: nil) else { return XCTFail("自分・相手が無いときは、読めないはず（成功してしまった）") }
     }
 
     func test_終了コード_競合を残さず保存できていれば0_そうでなければ1() throws {

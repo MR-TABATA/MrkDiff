@@ -506,7 +506,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 do { return try Self.prepare(a, b, root: root) }
                 catch let e as RemotePrepareError { throw e }
                 catch { throw RemotePrepareError.failed(a.display, "\(error)") }
-            }.mapError { $0 as! RemotePrepareError }
+            }.mapError { ($0 as? RemotePrepareError) ?? .failed(a.display, "\($0)") }   // 想定外の型でも、落とさない
             await MainActor.run { [weak self] in self?.finishRemote(result, a: a, b: b, in: session) }
         }
     }
@@ -2160,7 +2160,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 表が入っているスクロールビュー（Hex・テキスト・一覧・フォント）。画像・PDF は自前の見方なので nil。
     private var paneScrollView: NSScrollView? {
-        (pane as? TextTable)?.scrollView ?? (pane as? TextEditPane)?.scrollView ?? (pane as? CSVPane)?.scrollView ?? (pane as? Merge3Pane)?.scrollView ?? (pane as? ListPane)?.scrollView ?? pane?.view as? NSScrollView   // TextTable は地図との入れ物が view
+        // TextTable は地図との入れ物が view
+        (pane as? TextTable)?.scrollView ?? (pane as? TextEditPane)?.scrollView ?? (pane as? CSVPane)?.scrollView
+            ?? (pane as? Merge3Pane)?.scrollView ?? (pane as? ListPane)?.scrollView ?? pane?.view as? NSScrollView
     }
 
     @objc func scrollToTop(_ sender: Any?) { scrollPane(toBottom: false) }

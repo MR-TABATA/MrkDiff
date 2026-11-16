@@ -2,6 +2,8 @@ import Foundation
 import SQLite3
 import CryptoKit
 
+// C のマクロ `SQLITE_TRANSIENT` と同じ名前にしている（検索しやすいように）。
+// swiftlint:disable:next identifier_name
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 /// 差分タイムマシンの永続化ストレージ（SQLite）。
@@ -111,6 +113,8 @@ public final class TimeMachineStore {
 
     public static let shared: TimeMachineStore = {
         let store = try? TimeMachineStore(path: defaultDatabaseURL.path)
+        // ファイルの DB が開けなかったときの退避先（メモリ上の DB。ここが開けないのは、SQLite 自体が使えないとき＝続けられない）。
+        // swiftlint:disable:next force_try
         return store ?? (try! TimeMachineStore(path: ":memory:"))
     }()
 
@@ -174,7 +178,7 @@ public final class TimeMachineStore {
             identical INTEGER NOT NULL
         );
 
-        CREATE INDEX IF NOT EXISTS idx_comparisons_sources 
+        CREATE INDEX IF NOT EXISTS idx_comparisons_sources
         ON comparisons(source_a, source_b, compared_at DESC);
 
         CREATE TABLE IF NOT EXISTS merge_journal (
@@ -191,7 +195,7 @@ public final class TimeMachineStore {
             user_note TEXT
         );
 
-        CREATE INDEX IF NOT EXISTS idx_merge_journal_url 
+        CREATE INDEX IF NOT EXISTS idx_merge_journal_url
         ON merge_journal(target_url, applied_at DESC);
         """
         try execute(ddl)
@@ -710,11 +714,9 @@ public final class TimeMachineStore {
 
             var uniqueAsc: [SnapshotItem] = []
             var seenHashes = Set<String>()
-            for item in items {
-                if !seenHashes.contains(item.hash) {
-                    seenHashes.insert(item.hash)
-                    uniqueAsc.append(item)
-                }
+            for item in items where !seenHashes.contains(item.hash) {
+                seenHashes.insert(item.hash)
+                uniqueAsc.append(item)
             }
 
             // 返却は仕様通り最新順（DESC）にする

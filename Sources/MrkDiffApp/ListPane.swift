@@ -488,7 +488,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         let emphasis = FolderFacts.emphasis(left: leftFacts, right: rightFacts)
         let accent = NSColor.systemBlue
 
-        var text = "", tint: NSColor? = nil, rightAligned = false, dim = false, bold = false, small = false
+        var text = "", tint: NSColor?, rightAligned = false, dim = false, bold = false, small = false
         var icon: NSImage?, disclosure: Bool?, symbol: NSImage?
         var textColor: NSColor?, leading: CGFloat = 6
         switch column {

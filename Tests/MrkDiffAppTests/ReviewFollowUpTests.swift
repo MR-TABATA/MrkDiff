@@ -39,7 +39,7 @@ final class Merge3ReviewTests: XCTestCase {
         let big = dir.appendingPathComponent("big")
         try Data(repeating: 0x61, count: Merge3Pane.byteLimit + 1).write(to: big)
         let ok = try w("ok", "a\n")
-        guard case .failure(let e) = Merge3Pane.load(mine: big, base: ok, theirs: ok, output: nil) else { return XCTFail() }
+        guard case .failure(let e) = Merge3Pane.load(mine: big, base: ok, theirs: ok, output: nil) else { return XCTFail("大きすぎるファイルは、開けないはず（成功してしまった）") }
         XCTAssertEqual(e, .tooLarge("big"))
         // ちょうど上限は、開ける
         try Data(repeating: 0x61, count: Merge3Pane.byteLimit).write(to: big)
@@ -130,10 +130,10 @@ final class GitConfigRollbackTests: XCTestCase {
     func test_登録の途中で失敗したら_書いた設定を戻す_元のツールも戻す() {
         var calls: [[String]] = []
         // 3 つ目（trustExitCode）だけが失敗する
-        let ok = GitConfigTool.registerMerge(executablePath: "/x/MrkDiff", current: { "kdiff3" }) { args in
+        let ok = GitConfigTool.registerMerge(executablePath: "/x/MrkDiff", current: { "kdiff3" }, check: { args in
             calls.append(args)
             return !args.contains("mergetool.mrkdiff.trustExitCode")
-        }
+        })
         XCTAssertFalse(ok)
         XCTAssertTrue(calls.contains(["config", "--global", "--remove-section", "mergetool.mrkdiff"]), "書いた cmd を消す")
         XCTAssertEqual(calls.last, ["config", "--global", "merge.tool", "kdiff3"], "上書きしかけた、元の merge.tool を戻す")
@@ -141,16 +141,16 @@ final class GitConfigRollbackTests: XCTestCase {
 
     func test_元のツールが無ければ_merge_toolを消す() {
         var calls: [[String]] = []
-        _ = GitConfigTool.registerMerge(executablePath: "/x/MrkDiff", current: { nil }) { args in
+        _ = GitConfigTool.registerMerge(executablePath: "/x/MrkDiff", current: { nil }, check: { args in
             calls.append(args)
             return !args.contains("mergetool.mrkdiff.cmd")      // 2 つ目（cmd）で失敗する
-        }
+        })
         XCTAssertEqual(calls.last, ["config", "--global", "--unset", "merge.tool"])
     }
 
     func test_全部成功なら_巻き戻さない() {
         var calls: [[String]] = []
-        XCTAssertTrue(GitConfigTool.registerMerge(executablePath: "/x/MrkDiff", current: { nil }) { calls.append($0); return true })
+        XCTAssertTrue(GitConfigTool.registerMerge(executablePath: "/x/MrkDiff", current: { nil }, check: { calls.append($0); return true }))
         XCTAssertEqual(calls.count, 3)
         XCTAssertFalse(calls.contains { $0.contains("--unset") || $0.contains("--remove-section") })
     }
