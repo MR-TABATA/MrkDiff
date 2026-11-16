@@ -50,6 +50,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let paneHost = NSView()
     /// 左のタブ一覧（開いている比較）。
     private let tabs = TabSidebar()
+    /// 左のタブ一覧の幅（タブが 1 つ以下のときは 0 ＝隠す）。
+    private var tabsWidth: NSLayoutConstraint?
+    /// タブが 1 つしか無いとき、左の一覧は、見出しが 1 行あるだけで、情報が無い（幅を取るだけ）。2 つ以上になったら出す。
+    static func tabSidebarWidth(tabCount: Int) -> CGFloat { tabCount >= 2 ? 200 : 0 }
     /// 閉じた比較（⌘⇧T で、いちばん新しいものから開き直す）。窓ごと。
     private var closedComparisons = ClosedComparisons()
     /// 買っていない人向けの 1 行（試用中 ── ◯月◯日 ◯:◯◯ まで）。買っていれば空。
@@ -657,6 +661,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     private func reloadTabs() {
         tabs.reload(titles: sessions.map(\.tabTitle), active: activeIndex)
+        let width = Self.tabSidebarWidth(tabCount: sessions.count)
+        tabsWidth?.constant = width
+        tabs.scrollView.isHidden = width == 0
     }
 
     // MARK: - 読み込み
@@ -2295,11 +2302,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         // 左のタブ一覧（開いている比較。MRDown / MrEditor と同じ、左サイドバーの形）。
         tabs.scrollView.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(tabs.scrollView)
+        let tabsWidthConstraint = tabs.scrollView.widthAnchor.constraint(equalToConstant: Self.tabSidebarWidth(tabCount: sessions.count))
+        tabsWidth = tabsWidthConstraint
+        tabs.scrollView.isHidden = tabsWidthConstraint.constant == 0
         NSLayoutConstraint.activate([
             tabs.scrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             tabs.scrollView.topAnchor.constraint(equalTo: content.topAnchor),
             tabs.scrollView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            tabs.scrollView.widthAnchor.constraint(equalToConstant: 200),
+            tabsWidthConstraint,
         ])
 
         // 試用切れの板。表の上に被せる（表そのものは残しておき、鍵を入れたら戻る）。

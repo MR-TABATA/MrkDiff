@@ -645,3 +645,13 @@ final class GutterSymbolTests: XCTestCase {
         XCTAssertNil(ListPane.gutterSymbol(status: .onlyLeft, direction: nil, isDirectory: false), "向きが無ければ（手元でない等）出さない")
     }
 }
+
+@MainActor
+final class TabSidebarVisibilityTests: XCTestCase {
+    func testTheSidebarIsHiddenForOneTabAndShownFromTwo() {
+        XCTAssertEqual(MainWindowController.tabSidebarWidth(tabCount: 0), 0)
+        XCTAssertEqual(MainWindowController.tabSidebarWidth(tabCount: 1), 0)
+        XCTAssertEqual(MainWindowController.tabSidebarWidth(tabCount: 2), 200)
+        XCTAssertEqual(MainWindowController.tabSidebarWidth(tabCount: 5), 200)
+    }
+}
