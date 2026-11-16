@@ -20,7 +20,7 @@ final class DiffMapView: NSView {
         let kind: Kind
     }
 
-    static let width: CGFloat = 16
+    static let width: CGFloat = 8   // 細く（横長は、きれいでない）。帯と位置の印は、この全幅
 
     var spans: [Span] = [] { didSet { if oldValue != spans { needsDisplay = true } } }
     /// 表の行の総数（地図の縦の長さに当たる）。
@@ -134,13 +134,16 @@ final class DiffMapView: NSView {
             NSRect(x: inner.minX, y: band.y, width: inner.width, height: band.height).fill()
         }
         if let visible, !visible.isEmpty {
-            // 見えている位置の印：薄い色の塗りつぶし（透過。下の帯の色が透ける）。長さは、見えている範囲の 1/4
-            // （正確な長さではなく、位置の目印。長いファイルでも、最低の高さは残す）。
+            // 見えている位置の印：薄い色の塗りつぶし（透過。下の帯の色が透ける）。長さは、見えている範囲の一部
+            // （正確な長さではなく、位置の目印。最低の高さは残す）。
+            // 位置は、スクロールバーと同じ決め方：先頭にいれば上端に付き、末尾にいれば下端に付く
+            // （見えている範囲の中心に置くと、いちばん上でも、上端まで届かない）。
             let full = Geometry.viewport(visible, totalRows: totalRows, height: h)
-            let height = max(Geometry.minimumViewportHeight, full.height * Self.viewportShare)
-            let y = min(max(full.y + (full.height - height) / 2, 0), max(0, h - height))
+            let height = min(h, max(Geometry.minimumViewportHeight, full.height * Self.viewportShare))
+            let scrollable = max(1, totalRows - visible.count)
+            let fraction = min(max(CGFloat(visible.lowerBound) / CGFloat(scrollable), 0), 1)
             NSColor.labelColor.withAlphaComponent(0.16).setFill()
-            NSRect(x: inner.minX, y: y, width: inner.width, height: height).fill()
+            NSRect(x: inner.minX, y: fraction * (h - height), width: inner.width, height: height).fill()
         }
     }
 
