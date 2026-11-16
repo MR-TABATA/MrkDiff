@@ -50,6 +50,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let paneHost = NSView()
     /// 左のタブ一覧（開いている比較）。
     private let tabs = TabSidebar()
+    /// 「N 件を適用」の、残り（違いの番号・書き換える側）。1 件ずつ、読み直しを待って進める。
+    private var checkedQueue: [(Int, TextRows.MergeTarget)] = []
+    private var checkedSession: Session?
+    private var afterReload = false
+    /// テキスト比較の下の「N 件を適用」の帯（真ん中の矢印でチェックを入れたとき）。フォルダ比較と同じ作り。
+    private let textApplyBar = NSStackView()
+    private let textApplyButton = AccentButton()
+    private let textClearButton = NSButton(title: "", target: nil, action: nil)
     /// 左のタブ一覧の幅（タブが 1 つ以下のときは 0 ＝隠す）。
     private var tabsWidth: NSLayoutConstraint?
     /// タブが 1 つしか無いとき、左の一覧は、見出しが 1 行あるだけで、情報が無い（幅を取るだけ）。2 つ以上になったら出す。
@@ -794,10 +802,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 switch loaded {
-                case .success(let loaded): self.apply(loaded, to: session)
+                case .success(let loaded):
+                    self.apply(loaded, to: session)
+                    self.continueChecked(after: session)
                 case .failure(let error):
                     session.loadError = S.cannotOpen(a.path, error.localizedDescription)
                     session.keepPosition = nil
+                    self.cancelChecked()
                     if session === self.current { self.renderActiveSession() }
                 }
             }
@@ -883,7 +894,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             t.isMergeable = raw && !session.hasRemote    // ssh 先へは書き戻さない
             t.structuredLabels = structuredLabels
             t.onSpotSelected = { [weak self] i in if let i { self?.spots.select(i) } }
-            t.onApply = { [weak self] index, target in self?.applyFromGutter(index, into: target) }
+            t.onChecksChanged = { [weak self] _ in self?.refreshTextApplyBar() }
             pane = t
             sizeA = a; sizeB = b
         case .image(let ia, let ib, let a, let b):
@@ -1224,6 +1235,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         headerBox.isHidden = session.pane is Merge3Pane   // 3 画面は、列の見出しを自分で持つ
         summary.stringValue = session.loadError ?? session.summaryText
         statusBar.setInfo(Self.statusInfo(for: session.pane))
+        refreshTextApplyBar()
         refreshDirtyUI()
         statusBar.setSpots(index: nil, count: spots.titles.count)
         window?.title = session.pane != nil ? session.windowTitle : "MrkDiff"
@@ -1843,29 +1855,72 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         return (merge.textRows, index)
     }
 
-    /// 差分の横の [→][←]。その違いを選んでから、メニューと同じ適用に渡す
-    /// （クリップボード側へは書かない、というメニューの検査も同じに通す）。
-    private func applyFromGutter(_ index: Int, into target: TextRows.MergeTarget) {
-        guard mayUse, let table = pane as? TextTable,
-              !(target == .right ? current.isClipboardB : current.isClipboardA),
-              let spot = table.selectSpot(index) else { NSSound.beep(); return }
+    /// 真ん中の矢印（▷ ◁）でチェックを入れた違いを、まとめて適用する（下の「N 件を適用」）。
+    /// 後ろの違いから順に、メニューと同じ適用に渡す（前の違いの番号は、後ろを適用してもずれない）。
+    /// 1 件ごとに、取り消しの記録が残る（⌘Z で 1 件ずつ戻る）。途中で失敗したら、そこで止める。
+    /// クリップボード側へは書かない、というメニューの検査も同じに通す。
+    /// 読み直し（裏で行う）が済んでから、次の 1 件を適用する。読み直しが終わる前に次へ進むと、古い表のまま、
+    /// 違いの番号がずれる。**読み直しに失敗・タブが替わったときは、残りを捨てる**（取り消せない書き込みを続けない）。
+    @objc func applyChecked(_ sender: Any?) {
+        guard mayUse, let table = pane as? TextTable else { NSSound.beep(); return }
+        checkedQueue = table.checks.sorted { $0.key > $1.key }.map { ($0.key, $0.value) }
+        checkedSession = current
+        stepChecked()
+    }
+
+    private func stepChecked() {
+        guard let session = checkedSession, session === current, !checkedQueue.isEmpty else {
+            cancelChecked(); return
+        }
+        let (index, target) = checkedQueue.removeFirst()
+        guard mayUse, let t = pane as? TextTable,
+              !(target == .right ? session.isClipboardB : session.isClipboardA),
+              let spot = t.selectSpot(index) else { NSSound.beep(); cancelChecked(); return }
         spots.select(spot)
-        applyMerge(into: target)
+        if checkedQueue.isEmpty { checkedSession = nil } else { afterReload = true }
+        if !applyMerge(into: target) { cancelChecked() }
+        else if checkedQueue.isEmpty { refreshTextApplyBar() }
+    }
+
+    /// 1 件の適用の読み直しが済んだ。続きがあれば、次へ。
+    private func continueChecked(after session: Session) {
+        guard afterReload else { return }
+        afterReload = false
+        if session === current, checkedSession === session { stepChecked() } else { cancelChecked() }
+    }
+
+    private func cancelChecked() {
+        checkedQueue = []; checkedSession = nil; afterReload = false
+        refreshTextApplyBar()
+    }
+
+    @objc private func clearChecked(_ sender: Any?) {
+        (pane as? TextTable)?.clearChecks()
+        refreshTextApplyBar()
+    }
+
+    /// 下の適用の帯。チェックが 1 つ以上あるときだけ出す。
+    private func refreshTextApplyBar() {
+        let n = (pane as? TextTable)?.checks.count ?? 0
+        textApplyBar.isHidden = n == 0
+        textApplyButton.title = S.t("\(n) 件を適用", "Apply \(n) item(s)")
+        textApplyButton.invalidateIntrinsicContentSize()
+        textApplyButton.needsDisplay = true
     }
 
     @objc func applyLeftToRight(_ sender: Any?) { applyMerge(into: .right) }
     @objc func applyRightToLeft(_ sender: Any?) { applyMerge(into: .left) }
 
-    private func applyMerge(into target: TextRows.MergeTarget) {
+    @discardableResult
+    private func applyMerge(into target: TextRows.MergeTarget) -> Bool {
         // 編集中は、ファイルでなく、画面の本文へ適用する（保存は ⌘S。⌘Z で戻せる）。
         if let editor = pane as? TextEditPane {
-            guard mayUse, let index = editor.selectedHunk else { NSSound.beep(); return }
-            editor.applyHunk(index, into: target)
-            return
+            guard mayUse, let index = editor.selectedHunk else { NSSound.beep(); return false }
+            return editor.applyHunk(index, into: target)
         }
         guard mayUse, let (rows, index) = currentMergeHunk,
               let urlA, let urlB,
-              let result = rows.mergeResult(hunk: index, into: target) else { NSSound.beep(); return }
+              let result = rows.mergeResult(hunk: index, into: target) else { NSSound.beep(); return false }
         let data = result.data
         let url = target == .left ? urlA : urlB
         // 書き換える前の中身（いま表に出ているもの）。⌘Z で戻すために取っておく。
@@ -1879,7 +1934,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             alert.alertStyle = .warning
             alert.runModal()
             load(a: urlA, b: urlB)
-            return
+            return false
         }
         rememberPosition(modifyingLeft: target == .left, spot: index)
         do {
@@ -1910,8 +1965,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             TimeMachineStore.shared.discardRedo(for: otherURL)
             load(a: urlA, b: urlB)
             refreshHistory(force: true)   // 適用・取り消しの記録が、履歴に増減する
+            return true
         } catch {
             showWriteError(title: S.mergeWriteFailedTitle, url: url, why: error.localizedDescription)
+            return false
         }
     }
 
@@ -2275,7 +2332,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         statusBar.setContentHuggingPriority(.required, for: .vertical)
 
         timelineBar.isHidden = true
-        let root = NSStackView(views: [headerBox, timelineBar, bodySplit, statusBar])
+        textApplyButton.target = self
+        textApplyButton.action = #selector(applyChecked(_:))
+        textClearButton.title = S.t("チェックを外す", "Clear")
+        textClearButton.bezelStyle = .inline
+        textClearButton.controlSize = .small
+        textClearButton.target = self
+        textClearButton.action = #selector(clearChecked(_:))
+        let applySpacer = NSView()
+        applySpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        for v in [textApplyButton, textClearButton, applySpacer] as [NSView] { textApplyBar.addArrangedSubview(v) }
+        textApplyBar.orientation = .horizontal
+        textApplyBar.spacing = 12
+        textApplyBar.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        textApplyBar.isHidden = true
+        let root = NSStackView(views: [headerBox, timelineBar, bodySplit, textApplyBar, statusBar])
         root.orientation = .vertical
         root.alignment = .leading
         root.spacing = 0
@@ -2340,6 +2411,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             headerBox.widthAnchor.constraint(equalTo: root.widthAnchor),
             bodySplit.widthAnchor.constraint(equalTo: root.widthAnchor),
             statusBar.widthAnchor.constraint(equalTo: root.widthAnchor),
+            textApplyBar.widthAnchor.constraint(equalTo: root.widthAnchor),
+            textApplyBar.heightAnchor.constraint(equalToConstant: 44),
             hintStack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             hintStack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
             hintCard.leadingAnchor.constraint(equalTo: hintStack.leadingAnchor, constant: -28),

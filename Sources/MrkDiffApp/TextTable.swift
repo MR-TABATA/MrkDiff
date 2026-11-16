@@ -25,8 +25,29 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     var structuredLabels: [String?]?
     /// merge を出してよいか（`MainWindowController` が生のテキスト diff のときだけ立てる）。
     var isMergeable = false { didSet { if oldValue != isMergeable { updateGutterVisibility() } } }
-    /// 差分の横の [→][←] が押されたとき（違いの添字、書き換える側）。窓が、既存の適用に渡す。
-    var onApply: ((Int, TextRows.MergeTarget) -> Void)?
+    /// 真ん中の矢印（▷ ◁）でチェックを入れた違い（違いの添字 → 書き換える側）。窓の「適用」ボタンがまとめて使う。
+    /// 表は、読み直すたびに作り直すので、適用や再読み込みのあとは、空に戻る（添字がずれた印を残さない）。
+    private(set) var checks: [Int: TextRows.MergeTarget] = [:]
+    /// チェックが増減したとき（件数）。
+    var onChecksChanged: ((Int) -> Void)?
+
+    /// 違い `hunk` を、`target` へ写す対象に入れる／外す（同じ向きをもう一度押すと外れる。別の向きなら向きを替える）。
+    func toggleCheck(hunk: Int, target: TextRows.MergeTarget) {
+        guard isMergeable, rows.hunks.indices.contains(hunk) else { return }
+        if checks[hunk] == target { checks[hunk] = nil } else { checks[hunk] = target }
+        if let row = rows.hunks.indices.contains(hunk) ? rows.hunks[hunk].row : nil, row < tableView.numberOfRows {
+            tableView.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integersIn: 0..<tableView.numberOfColumns))
+        }
+        onChecksChanged?(checks.count)
+    }
+
+    func clearChecks() {
+        guard !checks.isEmpty else { return }
+        let rowsToDraw = IndexSet(checks.keys.compactMap { rows.hunks.indices.contains($0) ? rows.hunks[$0].row : nil }.filter { $0 < tableView.numberOfRows })
+        checks = [:]
+        tableView.reloadData(forRowIndexes: rowsToDraw, columnIndexes: IndexSet(integersIn: 0..<tableView.numberOfColumns))
+        onChecksChanged?(0)
+    }
     /// 表の行 → その行から始まる違い（[→][←] は違いの先頭行にだけ出す）。
     private lazy var hunkAtRow: [Int: Int] = Dictionary(uniqueKeysWithValues: rows.hunks.enumerated().map { ($1.row, $0) })
     var textRows: TextRows { rows }
@@ -349,6 +370,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         let v = tableView.makeRowView("textRow") { TextRowView() }
         v.table = tableView
         v.fullTint = nil
+        v.stripe = row % 2 == 1          // 交互の縞（フォルダ比較と同じ青の濃淡）
         v.edgeKind = .equal; v.edgeTop = false; v.edgeBottom = false
         if isUnified {
             let u = unifiedLines[row]
@@ -475,9 +497,10 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         let band: TextRows.Kind? = (r.collapsedCount == nil && r.kind != .equal) ? r.kind : nil
         let e = edge(row: row)
         cell.edge = (e.kind, e.top, e.bottom)
-        cell.configure(visible: hunk != nil, kind: hunk.map { rows.hunks[$0].kind }, band: band)
-        cell.onRight = { [weak self] in if let hunk { self?.onApply?(hunk, .right) } }
-        cell.onLeft = { [weak self] in if let hunk { self?.onApply?(hunk, .left) } }
+        cell.configure(visible: hunk != nil, kind: hunk.map { rows.hunks[$0].kind }, band: band,
+                       checked: hunk.flatMap { checks[$0] })
+        cell.onRight = { [weak self] in if let hunk { self?.toggleCheck(hunk: hunk, target: .right) } }
+        cell.onLeft = { [weak self] in if let hunk { self?.toggleCheck(hunk: hunk, target: .left) } }
         return cell
     }
 
@@ -551,10 +574,13 @@ final class TextRowView: OutlineRowView {
     var edgeKind: TextRows.Kind = .equal
     var edgeTop = false
     var edgeBottom = false
+    /// 奇数行＝縞（地の上に、薄い青を敷く。色の付いた行は、その上に重なる）。
+    var stripe = false
 
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
         defer { HunkEdges.draw(in: bounds, kind: edgeKind, top: edgeTop, bottom: edgeBottom) }
+        if stripe { ListPane.Tint.stripe.withAlphaComponent(0.7).setFill(); bounds.fill() }
         if let fullTint {
             fullTint.setFill()
             bounds.fill()
@@ -574,7 +600,8 @@ final class TextRowView: OutlineRowView {
     }
 }
 
-/// 左右の文字の間の細い列。違いの先頭行に [→][←]（左を右へ・右を左へ適用）を出す。
+/// 左右の文字の間の細い列。違いの先頭行に ◁ ▷（チェックボックス）を出す。
+/// 未チェックは輪郭だけ。押すと、その向きが塗りつぶし（アクセント色）になり、もう一方は消える（もう一度押すと外れる）。
 @MainActor
 final class MergeGutterCell: NSView {
     static let width: CGFloat = 40
@@ -585,10 +612,8 @@ final class MergeGutterCell: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        for (b, symbol, tip, action) in [(right, "arrow.right", S.menuApplyToRight, #selector(tapRight)),
-                                         (left, "arrow.left", S.menuApplyToLeft, #selector(tapLeft))] {
-            b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
-            b.image = b.image?.withSymbolConfiguration(.init(pointSize: 14, weight: .heavy))
+        for (b, tip, action) in [(right, S.menuApplyToRight, #selector(tapRight)),
+                                 (left, S.menuApplyToLeft, #selector(tapLeft))] {
             b.imagePosition = .imageOnly
             b.isBordered = false
             b.toolTip = tip
@@ -611,7 +636,7 @@ final class MergeGutterCell: NSView {
 
     override var isFlipped: Bool { true }
 
-    func configure(visible: Bool, kind: TextRows.Kind?, band: TextRows.Kind?) {
+    func configure(visible: Bool, kind: TextRows.Kind?, band: TextRows.Kind?, checked: TextRows.MergeTarget? = nil) {
         switch band {
         case .removed: self.band = NSColor.systemRed.withAlphaComponent(0.32)
         case .added: self.band = NSColor.systemGreen.withAlphaComponent(0.34)
@@ -621,13 +646,18 @@ final class MergeGutterCell: NSView {
         needsDisplay = true
         right.isHidden = !visible
         left.isHidden = !visible
-        let color: NSColor
-        switch kind {
-        case .removed: color = .systemRed
-        case .added: color = .systemGreen
-        default: color = NSColor(calibratedRed: 0.86, green: 0.55, blue: 0.05, alpha: 1)
+        // 未チェック＝薄い灰色の輪郭（▷ ◁）。チェック済み＝アクセント色の塗りつぶし（選んだ向きだけ。もう一方は消す）。
+        func style(_ b: NSButton, symbol: String, on: Bool) {
+            b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: on ? 15 : 12, weight: on ? .heavy : .regular))
+            b.contentTintColor = on ? .controlAccentColor : NSColor.secondaryLabelColor.withAlphaComponent(0.6)
         }
-        for b in [right, left] { b.contentTintColor = color }
+        style(right, symbol: checked == .right ? "arrowtriangle.right.fill" : "arrowtriangle.right", on: checked == .right)
+        style(left, symbol: checked == .left ? "arrowtriangle.left.fill" : "arrowtriangle.left", on: checked == .left)
+        if visible {
+            right.isHidden = checked == .left
+            left.isHidden = checked == .right
+        }
     }
 
     /// 左右の間の「背骨」。地色で区切り、両脇に細い線を引いて、ペインの境をはっきりさせる。

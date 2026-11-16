@@ -54,18 +54,50 @@ final class MergeGutterTests: XCTestCase {
         XCTAssertEqual(withArrows, hunkRows)
     }
 
-    func testTappingReportsThatHunkAndDirection() throws {
+    func testTappingChecksThatHunkAndDirectionAndTappingAgainUnchecks() throws {
         _ = NSApplication.shared
         let t = table()
         t.isMergeable = true
-        var got: [(Int, TextRows.MergeTarget)] = []
-        t.onApply = { got.append(($0, $1)) }
+        var counts: [Int] = []
+        t.onChecksChanged = { counts.append($0) }
         let second = try XCTUnwrap(t.rows.hunks.last?.row)
         let col = t.tableView.column(withIdentifier: NSUserInterfaceItemIdentifier("gutter"))
-        let cell = try XCTUnwrap(t.tableView.view(atColumn: col, row: second, makeIfNecessary: true) as? MergeGutterCell)
-        cell.onRight?()
-        cell.onLeft?()
-        XCTAssertEqual(got.map(\.0), [1, 1], "2 つ目の違い（添字 1）")
-        XCTAssertEqual(got.map { $0.1 == .right }, [true, false])
+        func cell() throws -> MergeGutterCell {
+            try XCTUnwrap(t.tableView.view(atColumn: col, row: second, makeIfNecessary: true) as? MergeGutterCell)
+        }
+        try cell().onRight?()
+        XCTAssertEqual(t.checks, [1: .right], "2 つ目の違い（添字 1）を、右へ")
+        try cell().onLeft?()
+        XCTAssertEqual(t.checks, [1: .left], "別の向きを押すと、向きが替わる（両方にはならない）")
+        try cell().onLeft?()
+        XCTAssertTrue(t.checks.isEmpty, "同じ向きをもう一度押すと外れる")
+        XCTAssertEqual(counts, [1, 1, 0])
+    }
+
+    func testOnlyTheCheckedArrowRemainsVisible() throws {
+        _ = NSApplication.shared
+        let t = table()
+        t.isMergeable = true
+        let row = try XCTUnwrap(t.rows.hunks.first?.row)
+        let col = t.tableView.column(withIdentifier: NSUserInterfaceItemIdentifier("gutter"))
+        func visibleButtons() throws -> Int {
+            let c = try XCTUnwrap(t.tableView.view(atColumn: col, row: row, makeIfNecessary: true) as? MergeGutterCell)
+            return c.subviews.filter { !$0.isHidden }.count
+        }
+        XCTAssertEqual(try visibleButtons(), 2, "未チェックは、両方の向きを出す")
+        t.toggleCheck(hunk: 0, target: .right)
+        XCTAssertEqual(try visibleButtons(), 1, "チェックしたら、その向きだけ残す")
+        t.clearChecks()
+        XCTAssertEqual(try visibleButtons(), 2)
+    }
+
+    func testChecksAreIgnoredWhenNotMergeableOrOutOfRange() {
+        _ = NSApplication.shared
+        let t = table()
+        t.toggleCheck(hunk: 0, target: .right)
+        XCTAssertTrue(t.checks.isEmpty, "書き込めない表示では、チェックを入れない")
+        t.isMergeable = true
+        t.toggleCheck(hunk: 99, target: .right)
+        XCTAssertTrue(t.checks.isEmpty)
     }
 }
