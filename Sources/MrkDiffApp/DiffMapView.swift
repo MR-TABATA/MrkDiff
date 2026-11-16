@@ -31,6 +31,10 @@ final class DiffMapView: NSView {
     var currentSpan: Int? { didSet { if oldValue != currentSpan { needsDisplay = true } } }
     /// 帯のクリック・ドラッグで、その位置の表の行へ移したいとき。
     var onJump: ((Int) -> Void)?
+    /// 文書が、見える高さの何割を占めるか（1＝見える高さより長い。短いときは、その割合）。
+    /// 短い文書は、地図の上のほうだけを使う ── 本文の行の位置と、帯の位置が、そろう（全高に引き伸ばすと、ずれて見える）。
+    var contentFraction: CGFloat = 1 { didSet { if oldValue != contentFraction { needsDisplay = true } } }
+    private var mapHeight: CGFloat { bounds.height * min(max(contentFraction, 0.02), 1) }
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: Self.width, height: NSView.noIntrinsicMetric) }
@@ -110,13 +114,12 @@ final class DiffMapView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let h = bounds.height
         NSColor.controlBackgroundColor.setFill()
         bounds.fill()
         NSColor.separatorColor.setFill()
-        NSRect(x: 0, y: 0, width: 1, height: h).fill()   // 地図の左の細い線（ペインとの境）
+        NSRect(x: 0, y: 0, width: 1, height: bounds.height).fill()   // 地図の左の細い線（ペインとの境）
+        let h = mapHeight
         guard totalRows > 0, h > 0 else { return }
-
         let inner = NSRect(x: 3, y: 0, width: max(2, bounds.width - 6), height: h)
         for span in spans {
             let band = Geometry.band(for: span, totalRows: totalRows, height: h)
@@ -150,12 +153,12 @@ final class DiffMapView: NSView {
 
     private func jump(to event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        onJump?(Geometry.row(forY: p.y, totalRows: totalRows, height: bounds.height))
+        onJump?(Geometry.row(forY: p.y, totalRows: totalRows, height: mapHeight))
     }
 
     // 試験用の読み口。
     var spanCountForTesting: Int { spans.count }
     func jumpForTesting(y: CGFloat) {
-        onJump?(Geometry.row(forY: y, totalRows: totalRows, height: bounds.height))
+        onJump?(Geometry.row(forY: y, totalRows: totalRows, height: mapHeight))
     }
 }

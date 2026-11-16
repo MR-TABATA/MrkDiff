@@ -175,8 +175,8 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
             rightScroll.widthAnchor.constraint(equalTo: leftScroll.widthAnchor),
             map.leadingAnchor.constraint(equalTo: rightScroll.trailingAnchor),
             map.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            map.topAnchor.constraint(equalTo: container.topAnchor),
-            map.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            map.topAnchor.constraint(equalTo: rightScroll.contentView.topAnchor),
+            map.bottomAnchor.constraint(equalTo: rightScroll.contentView.bottomAnchor),
             map.widthAnchor.constraint(equalToConstant: DiffMapView.width),
         ])
         spine.source = leftText
@@ -276,6 +276,12 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
         let rect = rightText.visibleRect
         let visible = rightText.paragraphs(in: rect)
         map.visible = visible.first.flatMap { f in visible.last.map { f.index..<($0.index + 1) } }
+        // 文書が見える高さより短いときは、地図の上のほうだけを使う（行の位置と、帯の位置をそろえる）。
+        let clip = rightScroll.contentView.bounds.height
+        if let lm = rightText.layoutManager, let tc = rightText.textContainer, clip > 0 {
+            let doc = lm.usedRect(for: tc).height + rightText.textContainerOrigin.y
+            map.contentFraction = doc > 0 ? min(1, doc / clip) : 1
+        }
     }
 
     // MARK: - 編集

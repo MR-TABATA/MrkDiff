@@ -145,6 +145,9 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
 
     // MARK: - 違いの地図
 
+    /// 地図の上端。表の見出しの行は、本文の領域に重なる（クリップの上の余白＝見出しの高さ）ので、そのぶん下げる。
+    private lazy var mapTop = map.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor)
+
     private func buildMap() {
         for v in [scrollView, map] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -156,8 +159,9 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             scrollView.trailingAnchor.constraint(equalTo: map.leadingAnchor),
             map.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            map.topAnchor.constraint(equalTo: container.topAnchor),
-            map.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            // 本文の行が並ぶ範囲（見出しの行の下〜横バーの上）に、そろえる。窓の全高だと、行と帯の位置がずれる。
+            mapTop,
+            map.bottomAnchor.constraint(equalTo: scrollView.contentView.bottomAnchor),
             map.widthAnchor.constraint(equalToConstant: DiffMapView.width),
         ])
         map.onJump = { [weak self] row in
@@ -187,6 +191,11 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     private func updateMapViewport() {
         let r = tableView.rows(in: scrollView.contentView.bounds)
         map.visible = r.length > 0 ? r.location..<(r.location + r.length) : nil
+        let inset = scrollView.contentView.contentInsets.top
+        if mapTop.constant != inset { mapTop.constant = inset }
+        let clip = scrollView.contentView.bounds.height - inset
+        let doc = visualRowCount > 0 ? tableView.rect(ofRow: visualRowCount - 1).maxY : 0
+        map.contentFraction = clip > 0 && doc > 0 ? min(1, doc / clip) : 1
     }
 
     /// 自動のとき、幅で並べ方が変わるなら組み直す。違いの選択（今の違い）は残す。

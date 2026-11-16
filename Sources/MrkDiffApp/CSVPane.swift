@@ -112,8 +112,8 @@ final class CSVPane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDeleg
             rightScroll.widthAnchor.constraint(equalTo: leftScroll.widthAnchor),
             map.leadingAnchor.constraint(equalTo: rightScroll.trailingAnchor),
             map.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            map.topAnchor.constraint(equalTo: bar.bottomAnchor),
-            map.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            map.topAnchor.constraint(equalTo: rightScroll.contentView.topAnchor),
+            map.bottomAnchor.constraint(equalTo: rightScroll.contentView.bottomAnchor),
             map.widthAnchor.constraint(equalToConstant: DiffMapView.width),
         ])
         spine.table = rightTable
@@ -262,6 +262,9 @@ final class CSVPane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDeleg
     private func updateMapViewport() {
         let range = rightTable.rows(in: rightTable.visibleRect)
         map.visible = range.length > 0 ? range.location..<(range.location + range.length) : nil
+        let clip = rightScroll.contentView.bounds.height
+        let doc = table.rowCount > 0 ? rightTable.rect(ofRow: table.rowCount - 1).maxY : 0
+        map.contentFraction = clip > 0 && doc > 0 ? min(1, doc / clip) : 1
     }
 
     // MARK: - NSTableViewDataSource / Delegate
