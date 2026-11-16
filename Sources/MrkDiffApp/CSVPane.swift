@@ -473,12 +473,13 @@ final class GridCellView: NSView {
             NSColor.separatorColor.withAlphaComponent(0.35).setFill()
             NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
         }
-        if let edgeColor {
+        // 上下の色の線は、いま見ている塊（`emphasized3`）にだけ引く。ほかの塊には、引かない（色の帯だけ。線は、うるさい）。
+        if let edgeColor, emphasized3 || HunkEdges.isEnabled {
             let t = emphasized3 && !thinEmphasis ? HunkEdges.thickness + 2 : HunkEdges.thickness
             (emphasized3 ? NSColor.controlAccentColor : edgeColor).setFill()
             if top { NSRect(x: 0, y: 0, width: bounds.width, height: t).fill() }
             if bottom { NSRect(x: 0, y: bounds.height - t, width: bounds.width, height: t).fill() }
-        } else {
+        } else if edgeColor == nil {
             HunkEdges.draw(in: bounds, kind: kind, top: top, bottom: bottom)
         }
     }

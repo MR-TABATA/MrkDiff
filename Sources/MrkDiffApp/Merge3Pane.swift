@@ -317,7 +317,8 @@ final class Merge3Pane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDe
         let column = Character(String(id.last!))
         cell.configureMerge(text: text, tint: Self.tint(kind: kind, column: column, present: present),
                             edgeColor: Self.edgeColor(kind), top: r.k == 0, bottom: r.k == r.rows - 1,
-                            rightAligned: isNumber, dim: isNumber, current: emphasizedChunk == r.chunk)
+                            rightAligned: isNumber, dim: isNumber, current: emphasizedChunk == r.chunk,
+                            stripe: row % 2 == 1 && present ? ListPane.Tint.stripe.withAlphaComponent(0.7) : nil)   // 交互の縞（行の無い側の空白には敷かない）
         return cell
     }
 
