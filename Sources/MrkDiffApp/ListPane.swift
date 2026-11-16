@@ -81,7 +81,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     private(set) var checked = Set<String>()
     private let applyBar = NSStackView()
     private let applyLabel = NSTextField(labelWithString: "")
-    private let applyButton = NSButton(title: "", target: nil, action: nil)
+    private let applyButton = AccentButton()
     private let clearButton = NSButton(title: "", target: nil, action: nil)
 
     init(diff: TreeDiff, roots: (Endpoint, Endpoint)?, kind: ListKind, restoring: State? = nil) {
@@ -210,7 +210,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
             applyBar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             applyBar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             applyBar.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            applyBar.heightAnchor.constraint(equalToConstant: 34),
+            applyBar.heightAnchor.constraint(equalToConstant: 44),
         ])
     }
 
@@ -220,9 +220,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     private func buildApplyBar() {
         applyLabel.font = .systemFont(ofSize: 12)
         applyLabel.textColor = .secondaryLabelColor
-        applyButton.title = S.t("適用…", "Apply…")
-        applyButton.bezelStyle = .rounded
-        applyButton.controlSize = .small
+        // 見つけやすい、標準の大きさの、アクセント色の塗りつぶしのボタン（チェックが入ったときだけ出す）。左に置く。
         applyButton.target = self
         applyButton.action = #selector(applyTapped)
         clearButton.title = S.t("チェックを外す", "Clear")
@@ -232,10 +230,10 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         clearButton.action = #selector(clearChecks)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        for v in [clearButton, applyLabel, spacer, applyButton] as [NSView] { applyBar.addArrangedSubview(v) }
+        for v in [applyButton, clearButton, applyLabel, spacer] as [NSView] { applyBar.addArrangedSubview(v) }
         applyBar.orientation = .horizontal
-        applyBar.spacing = 10
-        applyBar.edgeInsets = NSEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
+        applyBar.spacing = 12
+        applyBar.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
         applyBar.isHidden = syncRoots == nil
         refreshApplyBar()
     }
@@ -261,8 +259,11 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
 
     private func refreshApplyBar() {
         let n = plannedItems().count
-        applyLabel.stringValue = n == 0 ? S.t("真ん中の矢印を押して、写す行を選んでください", "Click the middle arrows to choose rows to copy")
-                                        : S.t("\(n) 件をコピー", "\(n) item(s) to copy")
+        // 何も選んでいないときは、案内だけ。選んだら、件数入りの目立つボタンを出す。
+        applyLabel.stringValue = S.t("真ん中の矢印を押して、写す行を選んでください", "Click the middle arrows to choose rows to copy")
+        applyLabel.isHidden = n > 0
+        applyButton.isHidden = n == 0
+        applyButton.title = S.t("\(n) 件を適用…", "Apply \(n) item(s)…")
         applyButton.isEnabled = n > 0
         clearButton.isHidden = checked.isEmpty
     }
@@ -686,5 +687,35 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         case .onlyLeft:  return .systemRed
         case .onlyRight: return .systemGreen
         }
+    }
+}
+
+/// 青く塗りつぶした、目立つボタン（「適用」）。標準のボタンは、窓が前面でないと、青くならず、白っぽく見えて、見つけにくい。
+/// 自分で描いて、窓の状態に関わらず、アクセント色の塗りつぶしにする。
+final class AccentButton: NSButton {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        setButtonType(.momentaryChange)
+        focusRingType = .none
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
+
+    private var attributes: [NSAttributedString.Key: Any] {
+        [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.white]
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: ceil(title.size(withAttributes: attributes).width) + 28, height: 28)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7)
+        (isEnabled ? NSColor.controlAccentColor : NSColor.controlAccentColor.withAlphaComponent(0.4)).setFill()
+        path.fill()
+        if isHighlighted { NSColor.black.withAlphaComponent(0.18).setFill(); path.fill() }
+        let size = title.size(withAttributes: attributes)
+        title.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2), withAttributes: attributes)
     }
 }
