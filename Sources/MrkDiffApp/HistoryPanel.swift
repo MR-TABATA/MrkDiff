@@ -70,34 +70,9 @@ final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         message.textColor = .secondaryLabelColor
         message.isHidden = true
 
-        previewLabel.font = .systemFont(ofSize: 11)
-        previewLabel.lineBreakMode = .byTruncatingTail
-        let exit = NSButton(title: S.t("現在に戻る", "Back to current"), target: self, action: #selector(exitPreview))
-        exit.toolTip = S.t("過去の版どうしの比較をやめて、開いている現在のファイルの比較に戻ります",
-                           "Leave the history comparison and return to the files you opened")
-        exit.bezelStyle = .inline
-        exit.controlSize = .small
-        previewBar.setViews([previewLabel, exit], in: .leading)
-        previewBar.orientation = .horizontal
-        previewBar.edgeInsets = NSEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
-        previewBar.wantsLayer = true
-        previewBar.layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.14).cgColor
-        previewBar.isHidden = true
+        configurePreviewBar()
 
-        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("history"))
-        tableView.addTableColumn(col)
-        tableView.headerView = nil
-        tableView.dataSource = self
-        tableView.delegate = self
-        tableView.rowHeight = 58
-        tableView.selectionHighlightStyle = .none
-        tableView.target = self
-        tableView.action = #selector(rowClicked)
-        tableView.backgroundColor = .clear
-        scroll.documentView = tableView
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = false
-        scroll.borderType = .noBorder
+        configureTable()
 
         let column = NSStackView(views: [top, previewBar, message, scroll])
         column.orientation = .vertical
@@ -116,6 +91,41 @@ final class HistoryPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
             scroll.widthAnchor.constraint(equalTo: column.widthAnchor),
         ])
         scroll.setContentHuggingPriority(.defaultLow, for: .vertical)
+    }
+
+    /// 「過去の版どうしの比較中」の帯と、「現在に戻る」ボタン。
+    private func configurePreviewBar() {
+        previewLabel.font = .systemFont(ofSize: 11)
+        previewLabel.lineBreakMode = .byTruncatingTail
+        let exit = NSButton(title: S.t("現在に戻る", "Back to current"), target: self, action: #selector(exitPreview))
+        exit.toolTip = S.t("過去の版どうしの比較をやめて、開いている現在のファイルの比較に戻ります",
+                           "Leave the history comparison and return to the files you opened")
+        exit.bezelStyle = .inline
+        exit.controlSize = .small
+        previewBar.setViews([previewLabel, exit], in: .leading)
+        previewBar.orientation = .horizontal
+        previewBar.edgeInsets = NSEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
+        previewBar.wantsLayer = true
+        previewBar.layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.14).cgColor
+        previewBar.isHidden = true
+    }
+
+    /// 履歴の一覧（1 列の表）。
+    private func configureTable() {
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("history"))
+        tableView.addTableColumn(col)
+        tableView.headerView = nil
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.rowHeight = 58
+        tableView.selectionHighlightStyle = .none
+        tableView.target = self
+        tableView.action = #selector(rowClicked)
+        tableView.backgroundColor = .clear
+        scroll.documentView = tableView
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
