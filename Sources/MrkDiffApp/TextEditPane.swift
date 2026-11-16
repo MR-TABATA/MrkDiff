@@ -221,49 +221,18 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
         let bg = Settings.background ?? .textBackgroundColor
         for tv in [leftText, rightText] { tv.backgroundColor = bg; tv.insertionPointColor = Settings.text }
 
-        func build(side: TextTable.Side) -> (NSAttributedString, [NSColor?], [Bool], [Int], [String]) {
-            let out = NSMutableAttributedString()
-            var tints: [NSColor?] = [], ghosts: [Bool] = [], starts: [Int] = [], labels: [String] = []
-            for r in rows.rows {
-                let text = side == .left ? rows.leftText(r) : rows.rightText(r)
-                let number = side == .left ? r.left : r.right
-                starts.append(out.length)
-                let changed = r.kind == .changed
-                let line = NSMutableAttributedString(string: (text ?? "") + "\n", attributes: base)
-                if changed, text != nil { line.addAttribute(.foregroundColor, value: TextTable.Tint.changedText, range: NSRange(location: 0, length: line.length)) }
-                if let text, !text.isEmpty {
-                    let (l, rr) = rows.inlineRanges(r)
-                    let chars = Array(text)
-                    for range in (side == .left ? l : rr) {
-                        let lo = min(range.lowerBound, chars.count), hi = min(range.upperBound, chars.count)
-                        guard hi > lo else { continue }
-                        let ns = NSRange(location: String(chars[0..<lo]).utf16.count, length: String(chars[lo..<hi]).utf16.count)
-                        line.addAttribute(.backgroundColor, value: TextTable.Tint.inline, range: ns)
-                        if changed { line.addAttribute(.font, value: bold, range: ns) }
-                    }
-                }
-                if text == nil {   // ゴースト行：改行の文字に目印
-                    line.addAttribute(Self.ghostKey, value: true, range: NSRange(location: line.length - 1, length: 1))
-                }
-                out.append(line)
-                ghosts.append(text == nil)
-                tints.append(TextTable.tint(for: r.kind, side: side))
-                labels.append(number.map { String($0 + 1) } ?? "")
-            }
-            return (out, tints, ghosts, starts, labels)
-        }
-        let l = build(side: .left), r = build(side: .right)
+        let l = buildSide(.left, base: base, bold: bold), r = buildSide(.right, base: base, bold: bold)
         if !checks.isEmpty { checks = [:]; onChecksChanged?(0) }   // 比べ直したら、違いの番号がずれる。チェックは、持ち越さない
         rebuilding = true
-        leftText.textStorage?.setAttributedString(l.0)
-        rightText.textStorage?.setAttributedString(r.0)
+        leftText.textStorage?.setAttributedString(l.text)
+        rightText.textStorage?.setAttributedString(r.text)
         rebuilding = false
         let kinds = rows.rows.map(\.kind)
-        leftText.layout(tints: l.1, ghosts: l.2, starts: l.3, kinds: kinds)
-        rightText.layout(tints: r.1, ghosts: r.2, starts: r.3, kinds: kinds)
-        leftGhost = l.2; rightGhost = r.2
-        leftNumbers.labels = l.4
-        rightNumbers.labels = r.4
+        leftText.layout(tints: l.tints, ghosts: l.ghosts, starts: l.starts, kinds: kinds)
+        rightText.layout(tints: r.tints, ghosts: r.ghosts, starts: r.starts, kinds: kinds)
+        leftGhost = l.ghosts; rightGhost = r.ghosts
+        leftNumbers.labels = l.labels
+        rightNumbers.labels = r.labels
         spine.kinds = rows.rows.map(\.kind)
         spine.hunkRows = rows.hunks.map(\.row)
         spine.canLeft = leftSource.editable
@@ -271,6 +240,47 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
         map.totalRows = rows.rowCount
         map.spans = DiffMapView.spans(from: rows.hunks) { $0 }
         updateMapViewport()
+    }
+
+    /// 片側（左か右）の本文と、行ごとの色・空白行の印・行の頭の位置・行番号。
+    private struct BuiltSide {
+        let text: NSAttributedString
+        let tints: [NSColor?]
+        let ghosts: [Bool]
+        let starts: [Int]
+        let labels: [String]
+    }
+
+    private func buildSide(_ side: TextTable.Side, base: [NSAttributedString.Key: Any], bold: NSFont) -> BuiltSide {
+        let out = NSMutableAttributedString()
+        var tints: [NSColor?] = [], ghosts: [Bool] = [], starts: [Int] = [], labels: [String] = []
+        for r in rows.rows {
+            let text = side == .left ? rows.leftText(r) : rows.rightText(r)
+            let number = side == .left ? r.left : r.right
+            starts.append(out.length)
+            let changed = r.kind == .changed
+            let line = NSMutableAttributedString(string: (text ?? "") + "\n", attributes: base)
+            if changed, text != nil { line.addAttribute(.foregroundColor, value: TextTable.Tint.changedText, range: NSRange(location: 0, length: line.length)) }
+            if let text, !text.isEmpty {
+                let (l, rr) = rows.inlineRanges(r)
+                let chars = Array(text)
+                for range in (side == .left ? l : rr) {
+                    let lo = min(range.lowerBound, chars.count), hi = min(range.upperBound, chars.count)
+                    guard hi > lo else { continue }
+                    let ns = NSRange(location: String(chars[0..<lo]).utf16.count, length: String(chars[lo..<hi]).utf16.count)
+                    line.addAttribute(.backgroundColor, value: TextTable.Tint.inline, range: ns)
+                    if changed { line.addAttribute(.font, value: bold, range: ns) }
+                }
+            }
+            if text == nil {   // ゴースト行：改行の文字に目印
+                line.addAttribute(Self.ghostKey, value: true, range: NSRange(location: line.length - 1, length: 1))
+            }
+            out.append(line)
+            ghosts.append(text == nil)
+            tints.append(TextTable.tint(for: r.kind, side: side))
+            labels.append(number.map { String($0 + 1) } ?? "")
+        }
+        return BuiltSide(text: out, tints: tints, ghosts: ghosts, starts: starts, labels: labels)
     }
 
     private func updateMapViewport() {
@@ -859,41 +869,44 @@ final class EditSpineView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor.windowBackgroundColor.withAlphaComponent(0.85).setFill()
         bounds.fill()
-        if let tv = source {
-            let edges = HunkEdges.edges(kinds: kinds)
-            defer {
-                for (i, r) in tv.paragraphs(in: tv.visibleRect) where kinds.indices.contains(i) {
-                    let y = convert(NSPoint(x: 0, y: r.minY), from: tv).y
-                    HunkEdges.draw(in: NSRect(x: 0, y: y, width: bounds.width, height: r.height),
-                                   kind: kinds[i], top: edges[i].top, bottom: edges[i].bottom)
-                }
-            }
-            for (i, r) in tv.paragraphs(in: tv.visibleRect) where i % 2 == 1 {
-                let y = convert(NSPoint(x: 0, y: r.minY), from: tv).y
-                ListPane.Tint.stripe.withAlphaComponent(0.7).setFill()
-                NSRect(x: 0, y: y, width: bounds.width, height: r.height).fill()
-            }
-            for (i, r) in tv.paragraphs(in: tv.visibleRect) where kinds.indices.contains(i) {
-                let color: NSColor
-                switch kinds[i] {
-                case .removed: color = NSColor.systemRed.withAlphaComponent(0.32)
-                case .added: color = NSColor.systemGreen.withAlphaComponent(0.34)
-                case .changed: color = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.38)
-                case .equal: continue
-                }
-                let y = convert(NSPoint(x: 0, y: r.minY), from: tv).y
-                color.setFill()
-                NSRect(x: 0, y: y, width: bounds.width, height: r.height).fill()
-            }
-        }
+        drawBands()
         NSColor.separatorColor.setFill()
         NSRect(x: 0, y: 0, width: 1, height: bounds.height).fill()
         NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
+        drawArrows()
+    }
+
+    /// 縞と、違いの行の色の帯（見えている段落だけ）。上下の色の線は、`HunkEdges` が、有効のときだけ引く。
+    private func drawBands() {
+        guard let tv = source else { return }
+        let paragraphs = tv.paragraphs(in: tv.visibleRect)
+        func band(_ r: NSRect, _ color: NSColor) {
+            color.setFill()
+            NSRect(x: 0, y: convert(NSPoint(x: 0, y: r.minY), from: tv).y, width: bounds.width, height: r.height).fill()
+        }
+        for (i, r) in paragraphs where i % 2 == 1 { band(r, ListPane.Tint.stripe.withAlphaComponent(0.7)) }
+        for (i, r) in paragraphs where kinds.indices.contains(i) {
+            switch kinds[i] {
+            case .removed: band(r, NSColor.systemRed.withAlphaComponent(0.32))
+            case .added: band(r, NSColor.systemGreen.withAlphaComponent(0.34))
+            case .changed: band(r, NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.38))
+            case .equal: break
+            }
+        }
+        let edges = HunkEdges.edges(kinds: kinds)
+        for (i, r) in paragraphs where kinds.indices.contains(i) {
+            let y = convert(NSPoint(x: 0, y: r.minY), from: tv).y
+            HunkEdges.draw(in: NSRect(x: 0, y: y, width: bounds.width, height: r.height),
+                           kind: kinds[i], top: edges[i].top, bottom: edges[i].bottom)
+        }
+    }
+
+    /// 違いの先頭行の、▷ ◁。未チェックは薄い灰色の輪郭、チェック済みはアクセント色の塗りつぶし（選んだ向きだけ残す）。
+    private func drawArrows() {
+        let faint = NSColor.secondaryLabelColor.withAlphaComponent(0.6)
         for h in visibleHunks() {
-            // 未チェック＝薄い灰色の輪郭（▷ ◁）。チェック済み＝アクセント色の塗りつぶし（選んだ向きだけ残す）。
             let rects = arrowRects(centerY: h.centerY)
             let checked = checks[h.index]
-            let faint = NSColor.secondaryLabelColor.withAlphaComponent(0.6)
             if canLeft, checked != .right {
                 let on = checked == .left
                 Self.arrow(on ? "arrowtriangle.left.fill" : "arrowtriangle.left", on ? .controlAccentColor : faint,
