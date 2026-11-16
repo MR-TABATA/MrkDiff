@@ -12,6 +12,9 @@ enum CSV {
         }
     }
 
+    // 1 バイトずつ読む状態機械（引用符の中・フィールドの頭・行の終わり…）なので、分岐が多い。割ると、状態の受け渡しが増えて、
+    // 引用符・改行の扱いが崩れやすい。複雑さの指摘は、この関数だけ、外す。
+    // swiftlint:disable cyclomatic_complexity
     /// 行（レコード）の配列に読む。末尾の改行の後ろに、空の行は作らない。先頭の BOM は捨てる。
     static func parse(_ data: Data, delimiter: UInt8) -> [[String]] {
         let quote = UInt8(ascii: "\""), lf = UInt8(ascii: "\n"), cr = UInt8(ascii: "\r")
@@ -66,6 +69,7 @@ enum CSV {
         if rowHasContent { endRow() }   // 末尾に改行が無い最後の行
         return rows
     }
+    // swiftlint:enable cyclomatic_complexity
 
     /// 右の列を、**先頭行（見出し）の名前**で、左の列に合わせる。同じ名前が無い列は、右の端へ回す。
     /// 左に無い列を持つ右の行・右に無い列は、空のセルになる。見出しが空なら、そのまま返す。
@@ -194,14 +198,21 @@ struct TableRows {
             case let .insert(r, count):
                 for k in 0..<count { appendAdded(right, r + k) }
             case let .replace(l, lc, r, rc):
-                for k in 0..<min(lc, rc) {
-                    let a = left[l + k], b = right[r + k]
-                    rows.append(Row(left: a, right: b, leftIndex: l + k, rightIndex: r + k, kind: .changed, changedCells: Self.cells(a, b)))
-                }
-                if lc > rc { for k in rc..<lc { appendRemoved(left, l + k) } }
-                if rc > lc { for k in lc..<rc { appendAdded(right, r + k) } }
+                appendReplaced(left, right, left: l..<l + lc, right: r..<r + rc)
             }
         }
+    }
+
+    /// 置き換え：先頭から、左右を 1 行ずつ組にして「変わった」とし、余った側は、消えた／足された行にする。
+    private mutating func appendReplaced(_ left: [[String]], _ right: [[String]], left lr: Range<Int>, right rr: Range<Int>) {
+        let paired = min(lr.count, rr.count)
+        for k in 0..<paired {
+            let a = left[lr.lowerBound + k], b = right[rr.lowerBound + k]
+            rows.append(Row(left: a, right: b, leftIndex: lr.lowerBound + k, rightIndex: rr.lowerBound + k,
+                            kind: .changed, changedCells: Self.cells(a, b)))
+        }
+        for k in paired..<lr.count { appendRemoved(left, lr.lowerBound + k) }
+        for k in paired..<rr.count { appendAdded(right, rr.lowerBound + k) }
     }
 
     private mutating func buildHunks() {

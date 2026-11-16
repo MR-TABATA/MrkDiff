@@ -477,74 +477,102 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         }()
     }
 
+    /// 1 マスの見た目（`GridCellView.configureMerge` に渡す値）。列ごとに、この値を作る。
+    private struct CellStyle {
+        var text = ""
+        var tint: NSColor?
+        var rightAligned = false
+        var dim = false
+        var bold = false
+        var small = false
+        var icon: NSImage?
+        var disclosure: Bool?
+        var symbol: NSImage?
+        var textColor: NSColor?
+        var leading: CGFloat = 6
+    }
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let column = tableColumn.flatMap({ Column(rawValue: $0.identifier.rawValue) }),
               visible.indices.contains(row) else { return nil }
         let r = visible[row]
-        let selected = tableView.selectedRow == row
-
         let tints = Self.tints(for: r, odd: row % 2 == 1)
         let leftFacts = facts(.left, r), rightFacts = facts(.right, r)
         let emphasis = FolderFacts.emphasis(left: leftFacts, right: rightFacts)
-        let accent = NSColor.systemBlue
-
-        var text = "", tint: NSColor?, rightAligned = false, dim = false, bold = false, small = false
-        var icon: NSImage?, disclosure: Bool?, symbol: NSImage?
-        var textColor: NSColor?, leading: CGFloat = 6
+        let style: CellStyle
         switch column {
         case .nameL, .nameR:
-            let isLeft = column == .nameL
-            tint = isLeft ? tints.left : tints.right
-            if isLeft ? r.hasLeft : r.hasRight {
-                text = r.name       // 普段は太字にしない（フォルダは、青いアイコンで区別する）
-                bold = selected     // 選んだ行は、背景の色でなく、名前の太字で示す（状態の色と混ざって、紫にならない）
-                leading = 8 + CGFloat(r.depth) * 16
-                disclosure = r.isDirectory ? r.isExpanded : nil
-                icon = Self.icon(for: r)
-            }
+            style = nameStyle(r, isLeft: column == .nameL, tints: tints, selected: tableView.selectedRow == row)
         case .dateL, .dateR:
             let isLeft = column == .dateL
-            tint = isLeft ? tints.left : tints.right
-            if let date = (isLeft ? leftFacts : rightFacts)?.date {
-                text = FolderFacts.dateText(date)
-                small = true
-                dim = true
-                if emphasis.newerDate == (isLeft ? .left : .right) { textColor = accent; dim = false }
-            }
+            style = dateStyle((isLeft ? leftFacts : rightFacts)?.date, tint: isLeft ? tints.left : tints.right,
+                              newer: emphasis.newerDate == (isLeft ? .left : .right))
         case .sizeL, .sizeR:
             let isLeft = column == .sizeL
-            tint = isLeft ? tints.left : tints.right
-            rightAligned = true
-            if let size = (isLeft ? leftFacts : rightFacts)?.size {
-                text = FolderFacts.sizeText(size)
-                small = true
-                dim = true
-                if emphasis.sizeDiffers { textColor = accent; dim = false }
-            }
+            style = sizeStyle((isLeft ? leftFacts : rightFacts)?.size, tint: isLeft ? tints.left : tints.right, differs: emphasis.sizeDiffers)
         case .gutter:
-            // 真ん中の矢印が、そのままチェックボックス。未チェック＝灰色の小さな三角、チェック済み＝アクセント色の大きな三角。
-            let d = direction(for: r)
-            let on = d != nil && checked.contains(r.path)
-            // 未チェックは輪郭だけの三角（▷。空のチェックボックスと同じ理屈で、押せると分かる）、チェック済みは塗りつぶし（▶）。
-            if let name = Self.gutterSymbol(status: r.status, direction: d, isDirectory: r.isDirectory, checked: on) {
-                symbol = GridCellView.symbolImage(name, pointSize: on ? 15 : 12, weight: on ? .heavy : .regular,
-                                                  color: on ? .controlAccentColor
-                                                            : NSColor.secondaryLabelColor.withAlphaComponent(d == nil ? 0.3 : 0.6))
-            }
+            style = gutterStyle(r)
         case .padL:
-            tint = tints.left            // 余白の列にも、その側の色を通す（色の帯が、端から始まる）
-        case .padR, .padEnd: tint = tints.right
+            style = CellStyle(tint: tints.left)      // 余白の列にも、その側の色を通す（色の帯が、端から始まる）
+        case .padR, .padEnd:
+            style = CellStyle(tint: tints.right)
         }
         let cell = gridCell("list-grid")
         // 縦線は引かない（行の帯を分断して、ごちゃつく）。左右は、真ん中の列で分かれる。
-        let separator = false
-        cell.configureMerge(text: text, tint: tint, edgeColor: nil, top: false, bottom: false,
-                            rightAligned: rightAligned, dim: dim, current: false, leading: leading, bold: bold, textColor: textColor,
-                            thinEmphasis: true, small: small, systemText: true, icon: icon, disclosure: disclosure, symbol: symbol,
-                            separator: separator, selectionFill: nil,
+        cell.configureMerge(text: style.text, tint: style.tint, edgeColor: nil, top: false, bottom: false,
+                            rightAligned: style.rightAligned, dim: style.dim, current: false, leading: style.leading,
+                            bold: style.bold, textColor: style.textColor,
+                            thinEmphasis: true, small: style.small, systemText: true, icon: style.icon, disclosure: style.disclosure,
+                            symbol: style.symbol, separator: false, selectionFill: nil,
                             stripe: row % 2 == 1 ? Tint.stripe : Tint.base)
         cell.toolTip = column == .gutter ? Self.gutterTip(r, direction: direction(for: r), checked: checked.contains(r.path)) : nil
         return cell
+    }
+
+    private func nameStyle(_ r: FolderTree.Row, isLeft: Bool, tints: (left: NSColor?, right: NSColor?), selected: Bool) -> CellStyle {
+        var style = CellStyle(tint: isLeft ? tints.left : tints.right)
+        guard isLeft ? r.hasLeft : r.hasRight else { return style }
+        style.text = r.name       // 普段は太字にしない（フォルダは、青いアイコンで区別する）
+        style.bold = selected     // 選んだ行は、背景の色でなく、名前の太字で示す（状態の色と混ざって、紫にならない）
+        style.leading = 8 + CGFloat(r.depth) * 16
+        style.disclosure = r.isDirectory ? r.isExpanded : nil
+        style.icon = Self.icon(for: r)
+        return style
+    }
+
+    private func dateStyle(_ date: Date?, tint: NSColor?, newer: Bool) -> CellStyle {
+        var style = CellStyle(tint: tint)
+        guard let date else { return style }
+        style.text = FolderFacts.dateText(date)
+        style.small = true
+        style.dim = !newer
+        if newer { style.textColor = .systemBlue }
+        return style
+    }
+
+    private func sizeStyle(_ size: Int64?, tint: NSColor?, differs: Bool) -> CellStyle {
+        var style = CellStyle(tint: tint)
+        style.rightAligned = true
+        guard let size else { return style }
+        style.text = FolderFacts.sizeText(size)
+        style.small = true
+        style.dim = !differs
+        if differs { style.textColor = .systemBlue }
+        return style
+    }
+
+    /// 真ん中の矢印が、そのままチェックボックス。未チェックは輪郭だけの三角（▷。空のチェックボックスと同じ理屈で、押せると分かる）、
+    /// チェック済みはアクセント色の塗りつぶし（▶）。
+    private func gutterStyle(_ r: FolderTree.Row) -> CellStyle {
+        var style = CellStyle()
+        let d = direction(for: r)
+        let on = d != nil && checked.contains(r.path)
+        if let name = Self.gutterSymbol(status: r.status, direction: d, isDirectory: r.isDirectory, checked: on) {
+            style.symbol = GridCellView.symbolImage(name, pointSize: on ? 15 : 12, weight: on ? .heavy : .regular,
+                                                    color: on ? .controlAccentColor
+                                                              : NSColor.secondaryLabelColor.withAlphaComponent(d == nil ? 0.3 : 0.6))
+        }
+        return style
     }
 
     /// 真ん中の矢印の吹き出し。何が起きるか（どちら向きに写すか）と、押せない理由。
