@@ -407,7 +407,12 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     }
 
     /// 違いの塊の上端・下端か（左右表示のみ。折りたたみ行・マージ済みの行には引かない）。
+    /// 色の帯・縞・選んでいる違いの青い枠で足りるので、上下の色の線は引かない（うるさい、との指摘・2026-11-16）。
+    /// 線を戻すときは、下の `guard Self.drawsHunkEdges` を外す。
+    private static let drawsHunkEdges = false
+
     private func edge(row: Int) -> (kind: TextRows.Kind, top: Bool, bottom: Bool) {
+        guard Self.drawsHunkEdges else { return (.equal, false, false) }
         let r = rows.rows[row]
         guard r.collapsedCount == nil, r.kind != .equal, !isMerged(r) else { return (.equal, false, false) }
         func same(_ i: Int) -> Bool {
