@@ -1261,13 +1261,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 name = String(text[..<r.lowerBound])
             }
             let decorated = unified ? mark + "  " + name : name
+            path.chromeText = t.chromeText
             if let names = previewNames {   // 履歴のプレビュー中は、現在のファイルではなく「A 後 / B 前」を見出しに
                 path.show(badge: path === pathA ? "A 後" : "B 前", color: path === pathA ? .systemGreen : .systemOrange,
-                          url: nil, text: path === pathA ? names.a : names.b, size: nil, chromeText: t.chromeText)
+                          url: nil, text: path === pathA ? names.a : names.b, size: nil)
                 continue
             }
             path.show(badge: badge, color: unified ? color : .secondaryLabelColor,
-                      url: hasLocalFile ? url : nil, text: decorated, size: size, chromeText: t.chromeText)
+                      url: hasLocalFile ? url : nil, text: decorated, size: size)
         }
     }
 

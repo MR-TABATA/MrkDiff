@@ -145,7 +145,10 @@ final class PathBarView: NSView {
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 20) }
 
     /// `url` が手元のファイルなら階層で、そうでなければ `text` を出す。`size` は、薄い字で添える。
-    func show(badge text: String, color: NSColor, url: URL?, text fallbackText: String, size: String?, chromeText: NSColor) {
+    /// 見出しの文字の色（テーマの色）。`show` の前に、窓が決める。
+    var chromeText: NSColor = .labelColor
+
+    func show(badge text: String, color: NSColor, url: URL?, text fallbackText: String, size: String?) {
         badge.stringValue = " \(text) "
         badge.textColor = color
         badge.layer?.backgroundColor = color.withAlphaComponent(0.14).cgColor
