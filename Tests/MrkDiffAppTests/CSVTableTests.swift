@@ -182,3 +182,22 @@ final class CSVTableTests: XCTestCase {
         XCTAssertFalse(CSV.isValidUTF8(Data([0xFF, 0xFE, 0x41, 0x00])), "UTF-16")
     }
 }
+
+/// MCR の枝全体レビュー（2026-11-16）の指摘への回帰。
+final class CSVFingerprintTests: XCTestCase {
+    /// セルの区切りに使う 0x1F が、セルの中身にも入る行は、違う行として扱う（以前は、同じ指紋になり、差分が消えた）。
+    func test_区切りと同じバイトを含むセルでも_違う行は違う() {
+        let left = [["a\u{1F}", "b"]], right = [["a", "\u{1F}b"]]
+        XCTAssertFalse(TableRows(left: left, right: right).isIdentical, "バイト列も列数も同じでも、セルの境が違えば、違う行")
+    }
+
+    func test_末尾に改行の無い最後の行も_読む() {
+        XCTAssertEqual(CSV.parse(Data("a,b\nc,d".utf8), delimiter: UInt8(ascii: ",")), [["a", "b"], ["c", "d"]])
+        XCTAssertEqual(CSV.parse(Data("a,\"".utf8), delimiter: UInt8(ascii: ",")), [["a", ""]], "閉じない引用符で終わっても、落ちない")
+    }
+
+    func test_見出しの重複名は_順に1対1で対応する() {
+        let aligned = CSV.alignColumns(left: [["a", "a", "b"], ["1", "2", "3"]], right: [["b", "a", "a"], ["3", "1", "2"]])
+        XCTAssertEqual(aligned[1], ["1", "2", "3"], "同じ名前の列は、現れた順に対応する")
+    }
+}

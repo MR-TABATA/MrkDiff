@@ -188,4 +188,19 @@ final class Merge3OracleTests: XCTestCase {
         XCTAssertGreaterThan(conflicts, 3, "競合する組が、十分に試されていない")
         XCTAssertGreaterThan(clean, 3, "競合しない組が、十分に試されていない")
     }
+
+    /// 末尾の改行の有無は、`git merge-file` と同じく、違う行として扱う（`foo` と `foo⏎`）。
+    func test_末尾改行の有無は_違う行() {
+        let noEOL = Merge3.noEOL
+        // 自分は末尾の改行を足した（`foo` → `foo⏎`）。相手は変えない。取り込まれる（競合にしない）。
+        let x = Merge3(base: ["a", "foo" + noEOL], mine: ["a", "foo"], theirs: ["a", "foo" + noEOL])
+        XCTAssertFalse(x.hasConflict)
+        XCTAssertEqual(x.merged(), ["a", "foo"])
+        // 両方が、違うようにした（片方は改行あり、片方は別の文字）。競合
+        let y = Merge3(base: ["a", "foo" + noEOL], mine: ["a", "foo"], theirs: ["a", "bar" + noEOL])
+        XCTAssertTrue(y.hasConflict)
+        // 文章にしたとき、印のある最後の行には、改行を付けない
+        XCTAssertEqual(Merge3.text(from: ["a", "foo" + noEOL]), "a\nfoo")
+        XCTAssertEqual(Merge3.text(from: ["a", "foo"]), "a\nfoo\n")
+    }
 }

@@ -121,3 +121,23 @@ final class HistorySourcesTests: XCTestCase {
         XCTAssertEqual(merged.map(\.id), ["m", "c3", "c2", "c1"], "他の出どころは、日付の位置へ混ざる")
     }
 }
+
+@MainActor
+final class HistoryMergeEdgeTests: XCTestCase {
+    private func item(_ id: String, _ t: TimeInterval, badge: String = "git") -> HistoryItem {
+        HistoryItem(id: id, badge: badge, badgeColor: .systemGreen, title: id, detail: "", date: Date(timeIntervalSince1970: t), load: { nil })
+    }
+
+    func test_同じ日付なら_渡した順() {
+        _ = NSApplication.shared
+        let merged = HistorySources.merged([[item("g", 100)], [item("m", 100, badge: "MrkDiff")]])
+        XCTAssertEqual(merged.map(\.id), ["g", "m"], "同日付は、先に渡した出どころが先")
+    }
+
+    func test_空のリストと_空の配列でも落ちない() {
+        _ = NSApplication.shared
+        XCTAssertTrue(HistorySources.merged([]).isEmpty)
+        XCTAssertTrue(HistorySources.merged([[], []]).isEmpty)
+        XCTAssertEqual(HistorySources.merged([[], [item("a", 1)], []]).map(\.id), ["a"])
+    }
+}

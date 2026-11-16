@@ -251,6 +251,11 @@ struct TableRows {
             b ^= b >> 29
         }
         for cell in row {
+            // セルの長さを先に混ぜる。区切りのバイト（0x1F）だけでは、セルの中にも 0x1F がある行（`["a\u{1F}", "b"]` と
+            // `["a", "\u{1F}b"]`）が、同じ指紋になり、違う行が「同じ」と判定されて、差分が消える。
+            var length = cell.utf8.count
+            repeat { mix(UInt8(truncatingIfNeeded: length)); length >>= 8 } while length > 0
+            mix(0x1E)
             for byte in cell.utf8 { mix(byte) }
             mix(0x1F)
         }

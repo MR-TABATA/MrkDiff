@@ -84,9 +84,16 @@ private final class GitMergeToolRow: NSObject {
                 confirm.addButton(withTitle: S.cancel)
                 guard confirm.runModal() == .alertFirstButtonReturn else { return }
             }
-            if !GitConfigTool.registerMerge(executablePath: executablePath) {
+            let message: String?
+            switch GitConfigTool.registerMergeDetailed(executablePath: executablePath) {
+            case .registered: message = nil
+            case .failedAndRolledBack: message = S.gitConfigWriteFailed
+            case .partiallyRegistered(let leftover): message = S.gitPartialRegistration(leftover)
+            case .noExecutable: message = S.gitNoExecutable
+            }
+            if let message {
                 let alert = NSAlert()
-                alert.messageText = S.gitConfigWriteFailed
+                alert.messageText = message
                 alert.runModal()
             }
         }

@@ -127,4 +127,16 @@ final class FolderSyncTests: XCTestCase {
             XCTAssertEqual($0 as? FolderSync.Failure, .isSymlink("l.txt"))
         }
     }
+
+    /// 読めない元を写そうとして失敗しても、先の既存のファイルは、そのまま（以前の内容が失われない）。
+    func testAnUnreadableSourceLeavesTheExistingDestinationUntouched() throws {
+        try write("source", a, "f.txt"); try write("keep", b, "f.txt")
+        let src = a.appendingPathComponent("f.txt")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: src.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: src.path) }
+        guard !FileManager.default.isReadableFile(atPath: src.path) else { throw XCTSkip("この環境では、権限を外しても読める（root など）") }
+        XCTAssertThrowsError(try FolderSync.copy(relative: "f.txt", from: a, to: b))
+        XCTAssertEqual(read(b, "f.txt"), "keep", "失敗しても、先の中身は変わらない")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: b.path), ["f.txt"], "一時ファイルも残らない")
+    }
 }

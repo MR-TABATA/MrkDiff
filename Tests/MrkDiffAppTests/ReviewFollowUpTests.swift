@@ -655,3 +655,67 @@ final class TabSidebarVisibilityTests: XCTestCase {
         XCTAssertEqual(MainWindowController.tabSidebarWidth(tabCount: 5), 200)
     }
 }
+
+final class FolderFactsToleranceBoundaryTests: XCTestCase {
+    private func facts(_ secondsAgo: TimeInterval) -> FileFacts {
+        FileFacts(size: 1, date: Date(timeIntervalSince1970: 1_000_000 - secondsAgo))
+    }
+
+    /// 日時の許容差（`dateTolerance` = 1 秒）の境目：ちょうど 1 秒は同じ、それを超えたら、新しい側。
+    func test_許容差のちょうどは同じ_超えたら新しい側() {
+        XCTAssertEqual(FolderFacts.dateTolerance, 1)
+        XCTAssertNil(FolderFacts.emphasis(left: facts(10), right: facts(11)).newerDate, "ちょうど 1.0 秒差は、決めない")
+        XCTAssertEqual(FolderFacts.emphasis(left: facts(10), right: facts(11.001)).newerDate, .left, "1.001 秒差は、左が新しい")
+        XCTAssertEqual(FolderFacts.emphasis(left: facts(11.001), right: facts(10)).newerDate, .right, "逆向きも同じ")
+        XCTAssertNil(FolderFacts.emphasis(left: facts(11), right: facts(10)).newerDate, "逆向きのちょうど 1.0 秒差も、決めない")
+    }
+
+    /// コピーの向きも、同じ境目で決まる（上書きの向きなので、境目を外すと、新しい方が古い方で上書きされる）。
+    func test_コピーの向きも同じ境目() {
+        XCTAssertNil(FolderPlan.direction(status: .changed, left: facts(10), right: facts(11)))
+        XCTAssertEqual(FolderPlan.direction(status: .changed, left: facts(10), right: facts(11.001)), .leftToRight)
+    }
+
+    /// 失敗は `パス: 理由` の形で返る（画面の一覧に、そのまま出す）。
+    func test_失敗は_パス_理由_の形で返る() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mrkdiff-plan3-\(UUID().uuidString)")
+        let l = tmp.appendingPathComponent("l"), r = tmp.appendingPathComponent("r")
+        try FileManager.default.createDirectory(at: l, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: r, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let failures = FolderPlan.execute([FolderPlan.Item(path: "none.txt", direction: .leftToRight, overwrites: false)], left: l, right: r)
+        XCTAssertEqual(failures.count, 1)
+        XCTAssertTrue(failures[0].hasPrefix("none.txt: "), "パスのあとに、コロンと理由: \(failures[0])")
+        XCTAssertGreaterThan(failures[0].count, "none.txt: ".count, "理由が空でない")
+    }
+}
+
+/// MCR の枝全体レビュー（2026-11-16）の指摘：登録の巻き戻しの失敗を、捨てない。空の実行パスを、登録しない。
+final class GitConfigRollbackFailureTests: XCTestCase {
+    func test_巻き戻しも失敗したら_残っている設定を伝える() {
+        var calls: [[String]] = []
+        let result = GitConfigTool.registerMergeDetailed(executablePath: "/x/MrkDiff", current: { "vimdiff" }, check: { args in
+            calls.append(args)
+            // 3 つ目の書き込みが失敗し、そのあとの巻き戻し（セクションの削除・merge.tool の戻し）も、失敗する
+            return !(args.contains("mergetool.mrkdiff.trustExitCode") || args.contains("--remove-section") || args == ["config", "--global", "merge.tool", "vimdiff"])
+        })
+        XCTAssertEqual(result, .partiallyRegistered("mergetool.mrkdiff, merge.tool"), "残っている設定を、名前で伝える")
+    }
+
+    func test_巻き戻しが成功すれば_失敗と巻き戻し済み() {
+        let result = GitConfigTool.registerMergeDetailed(executablePath: "/x/MrkDiff", current: { nil }, check: { !$0.contains("mergetool.mrkdiff.trustExitCode") })
+        XCTAssertEqual(result, .failedAndRolledBack)
+    }
+
+    func test_実行パスが空なら_何も書かずに登録しない() {
+        var calls: [[String]] = []
+        let result = GitConfigTool.registerMergeDetailed(executablePath: "", current: { nil }, check: { calls.append($0); return true })
+        XCTAssertEqual(result, .noExecutable)
+        XCTAssertTrue(calls.isEmpty, "空のコマンドを、git の設定に書かない")
+    }
+
+    func test_パスに引用符があれば_エスケープされる() {
+        XCTAssertEqual(GitConfigTool.mergeCommandString(executablePath: "/x/My \"App\"/MrkDiff"),
+                       "\"/x/My \\\"App\\\"/MrkDiff\" --merge3 --wait \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\"")
+    }
+}

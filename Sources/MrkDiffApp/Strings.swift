@@ -336,6 +336,12 @@ enum S {
     }
     static let gitOverwriteConfirmOK  = t("置き換える", "Replace")
     static let gitRegisteredTitle     = t("登録しました", "Registered")
+    static let gitNoExecutable = t("MrkDiff の実行ファイルの場所が分からないため、登録しませんでした。アプリを /Applications に置いて、起動し直してください",
+                                   "Could not find MrkDiff's executable, so nothing was registered. Move the app to /Applications and relaunch")
+    static func gitPartialRegistration(_ leftover: String) -> String {
+        t("登録に失敗し、設定を元に戻すことにも失敗しました。次の設定が、git に残っています: \(leftover)。ターミナルで `git config --global --edit` を開いて、確かめてください",
+          "Registration failed and the rollback failed too. These settings are still in git: \(leftover). Open `git config --global --edit` in a terminal to check")
+    }
     static let gitConfigWriteFailed   = t("git の設定を書き込めませんでした（git が見つからないか、コマンドが失敗しました）",
                                           "Could not write the git configuration (git was not found, or the command failed)")
     static func gitTowerWriteFailed(_ error: Error) -> String {

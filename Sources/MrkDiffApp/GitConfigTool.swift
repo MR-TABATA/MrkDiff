@@ -41,20 +41,37 @@ enum GitConfigTool {
     static func registerMerge(executablePath: String,
                               current: () -> String? = { currentMergeTool() },
                               check: ([String]) -> Bool = { runChecked($0) }) -> Bool {
+        registerMergeDetailed(executablePath: executablePath, current: current, check: check) == .registered
+    }
+
+    /// 登録の結果。巻き戻しまで失敗したときは、**一部の設定が残っている**ので、`.partiallyRegistered` で、画面に、そう伝える。
+    enum MergeRegistration: Equatable {
+        case registered
+        case failedAndRolledBack
+        case partiallyRegistered(String)     // 巻き戻せなかった設定（残っているもの）
+        case noExecutable                    // 実行ファイルの場所が分からない（空のコマンドは、登録しない）
+    }
+
+    static func registerMergeDetailed(executablePath: String,
+                                      current: () -> String? = { currentMergeTool() },
+                                      check: ([String]) -> Bool = { runChecked($0) }) -> MergeRegistration {
+        // 空のパスのまま登録すると、git は、存在しないコマンドを呼んで失敗し、原因が分からない。登録しない。
+        guard !executablePath.isEmpty else { return .noExecutable }
         let previous = current()
         let steps = [["config", "--global", "merge.tool", toolName],
                      ["config", "--global", "mergetool.\(toolName).cmd", mergeCommandString(executablePath: executablePath)],
                      ["config", "--global", "mergetool.\(toolName).trustExitCode", "true"]]
         for step in steps where !check(step) {
-            _ = check(["config", "--global", "--remove-section", "mergetool.\(toolName)"])
-            if let previous, previous != toolName {
-                _ = check(["config", "--global", "merge.tool", previous])      // 上書きしかけた、元のツール
-            } else {
-                _ = check(["config", "--global", "--unset", "merge.tool"])
-            }
-            return false
+            // 巻き戻しの結果は、捨てない。失敗したものは、残っている設定として、呼び出し側に伝える。
+            var leftover: [String] = []
+            if !check(["config", "--global", "--remove-section", "mergetool.\(toolName)"]) { leftover.append("mergetool.\(toolName)") }
+            let restored = (previous != nil && previous != toolName)
+                ? check(["config", "--global", "merge.tool", previous!])      // 上書きしかけた、元のツール
+                : check(["config", "--global", "--unset", "merge.tool"])
+            if !restored { leftover.append("merge.tool") }
+            return leftover.isEmpty ? .failedAndRolledBack : .partiallyRegistered(leftover.joined(separator: ", "))
         }
-        return true
+        return .registered
     }
 
     /// 自分の登録を外す。**自分が登録していたときだけ** `merge.tool` を消す。
