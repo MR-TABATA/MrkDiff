@@ -28,6 +28,15 @@ public enum MrkDiffApp {
     @MainActor
     public static func main() {
         let app = NSApplication.shared
+        #if DEBUG
+        // 確認用：`MRKDIFF_APPEARANCE=dark`（または light）で、このアプリだけ、外観を決める（システムの設定は、変えない）。
+        // 起動の引数（`-AppleInterfaceStyle Dark`）では、アプリごとの外観は変わらないため。製品版には、入らない。
+        switch ProcessInfo.processInfo.environment["MRKDIFF_APPEARANCE"] {
+        case "dark": app.appearance = NSAppearance(named: .darkAqua)
+        case "light": app.appearance = NSAppearance(named: .aqua)
+        default: break
+        }
+        #endif
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.regular)
