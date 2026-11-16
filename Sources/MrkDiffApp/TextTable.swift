@@ -381,6 +381,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         v.table = tableView
         v.fullTint = nil
         v.stripe = row % 2 == 1          // 交互の縞（フォルダ比較と同じ青の濃淡）
+        v.ghostLeft = false; v.ghostRight = false
         v.edgeKind = .equal; v.edgeTop = false; v.edgeBottom = false
         if isUnified {
             let u = unifiedLines[row]
@@ -406,6 +407,8 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         } else {
             v.leftTint = Self.tint(for: r.kind, side: .left)
             v.rightTint = Self.tint(for: r.kind, side: .right)
+            v.ghostLeft = r.kind == .added       // 右にだけある行の、左は、空白
+            v.ghostRight = r.kind == .removed
             // マージで持ってきた行は、書き換えた側だけ青く塗る。
             let merged = mergedSides(r)
             if merged.left { v.leftTint = Self.Tint.merged }
@@ -586,11 +589,23 @@ final class TextRowView: OutlineRowView {
     var edgeBottom = false
     /// 奇数行＝縞（地の上に、薄い青を敷く。色の付いた行は、その上に重なる）。
     var stripe = false
+    /// その側に、行が無い（反対側にだけある行の、空白）。縞を敷かない ── 縞が透けると、空白が、まだらになる。
+    var ghostLeft = false
+    var ghostRight = false
 
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
         defer { HunkEdges.draw(in: bounds, kind: edgeKind, top: edgeTop, bottom: edgeBottom) }
-        if stripe { ListPane.Tint.stripe.withAlphaComponent(0.7).setFill(); bounds.fill() }
+        if stripe {
+            ListPane.Tint.stripe.withAlphaComponent(0.7).setFill()
+            if (ghostLeft || ghostRight), fullTint == nil, let table {
+                let end = table.rect(ofColumn: 1).maxX + table.intercellSpacing.width / 2
+                if !ghostLeft { NSRect(x: 0, y: 0, width: end, height: bounds.height).fill() }
+                if !ghostRight { NSRect(x: end, y: 0, width: bounds.width - end, height: bounds.height).fill() }
+            } else {
+                bounds.fill()
+            }
+        }
         if let fullTint {
             fullTint.setFill()
             bounds.fill()

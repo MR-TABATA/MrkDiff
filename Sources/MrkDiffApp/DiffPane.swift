@@ -37,7 +37,10 @@ extension NSTableView {
         guard let scrollView = enclosingScrollView else { scrollRowToVisible(row); return }
         let rowRect = rect(ofRow: row)
         let visibleHeight = scrollView.contentView.bounds.height
-        let y = max(0, rowRect.midY - visibleHeight / 2)
+        var y = max(0, rowRect.midY - visibleHeight / 2)
+        // 行の境目に合わせる。中途半端な位置だと、先頭の行が、半分切れて見える。
+        let top = self.row(at: NSPoint(x: 0, y: y))
+        if y > 0, top >= 0 { y = rect(ofRow: top).minY }
         scrollView.contentView.scroll(to: NSPoint(x: scrollView.contentView.bounds.origin.x, y: y))
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }

@@ -753,7 +753,7 @@ final class LineBandTextView: NSTextView {
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         // 奇数行＝縞（フォルダ比較と同じ青の濃淡）。色の付いた行は、その上に重なる。
-        for (i, r) in paragraphs(in: rect) where i % 2 == 1 {
+        for (i, r) in paragraphs(in: rect) where i % 2 == 1 && !(ghosts.indices.contains(i) && ghosts[i]) {   // 空白の行には、縞を敷かない（まだらになる）
             ListPane.Tint.stripe.withAlphaComponent(0.7).setFill()
             NSRect(x: 0, y: r.minY, width: bounds.width, height: r.height).fill()
         }
@@ -791,7 +791,7 @@ final class LineNumberView: NSView {
         guard let tv = source else { return }
         let attrs: [NSAttributedString.Key: Any] = [.font: Settings.font(weight: .regular), .foregroundColor: Settings.dimText]
         for (i, r) in tv.paragraphs(in: tv.visibleRect) where labels.indices.contains(i) {
-            if i % 2 == 1 {
+            if i % 2 == 1, !labels[i].isEmpty {   // 番号の無い行（空白）には、縞を敷かない
                 let top = convert(NSPoint(x: 0, y: r.minY), from: tv).y
                 ListPane.Tint.stripe.withAlphaComponent(0.7).setFill()
                 NSRect(x: 0, y: top, width: bounds.width, height: r.height).fill()

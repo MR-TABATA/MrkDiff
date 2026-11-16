@@ -260,7 +260,7 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     private func refreshApplyBar() {
         let n = plannedItems().count
         // 何も選んでいないときは、案内だけ。選んだら、件数入りの目立つボタンを出す。
-        applyLabel.stringValue = S.t("真ん中の矢印を押して、写す行を選んでください", "Click the middle arrows to choose rows to copy")
+        applyLabel.stringValue = S.t("真ん中の矢印を押して、適用する行を選んでください", "Click the middle arrows to choose rows to apply")
         applyLabel.isHidden = n > 0
         applyButton.isHidden = n == 0
         applyButton.title = S.t("\(n) 件を適用…", "Apply \(n) item(s)…")
@@ -552,11 +552,11 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         if r.isDirectory || r.status == .identical { return nil }
         switch direction {
         case .leftToRight?:
-            return checked ? S.t("写す対象です（左 → 右）。押すと外します", "Selected (left → right). Click to deselect")
-                           : S.t("押すと、左 → 右へ写す対象に入れます", "Click to copy left → right")
+            return checked ? S.t("適用する対象です（左 → 右）。押すと外します", "Selected (left → right). Click to deselect")
+                           : S.t("押すと、左 → 右へ適用する対象に入れます", "Click to apply left → right")
         case .rightToLeft?:
-            return checked ? S.t("写す対象です（右 → 左）。押すと外します", "Selected (right → left). Click to deselect")
-                           : S.t("押すと、右 → 左へ写す対象に入れます", "Click to copy right → left")
+            return checked ? S.t("適用する対象です（右 → 左）。押すと外します", "Selected (right → left). Click to deselect")
+                           : S.t("押すと、右 → 左へ適用する対象に入れます", "Click to apply right → left")
         case nil:
             return r.status == .changed
                 ? S.t("更新日時が同じ（または不明）なので、向きを決められません。ファイルを開いて確かめてください（ダブルクリック）",
