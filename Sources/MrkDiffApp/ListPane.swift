@@ -522,12 +522,12 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
         case .gutter:
             // 真ん中の矢印が、そのままチェックボックス。未チェック＝灰色の小さな三角、チェック済み＝アクセント色の大きな三角。
             let d = direction(for: r)
-            if let name = Self.gutterSymbol(status: r.status, direction: d, isDirectory: r.isDirectory) {
-                let on = d != nil && checked.contains(r.path)
-                // 未チェックは、ごく薄く（背景に溶けるほど）。チェック済みは、濃く大きく。対比で、選んだものを際立たせる。
-                symbol = GridCellView.symbolImage(name, pointSize: on ? 15 : 10, weight: on ? .heavy : .regular,
+            let on = d != nil && checked.contains(r.path)
+            // 未チェックは輪郭だけの三角（▷。空のチェックボックスと同じ理屈で、押せると分かる）、チェック済みは塗りつぶし（▶）。
+            if let name = Self.gutterSymbol(status: r.status, direction: d, isDirectory: r.isDirectory, checked: on) {
+                symbol = GridCellView.symbolImage(name, pointSize: on ? 15 : 12, weight: on ? .heavy : .regular,
                                                   color: on ? .controlAccentColor
-                                                            : NSColor.secondaryLabelColor.withAlphaComponent(d == nil ? 0.18 : 0.28))
+                                                            : NSColor.secondaryLabelColor.withAlphaComponent(d == nil ? 0.3 : 0.6))
             }
         case .padL:
             tint = tints.left            // 余白の列にも、その側の色を通す（色の帯が、端から始まる）
@@ -564,12 +564,13 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
     }
 
     /// 真ん中の記号。**向きが決まるなら、実際の向きの三角**（押すと、その向きで写す対象に入る）。
+    /// 未チェックは輪郭だけ（▷）、チェック済みは塗りつぶし（▶）。
     /// 違うのに向きが決まらない（日時が同じ・不明）ものは、押せない薄い左右の矢印。同じものとディレクトリは、何も出さない。
-    static func gutterSymbol(status: TreeDiff.Status, direction: FolderPlan.Direction?, isDirectory: Bool) -> String? {
+    static func gutterSymbol(status: TreeDiff.Status, direction: FolderPlan.Direction?, isDirectory: Bool, checked: Bool = false) -> String? {
         if isDirectory || status == .identical { return nil }
         switch direction {
-        case .leftToRight?: return "arrowtriangle.right.fill"
-        case .rightToLeft?: return "arrowtriangle.left.fill"
+        case .leftToRight?: return checked ? "arrowtriangle.right.fill" : "arrowtriangle.right"
+        case .rightToLeft?: return checked ? "arrowtriangle.left.fill" : "arrowtriangle.left"
         case nil: return status == .changed ? "arrow.left.arrow.right" : nil
         }
     }
