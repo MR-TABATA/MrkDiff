@@ -287,9 +287,10 @@ final class CSVPane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDeleg
         let text = cells.flatMap { c < $0.count ? $0[c] : nil } ?? ""
         let (top, bottom) = edge(row: row)
         cell.configure(text: text, tint: tint(r, cell: c, present: cells != nil, isLeft: isLeft),
-                       emphasized: r.kind == .changed && r.changedCells.contains(c), changedRow: r.kind == .changed,
-                       kind: r.kind, top: top, bottom: bottom,
-                       stripe: row % 2 == 1 && cells != nil ? ListPane.Tint.stripe.withAlphaComponent(0.7) : nil)   // 交互の縞（フォルダ比較と同じ）。その側に行が無い（空白）なら敷かない
+                       emphasized: r.kind == .changed && r.changedCells.contains(c),
+                       row: (r.kind, r.kind == .changed), edges: (top, bottom))
+        // 交互の縞（フォルダ比較と同じ）。その側に行が無い（空白）なら敷かない。
+        cell.stripe = row % 2 == 1 && cells != nil ? ListPane.Tint.stripe.withAlphaComponent(0.7) : nil
         return cell
     }
 
@@ -399,7 +400,7 @@ final class GridCellView: NSView {
     private var showsSeparator = true
     private var selectionFill: NSColor?
     /// 行の縞（1 行おきの、ごく淡い地）。状態の色は、その上に重ねる。
-    private var stripe: NSColor?
+    var stripe: NSColor?
 
     override var isFlipped: Bool { true }
 
@@ -422,14 +423,15 @@ final class GridCellView: NSView {
         needsDisplay = true
     }
 
-    func configure(text: String, tint: NSColor?, emphasized: Bool, changedRow: Bool,
-                   kind: TextRows.Kind, top: Bool, bottom: Bool, stripe: NSColor? = nil) {
-        self.text = text; self.tint = tint; self.emphasized = emphasized; self.changedRow = changedRow
-        self.kind = kind; self.top = top; self.bottom = bottom
+    /// 表の 1 マス（CSV）。縞の色 `stripe` は、`configure` のあとに、必要なら設定する（引数を増やさない）。
+    func configure(text: String, tint: NSColor?, emphasized: Bool, row: (kind: TextRows.Kind, changed: Bool),
+                   edges: (top: Bool, bottom: Bool)) {
+        self.text = text; self.tint = tint; self.emphasized = emphasized; self.changedRow = row.changed
+        self.kind = row.kind; self.top = edges.top; self.bottom = edges.bottom
         self.edgeColor = nil; self.rightAligned = false; self.dim = false; self.emphasized3 = false
         self.textLeading = 6; self.textColorOverride = nil; self.thinEmphasis = false; self.small = false
         self.systemText = false; self.icon = nil; self.disclosure = nil; self.symbol = nil
-        self.showsSeparator = true; self.selectionFill = nil; self.stripe = stripe
+        self.showsSeparator = true; self.selectionFill = nil; self.stripe = nil
         needsDisplay = true
     }
 
@@ -440,20 +442,35 @@ final class GridCellView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if let stripe { stripe.setFill(); bounds.fill() }
-        if let tint { tint.setFill(); bounds.fill() }
-        if let selectionFill { selectionFill.setFill(); bounds.fill() }
-        let font = small ? NSFont.systemFont(ofSize: max(10, Settings.fontSize - 2), weight: emphasized ? .bold : .regular)
-                 : systemText ? NSFont.systemFont(ofSize: Settings.fontSize, weight: emphasized ? .semibold : .regular)
-                 : Settings.font(weight: emphasized ? .bold : .regular)
+        drawBackground()
+        drawContent()
+        if showsSeparator {
+            NSColor.separatorColor.withAlphaComponent(0.35).setFill()
+            NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
+        }
+        drawEdges()
+    }
+
+    /// 地：縞 → 状態の色 → 選択の塗り、の順に重ねる。
+    private func drawBackground() {
+        for fill in [stripe, tint, selectionFill] { if let fill { fill.setFill(); bounds.fill() } }
+    }
+
+    private var textFont: NSFont {
+        if small { return NSFont.systemFont(ofSize: max(10, Settings.fontSize - 2), weight: emphasized ? .bold : .regular) }
+        if systemText { return NSFont.systemFont(ofSize: Settings.fontSize, weight: emphasized ? .semibold : .regular) }
+        return Settings.font(weight: emphasized ? .bold : .regular)
+    }
+
+    /// [開閉の印][アイコン][名前]、と、真ん中の記号。
+    private func drawContent() {
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         style.alignment = rightAligned ? .right : .left
         let color = textColorOverride ?? (dim ? Settings.dimText : (changedRow ? TextTable.Tint.changedText : Settings.text))
         let s = NSAttributedString(string: text.replacingOccurrences(of: "\n", with: "⏎").replacingOccurrences(of: "\t", with: "→"),
-                                   attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
+                                   attributes: [.font: textFont, .foregroundColor: color, .paragraphStyle: style])
         let h = s.size().height
-        // [開閉の印][アイコン][名前]
         var x = textLeading
         if let disclosure {
             let img = Self.symbolImage(disclosure ? "chevron.down" : "chevron.right", pointSize: 9, weight: .bold, color: .secondaryLabelColor)
@@ -469,19 +486,19 @@ final class GridCellView: NSView {
             let side: CGFloat = 12
             symbol.draw(in: NSRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side))
         }
-        if showsSeparator {
-            NSColor.separatorColor.withAlphaComponent(0.35).setFill()
-            NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
-        }
-        // 上下の色の線は、いま見ている塊（`emphasized3`）にだけ引く。ほかの塊には、引かない（色の帯だけ。線は、うるさい）。
-        if let edgeColor, emphasized3 || HunkEdges.isEnabled {
-            let t = emphasized3 && !thinEmphasis ? HunkEdges.thickness + 2 : HunkEdges.thickness
-            (emphasized3 ? NSColor.controlAccentColor : edgeColor).setFill()
-            if top { NSRect(x: 0, y: 0, width: bounds.width, height: t).fill() }
-            if bottom { NSRect(x: 0, y: bounds.height - t, width: bounds.width, height: t).fill() }
-        } else if edgeColor == nil {
+    }
+
+    /// 上下の色の線は、いま見ている塊（`emphasized3`）にだけ引く。ほかの塊には、引かない（色の帯だけ。線は、うるさい）。
+    private func drawEdges() {
+        guard let edgeColor else {
             HunkEdges.draw(in: bounds, kind: kind, top: top, bottom: bottom)
+            return
         }
+        guard emphasized3 || HunkEdges.isEnabled else { return }
+        let t = emphasized3 && !thinEmphasis ? HunkEdges.thickness + 2 : HunkEdges.thickness
+        (emphasized3 ? NSColor.controlAccentColor : edgeColor).setFill()
+        if top { NSRect(x: 0, y: 0, width: bounds.width, height: t).fill() }
+        if bottom { NSRect(x: 0, y: bounds.height - t, width: bounds.width, height: t).fill() }
     }
 }
 
