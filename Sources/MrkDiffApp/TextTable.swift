@@ -451,27 +451,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
               row >= 0, row < visualRowCount else { return nil }
         let cell = tableView.makeLabelCell(tableColumn.identifier, font: font)
         cell.font = font
-        if isUnified {
-            let u = unifiedLines[row]
-            let r = rows.rows[u.row]
-            if let hidden = r.collapsedCount {
-                cell.attributedStringValue = column == .textB ? collapsedLabel(hidden) : NSAttributedString(string: "")
-                return cell
-            }
-            // 変わった行は 2 行に開いてある。行番号は文字を取る側のものだけ。
-            let hasLeft = u.side != .right, hasRight = u.side != .left
-            let (l, rr) = rows.inlineRanges(r)
-            switch column {
-            case .numA: cell.attributedStringValue = number(hasLeft ? r.left : nil)
-            case .numB: cell.attributedStringValue = number(hasRight ? r.right : nil)
-            case .textA, .gutter: cell.attributedStringValue = NSAttributedString(string: "")
-            case .textB:
-                cell.attributedStringValue = u.side == .left
-                    ? line(rows.leftText(r), ranges: l, mark: Tint.inlineRemoved)
-                    : line(rows.rightText(r), ranges: rr, mark: Tint.inlineAdded)
-            }
-            return cell
-        }
+        if isUnified { return unifiedCell(cell, column: column, row: row) }
         let r = rows.rows[row]
         if let hidden = r.collapsedCount {
             // 畳んだ行の中身は要らない（どれも同じ）。文言は左の列だけに出す。
@@ -488,6 +468,29 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         case .textB:
             let (_, rr) = rows.inlineRanges(r)
             cell.attributedStringValue = line(rows.rightText(r), ranges: rr, changed: r.kind == .changed)
+        }
+        return cell
+    }
+
+    /// 統合表示（1 列）の 1 マス。
+    private func unifiedCell(_ cell: NSTextField, column: Column, row: Int) -> NSView {
+        let u = unifiedLines[row]
+        let r = rows.rows[u.row]
+        if let hidden = r.collapsedCount {
+            cell.attributedStringValue = column == .textB ? collapsedLabel(hidden) : NSAttributedString(string: "")
+            return cell
+        }
+        // 変わった行は 2 行に開いてある。行番号は文字を取る側のものだけ。
+        let hasLeft = u.side != .right, hasRight = u.side != .left
+        let (l, rr) = rows.inlineRanges(r)
+        switch column {
+        case .numA: cell.attributedStringValue = number(hasLeft ? r.left : nil)
+        case .numB: cell.attributedStringValue = number(hasRight ? r.right : nil)
+        case .textA, .gutter: cell.attributedStringValue = NSAttributedString(string: "")
+        case .textB:
+            cell.attributedStringValue = u.side == .left
+                ? line(rows.leftText(r), ranges: l, mark: Tint.inlineRemoved)
+                : line(rows.rightText(r), ranges: rr, mark: Tint.inlineAdded)
         }
         return cell
     }
