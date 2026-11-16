@@ -284,7 +284,8 @@ final class CSVPane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDeleg
         let (top, bottom) = edge(row: row)
         cell.configure(text: text, tint: tint(r, cell: c, present: cells != nil, isLeft: isLeft),
                        emphasized: r.kind == .changed && r.changedCells.contains(c), changedRow: r.kind == .changed,
-                       kind: r.kind, top: top, bottom: bottom)
+                       kind: r.kind, top: top, bottom: bottom,
+                       stripe: row % 2 == 1 ? ListPane.Tint.stripe.withAlphaComponent(0.7) : nil)   // 交互の縞（フォルダ比較と同じ）
         return cell
     }
 
@@ -418,13 +419,13 @@ final class GridCellView: NSView {
     }
 
     func configure(text: String, tint: NSColor?, emphasized: Bool, changedRow: Bool,
-                   kind: TextRows.Kind, top: Bool, bottom: Bool) {
+                   kind: TextRows.Kind, top: Bool, bottom: Bool, stripe: NSColor? = nil) {
         self.text = text; self.tint = tint; self.emphasized = emphasized; self.changedRow = changedRow
         self.kind = kind; self.top = top; self.bottom = bottom
         self.edgeColor = nil; self.rightAligned = false; self.dim = false; self.emphasized3 = false
         self.textLeading = 6; self.textColorOverride = nil; self.thinEmphasis = false; self.small = false
         self.systemText = false; self.icon = nil; self.disclosure = nil; self.symbol = nil
-        self.showsSeparator = true; self.selectionFill = nil; self.stripe = nil
+        self.showsSeparator = true; self.selectionFill = nil; self.stripe = stripe
         needsDisplay = true
     }
 
@@ -492,8 +493,10 @@ final class GridNumberView: NSView {
         let font = Settings.font(weight: .regular)
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Settings.dimText]
         let range = table.rows(in: table.visibleRect)
-        for row in range.location..<(range.location + range.length) where labels.indices.contains(row) && !labels[row].isEmpty {
+        for row in range.location..<(range.location + range.length) where labels.indices.contains(row) {
             let r = convert(table.rect(ofRow: row), from: table)
+            if row % 2 == 1 { ListPane.Tint.stripe.withAlphaComponent(0.7).setFill(); NSRect(x: 0, y: r.minY, width: bounds.width, height: r.height).fill() }
+            if labels[row].isEmpty { continue }
             let s = NSAttributedString(string: labels[row], attributes: attrs)
             let size = s.size()
             s.draw(at: NSPoint(x: bounds.width - 8 - size.width, y: r.midY - size.height / 2))
