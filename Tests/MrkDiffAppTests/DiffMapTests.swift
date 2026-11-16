@@ -86,7 +86,7 @@ final class DiffMapAlignTests: XCTestCase {
         let m = map()
         var aligned: [Range<Int>] = []
         m.onAlign = { rows, _ in aligned.append(rows) }
-        m.jumpForTesting(y: 600 + 12)   // 1 行の帯（600pt〜610pt）の少し外
+        m.jumpForTesting(y: 600 + 16)   // 1 行の帯（600pt〜610pt）の少し外（余裕 8pt 以内）
         m.jumpForTesting(y: 600 - 2)
         XCTAssertEqual(aligned, [60..<61, 60..<61])
     }

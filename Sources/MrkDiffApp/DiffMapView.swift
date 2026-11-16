@@ -20,7 +20,10 @@ final class DiffMapView: NSView {
         let kind: Kind
     }
 
-    static let width: CGFloat = 8   // 細く（横長は、きれいでない）。帯と位置の印は、この全幅
+    /// 地図の領域の幅（押せる範囲）。帯と位置の印は、真ん中の `drawnWidth` だけに描く（両脇の余白も、押せる）。
+    static let width: CGFloat = 14
+    /// 帯と位置の印の見た目の幅（細く。横長は、きれいでない）。
+    static let drawnWidth: CGFloat = 8
 
     var spans: [Span] = [] { didSet { if oldValue != spans { needsDisplay = true } } }
     /// 表の行の総数（地図の縦の長さに当たる）。
@@ -42,6 +45,9 @@ final class DiffMapView: NSView {
     private var mapHeight: CGFloat { bounds.height * min(max(contentFraction, 0.02), 1) }
 
     override var isFlipped: Bool { true }
+
+    /// 押せる印（指の形のカーソル）。
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
     override var intrinsicContentSize: NSSize { NSSize(width: Self.width, height: NSView.noIntrinsicMetric) }
 
     override init(frame frameRect: NSRect) {
@@ -121,12 +127,11 @@ final class DiffMapView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor.controlBackgroundColor.setFill()
         bounds.fill()
-        NSColor.separatorColor.setFill()
-        NSRect(x: 0, y: 0, width: 1, height: bounds.height).fill()   // 地図の左の細い線（ペインとの境）
         let h = mapHeight
         guard totalRows > 0, h > 0 else { return }
-        // 帯は、地図の全幅（左の細い線の右から端まで）。見えている範囲の印と、幅をそろえる。
-        let inner = NSRect(x: 1, y: 0, width: max(2, bounds.width - 1), height: h)
+        // 帯と位置の印は、同じ幅（真ん中の `drawnWidth`）。両脇の余白は、描かないが、押せる。
+        let drawn = min(Self.drawnWidth, bounds.width)
+        let inner = NSRect(x: (bounds.width - drawn) / 2, y: 0, width: drawn, height: h)
         // いま選んでいる違いは、枠で囲まず、色の濃さで示す（ほかは、少し薄く）。
         for (i, span) in spans.enumerated() {
             let band = Geometry.band(for: span, totalRows: totalRows, height: h)
@@ -182,7 +187,7 @@ final class DiffMapView: NSView {
         }
     }
 
-    private static let hitSlop: CGFloat = 3
+    private static let hitSlop: CGFloat = 8
 
     /// 帯の中心の高さ。
     private func bandCenter(_ s: Span) -> CGFloat {
