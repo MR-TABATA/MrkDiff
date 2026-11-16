@@ -189,6 +189,40 @@ final class Merge3Pane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDe
     }
 
     private func layout() {
+        buildResultBar()
+        let bar = resultBar
+        let divider = NSBox()
+        divider.boxType = .separator
+        for v in [tableScroll, bar, numbers, resultScroll, divider] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            tableScroll.topAnchor.constraint(equalTo: container.topAnchor),
+            tableScroll.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            tableScroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            divider.topAnchor.constraint(equalTo: tableScroll.bottomAnchor),
+            divider.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            bar.topAnchor.constraint(equalTo: divider.bottomAnchor),
+            bar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            bar.heightAnchor.constraint(equalToConstant: 30),
+            numbers.topAnchor.constraint(equalTo: bar.bottomAnchor),
+            numbers.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            numbers.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            numbers.widthAnchor.constraint(equalToConstant: LineNumberView.width),
+            resultScroll.topAnchor.constraint(equalTo: bar.bottomAnchor),
+            resultScroll.leadingAnchor.constraint(equalTo: numbers.trailingAnchor),
+            resultScroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            resultScroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            // 結果は、下の約 4 割（上の 3 画面を広く）。
+            resultScroll.heightAnchor.constraint(equalTo: container.heightAnchor, multiplier: 0.36),
+        ])
+    }
+
+    /// 結果の帯：題・件数・「自分／相手／両方／元」のボタン。
+    private func buildResultBar() {
         let bar = resultBar
         let title = NSTextField(labelWithString: S.t("結果", "Result"))
         title.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -219,34 +253,6 @@ final class Merge3Pane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDe
             stack.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 8),
             stack.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -8),
             stack.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
-        ])
-        let divider = NSBox()
-        divider.boxType = .separator
-        for v in [tableScroll, bar, numbers, resultScroll, divider] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(v)
-        }
-        NSLayoutConstraint.activate([
-            tableScroll.topAnchor.constraint(equalTo: container.topAnchor),
-            tableScroll.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            tableScroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            divider.topAnchor.constraint(equalTo: tableScroll.bottomAnchor),
-            divider.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            divider.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            bar.topAnchor.constraint(equalTo: divider.bottomAnchor),
-            bar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            bar.heightAnchor.constraint(equalToConstant: 30),
-            numbers.topAnchor.constraint(equalTo: bar.bottomAnchor),
-            numbers.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            numbers.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            numbers.widthAnchor.constraint(equalToConstant: LineNumberView.width),
-            resultScroll.topAnchor.constraint(equalTo: bar.bottomAnchor),
-            resultScroll.leadingAnchor.constraint(equalTo: numbers.trailingAnchor),
-            resultScroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            resultScroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            // 結果は、下の約 4 割（上の 3 画面を広く）。
-            resultScroll.heightAnchor.constraint(equalTo: container.heightAnchor, multiplier: 0.36),
         ])
     }
 
