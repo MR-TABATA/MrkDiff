@@ -48,3 +48,46 @@ final class DiffMapTests: XCTestCase {
         ])
     }
 }
+
+/// 帯を押すと、押した高さに、その違いを持ってくる。帯でない所は、いままでどおり、その位置へ移る。
+@MainActor
+final class DiffMapAlignTests: XCTestCase {
+    private func map() -> DiffMapView {
+        let m = DiffMapView(frame: NSRect(x: 0, y: 0, width: 16, height: 1000))
+        m.totalRows = 100
+        m.spans = [DiffMapView.Span(start: 10, end: 14, kind: .removed), DiffMapView.Span(start: 60, end: 61, kind: .added)]
+        return m
+    }
+
+    func testPressingABandAlignsThatHunkAtThePressedHeight() {
+        let m = map()
+        var aligned: [(Range<Int>, CGFloat)] = []
+        var jumped: [Int] = []
+        m.onAlign = { aligned.append(($0, $1)) }
+        m.onJump = { jumped.append($0) }
+        m.jumpForTesting(y: 110)    // 10〜13 行目 = 100pt〜140pt の帯の中（帯の上のほうを押す）
+        XCTAssertEqual(aligned.map(\.0), [10..<14], "その違いの行の範囲")
+        XCTAssertEqual(aligned.map(\.1), [120], "帯の中心の高さ（押した高さでなく）。本文の違いの中心を、ここへ合わせる")
+        XCTAssertTrue(jumped.isEmpty)
+    }
+
+    func testPressingOutsideABandJumpsToThatPosition() {
+        let m = map()
+        var aligned = 0
+        var jumped: [Int] = []
+        m.onAlign = { _, _ in aligned += 1 }
+        m.onJump = { jumped.append($0) }
+        m.jumpForTesting(y: 400)
+        XCTAssertEqual(aligned, 0)
+        XCTAssertEqual(jumped, [40])
+    }
+
+    func testAThinBandCanStillBePressedWithASmallMargin() {
+        let m = map()
+        var aligned: [Range<Int>] = []
+        m.onAlign = { rows, _ in aligned.append(rows) }
+        m.jumpForTesting(y: 600 + 12)   // 1 行の帯（600pt〜610pt）の少し外
+        m.jumpForTesting(y: 600 - 2)
+        XCTAssertEqual(aligned, [60..<61, 60..<61])
+    }
+}

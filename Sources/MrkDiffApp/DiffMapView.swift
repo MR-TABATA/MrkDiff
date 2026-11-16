@@ -31,6 +31,11 @@ final class DiffMapView: NSView {
     var currentSpan: Int? { didSet { if oldValue != currentSpan { needsDisplay = true } } }
     /// 帯のクリック・ドラッグで、その位置の表の行へ移したいとき。
     var onJump: ((Int) -> Void)?
+    /// 帯（違い）を押したとき（その違いの表の行の範囲、本文の違いの**中心**を置きたい、地図の上端からの高さ）。
+    /// 押した帯の中心の高さに、本文のその違いの中心が来るように動かす ── 押した色と、本文の色が、同じ高さで並ぶ。
+    var onAlign: ((Range<Int>, CGFloat) -> Void)?
+    /// いま押している帯と、押した高さ・帯の中心の高さ（ドラッグしている間、動いたぶんだけ、中心をずらし続ける）。
+    private var anchor: (span: Span, pressY: CGFloat, centerY: CGFloat)?
     /// 文書が、見える高さの何割を占めるか（1＝見える高さより長い。短いときは、その割合）。
     /// 短い文書は、地図の上のほうだけを使う ── 本文の行の位置と、帯の位置が、そろう（全高に引き伸ばすと、ずれて見える）。
     var contentFraction: CGFloat = 1 { didSet { if oldValue != contentFraction { needsDisplay = true } } }
@@ -148,17 +153,49 @@ final class DiffMapView: NSView {
 
     // MARK: - クリック・ドラッグで移る
 
-    override func mouseDown(with event: NSEvent) { jump(to: event) }
-    override func mouseDragged(with event: NSEvent) { jump(to: event) }
-
-    private func jump(to event: NSEvent) {
+    override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        onJump?(Geometry.row(forY: p.y, totalRows: totalRows, height: mapHeight))
+        anchor = onAlign == nil ? nil : span(atY: p.y).map { ($0, p.y, bandCenter($0)) }
+        move(toY: p.y)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        move(toY: convert(event.locationInWindow, from: nil).y)
+    }
+
+    override func mouseUp(with event: NSEvent) { anchor = nil }
+
+    private func move(toY y: CGFloat) {
+        if let anchor {
+            onAlign?(anchor.span.start..<anchor.span.end, min(max(anchor.centerY + (y - anchor.pressY), 0), bounds.height))
+        } else {
+            onJump?(Geometry.row(forY: y, totalRows: totalRows, height: mapHeight))
+        }
+    }
+
+    /// 高さ `y` にある帯（違い）。細い帯でも押せるよう、上下に少し余裕を持たせる。
+    func span(atY y: CGFloat) -> Span? {
+        guard totalRows > 0 else { return nil }
+        let h = mapHeight
+        return spans.first { s in
+            let band = Geometry.band(for: s, totalRows: totalRows, height: h)
+            return y >= band.y - Self.hitSlop && y <= band.y + band.height + Self.hitSlop
+        }
+    }
+
+    private static let hitSlop: CGFloat = 3
+
+    /// 帯の中心の高さ。
+    private func bandCenter(_ s: Span) -> CGFloat {
+        let band = Geometry.band(for: s, totalRows: totalRows, height: mapHeight)
+        return band.y + band.height / 2
     }
 
     // 試験用の読み口。
     var spanCountForTesting: Int { spans.count }
     func jumpForTesting(y: CGFloat) {
-        onJump?(Geometry.row(forY: y, totalRows: totalRows, height: mapHeight))
+        anchor = onAlign == nil ? nil : span(atY: y).map { ($0, y, bandCenter($0)) }
+        move(toY: y)
+        anchor = nil
     }
 }

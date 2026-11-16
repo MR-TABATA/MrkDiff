@@ -182,6 +182,7 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
         spine.source = leftText
         spine.onToggle = { [weak self] index, target in self?.toggleCheck(hunk: index, target: target) }
         map.onJump = { [weak self] row in self?.scrollTo(row: row, centered: true) }
+        map.onAlign = { [weak self] rows, y in self?.scrollTo(rows: rows, centerAtY: y) }
         for (clip, other) in [(leftScroll.contentView, rightScroll.contentView), (rightScroll.contentView, leftScroll.contentView)] {
             NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.scrolled(from: clip, to: other) }
@@ -637,6 +638,18 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
     }
 
     /// 表示の `row` 行目へ。`centered` なら、画面の真ん中に。
+    /// 行の範囲 `span` の中心が、本文の領域の上端から `y` の高さに来るように動かす（地図の帯を押したとき）。
+    private func scrollTo(rows span: Range<Int>, centerAtY y: CGFloat) {
+        guard rows.rowCount > 0 else { return }
+        let first = min(max(span.lowerBound, 0), rows.rowCount - 1)
+        let last = min(max(span.upperBound - 1, first), rows.rowCount - 1)
+        guard let top = rightText.rect(ofParagraph: first), let bottom = rightText.rect(ofParagraph: last) else { return }
+        let clip = rightScroll.contentView
+        let target = NSRect(x: clip.bounds.origin.x, y: (top.minY + bottom.maxY) / 2 - y, width: clip.bounds.width, height: clip.bounds.height)
+        clip.scroll(to: clip.constrainBoundsRect(target).origin)
+        rightScroll.reflectScrolledClipView(clip)
+    }
+
     private func scrollTo(row: Int, centered: Bool) {
         guard rows.rowCount > 0, let rect = rightText.rect(ofParagraph: min(max(row, 0), rows.rowCount - 1)) else { return }
         let clip = rightScroll.contentView

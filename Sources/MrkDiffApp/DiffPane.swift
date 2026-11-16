@@ -42,6 +42,19 @@ extension NSTableView {
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
+    /// 行の範囲 `rows` の**中心**が、本文の領域の上端から `y` の高さに来るように動かす（動かせる範囲に収める）。
+    /// 地図の帯を押したとき、押した帯の中心の高さに、本文のその違いの中心を持ってくるために使う。
+    func scrollRows(_ rows: Range<Int>, toContentY y: CGFloat) {
+        guard let scrollView = enclosingScrollView, numberOfRows > 0 else { return }
+        let first = min(max(rows.lowerBound, 0), numberOfRows - 1)
+        let last = min(max(rows.upperBound - 1, first), numberOfRows - 1)
+        let center = (rect(ofRow: first).minY + rect(ofRow: last).maxY) / 2
+        let clip = scrollView.contentView
+        let target = NSRect(x: clip.bounds.origin.x, y: center - y - clip.contentInsets.top, width: clip.bounds.width, height: clip.bounds.height)
+        clip.scroll(to: clip.constrainBoundsRect(target).origin)
+        scrollView.reflectScrolledClipView(clip)
+    }
+
     /// 見えている一番上の行（選択が無いときの起点）。
     var topVisibleRow: Int {
         guard let scrollView = enclosingScrollView else { return 0 }
