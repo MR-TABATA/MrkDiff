@@ -154,7 +154,7 @@ LP（`../MrDiff` の `docs/index.*.html` の `#hex` 節）と `LicenseConfig.shi
 直っていることを実チェックアウトで確認した上で LP の Hex 節を main へ統合済み。
 
 14 日間無料で試す DMG:
-https://github.com/MR-TABATA/MrkAppRelease/releases/download/mrkdiff-v1.6.0/MrkDiff-1.6.0.dmg
+https://github.com/MR-TABATA/MrkAppRelease/releases/download/mrkdiff-v1.7.0/MrkDiff-1.7.0.dmg
 
 ## 未決
 
