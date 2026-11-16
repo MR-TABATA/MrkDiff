@@ -78,8 +78,8 @@ final class GitIntegrationTests: XCTestCase {
         XCTAssertEqual(decoded[0]["SupportsMergeTool"] as? Bool, false)
     }
 
-    func testDecodeThrowsWhenTopLevelIsNotAnArray() {
-        let data = try! PropertyListSerialization.data(fromPropertyList: ["not": "an array"], format: .xml, options: 0)
+    func testDecodeThrowsWhenTopLevelIsNotAnArray() throws {
+        let data = try PropertyListSerialization.data(fromPropertyList: ["not": "an array"], format: .xml, options: 0)
         XCTAssertThrowsError(try TowerCompareTools.decode(data))
     }
 
@@ -153,5 +153,45 @@ final class GitIntegrationTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+}
+
+// MARK: - mergetool（3-way マージ）
+
+final class GitMergeToolTests: XCTestCase {
+
+    func testMergeCommandQuotesThePathAndPassesFourFilesInGitOrder() {
+        XCTAssertEqual(
+            GitConfigTool.mergeCommandString(executablePath: "/Applications/My Tools/MrkDiff.app/Contents/MacOS/MrkDiff"),
+            "\"/Applications/My Tools/MrkDiff.app/Contents/MacOS/MrkDiff\" --merge3 --wait \"$LOCAL\" \"$BASE\" \"$REMOTE\" \"$MERGED\""
+        )
+    }
+
+    /// 登録・解除が、利用者の本物の git 設定に触れない形で動くこと（GIT_CONFIG_GLOBAL を使い捨てのファイルへ向ける）。
+    func testRegisterAndUnregisterMergeToolOnlyTouchOurOwnEntries() throws {
+        guard GitClientDetector.gitCandidatePaths.contains(where: { FileManager.default.fileExists(atPath: $0) }) else {
+            throw XCTSkip("この環境に git が見つからない")
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mrkdiff-gitcfg-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let cfg = dir.appendingPathComponent("gitconfig")
+        defer { unsetenv("GIT_CONFIG_GLOBAL"); try? FileManager.default.removeItem(at: dir) }
+        setenv("GIT_CONFIG_GLOBAL", cfg.path, 1)
+
+        XCTAssertNil(GitConfigTool.currentMergeTool())
+        XCTAssertTrue(GitConfigTool.registerMerge(executablePath: "/x/MrkDiff"))
+        XCTAssertEqual(GitConfigTool.currentMergeTool(), "mrkdiff")
+        let text = try String(contentsOf: cfg, encoding: .utf8)
+        XCTAssertTrue(text.contains("trustExitCode = true"), text)
+        XCTAssertTrue(text.contains("--merge3 --wait"), text)
+
+        GitConfigTool.unregisterMerge()
+        XCTAssertNil(GitConfigTool.currentMergeTool())
+        XCTAssertFalse(try String(contentsOf: cfg, encoding: .utf8).contains("mergetool"))
+
+        // 他のツールが登録されていれば、解除しても、それを消さない。
+        try "[merge]\n\ttool = kdiff3\n".write(to: cfg, atomically: true, encoding: .utf8)
+        GitConfigTool.unregisterMerge()
+        XCTAssertEqual(GitConfigTool.currentMergeTool(), "kdiff3")
     }
 }

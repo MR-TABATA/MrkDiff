@@ -19,7 +19,7 @@ protocol TextMergeCapable: AnyObject {
 
 /// 2 画面テキスト diff の「片方をもう片方へ適用する」単純な merge。
 ///
-/// 3-Way Merge（roadmap で @hold のまま）とは別物。判定は増やさず、`TextRows` が
+/// 3-Way Merge（`Merge3.swift`）とは別物（こちらは 2 つの比較の、1 つの違いの適用）。判定は増やさず、`TextRows` が
 /// 既に持っている `diff.ops`（公開コアの `DiffOp`）から、選んだ違い 1 つぶんの
 /// バイト範囲を割り出して、対象側のファイルの中身をまるごと組み直すだけ。
 extension TextRows {

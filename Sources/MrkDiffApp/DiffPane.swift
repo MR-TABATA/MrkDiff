@@ -37,9 +37,25 @@ extension NSTableView {
         guard let scrollView = enclosingScrollView else { scrollRowToVisible(row); return }
         let rowRect = rect(ofRow: row)
         let visibleHeight = scrollView.contentView.bounds.height
-        let y = max(0, rowRect.midY - visibleHeight / 2)
+        var y = max(0, rowRect.midY - visibleHeight / 2)
+        // 行の境目に合わせる。中途半端な位置だと、先頭の行が、半分切れて見える。
+        let top = self.row(at: NSPoint(x: 0, y: y))
+        if y > 0, top >= 0 { y = rect(ofRow: top).minY }
         scrollView.contentView.scroll(to: NSPoint(x: scrollView.contentView.bounds.origin.x, y: y))
         scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
+    /// 行の範囲 `rows` の**中心**が、本文の領域の上端から `y` の高さに来るように動かす（動かせる範囲に収める）。
+    /// 地図の帯を押したとき、押した帯の中心の高さに、本文のその違いの中心を持ってくるために使う。
+    func scrollRows(_ rows: Range<Int>, toContentY y: CGFloat) {
+        guard let scrollView = enclosingScrollView, numberOfRows > 0 else { return }
+        let first = min(max(rows.lowerBound, 0), numberOfRows - 1)
+        let last = min(max(rows.upperBound - 1, first), numberOfRows - 1)
+        let center = (rect(ofRow: first).minY + rect(ofRow: last).maxY) / 2
+        let clip = scrollView.contentView
+        let target = NSRect(x: clip.bounds.origin.x, y: center - y - clip.contentInsets.top, width: clip.bounds.width, height: clip.bounds.height)
+        clip.scroll(to: clip.constrainBoundsRect(target).origin)
+        scrollView.reflectScrolledClipView(clip)
     }
 
     /// 見えている一番上の行（選択が無いときの起点）。

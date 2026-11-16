@@ -71,10 +71,10 @@ enum Theme {
     // MARK: - カスタム（文字と背景の 2 色）
 
     static var customText: NSColor {
-        get { color(customTextKey) ?? NSColor(srgbRed: 0.1, green: 0.1, blue: 0.1, alpha: 1) }
+        color(customTextKey) ?? NSColor(srgbRed: 0.1, green: 0.1, blue: 0.1, alpha: 1)
     }
     static var customBackground: NSColor {
-        get { color(customBackgroundKey) ?? NSColor(srgbRed: 0.98, green: 0.98, blue: 0.97, alpha: 1) }
+        color(customBackgroundKey) ?? NSColor(srgbRed: 0.98, green: 0.98, blue: 0.97, alpha: 1)
     }
 
     /// カスタムの 1 色を決めて、プリセットをカスタムに切り替える。

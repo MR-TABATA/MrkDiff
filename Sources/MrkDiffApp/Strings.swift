@@ -110,16 +110,6 @@ enum S {
     // MARK: - ツールバー
 
     static let toolOpen         = t("開く", "Open")
-    static let toolChangeA      = t("左を選び直す", "Choose Another Left")
-    static let toolChangeB      = t("右を選び直す", "Choose Another Right")
-    static let toolPrevious     = t("前の違い", "Previous")
-    static let toolNext         = t("次の違い", "Next")
-    static let toolClear        = t("消す", "Clear")
-    static let toolEditorA      = t("左をエディタ", "Left in Editor")
-    static let toolEditorB      = t("右をエディタ", "Right in Editor")
-    static let toolApplyToRight = t("右へ適用", "Apply to Right")
-    static let toolApplyToLeft  = t("左へ適用", "Apply to Left")
-    static let toolUndoMerge    = t("適用を戻す", "Undo Apply")
     static let toolTimeMachine  = t("タイムマシン", "Time Machine")
 
     // MARK: - タイムマシン
@@ -175,7 +165,7 @@ enum S {
     }
     static func hunkChanged(_ n: Int) -> String { t("\(n) 行を変更", "\(n) changed") }
     static func hunkRemoved(_ n: Int) -> String { t("\(n) 行を削除", "\(n) removed") }
-    static func hunkAdded(_ n: Int) -> String   { t("\(n) 行を追加", "\(n) added") }
+    static func hunkAdded(_ n: Int) -> String { t("\(n) 行を追加", "\(n) added") }
     static func collapsedLines(_ n: Int) -> String { t("⋯ 同じ \(n) 行 ⋯", "⋯ \(n) identical lines ⋯") }
     // 画像
     static let highlightDifferences = t("違う画素に印", "Highlight differences")
@@ -224,16 +214,6 @@ enum S {
         switch kind {
         case .archive: return t("違いはありません ── 中の \(fmt(n)) 個が一致", "No differences — \(fmt(n)) files inside match")
         case .folder:  return t("違いはありません ── \(fmt(n)) 個が一致", "No differences — \(fmt(n)) files match")
-        }
-    }
-    static func listSummary(changed: Int, onlyA: Int, onlyB: Int, same: Int, kind: ListKind) -> String {
-        switch kind {
-        case .archive:
-            return t("違う \(changed)／左だけ \(onlyA)／右だけ \(onlyB)／同じ \(fmt(same))（zip の中）",
-                     "\(changed) changed, \(onlyA) left only, \(onlyB) right only, \(fmt(same)) same (inside the archive)")
-        case .folder:
-            return t("違う \(changed)／左だけ \(onlyA)／右だけ \(onlyB)／同じ \(fmt(same))",
-                     "\(changed) changed, \(onlyA) left only, \(onlyB) right only, \(fmt(same)) same")
         }
     }
     static let listOpenHint = t("行をダブルクリックで、その 2 本を開く", "Double-click a row to open that pair")
@@ -356,6 +336,12 @@ enum S {
     }
     static let gitOverwriteConfirmOK  = t("置き換える", "Replace")
     static let gitRegisteredTitle     = t("登録しました", "Registered")
+    static let gitNoExecutable = t("MrkDiff の実行ファイルの場所が分からないため、登録しませんでした。アプリを /Applications に置いて、起動し直してください",
+                                   "Could not find MrkDiff's executable, so nothing was registered. Move the app to /Applications and relaunch")
+    static func gitPartialRegistration(_ leftover: String) -> String {
+        t("登録に失敗し、設定を元に戻すことにも失敗しました。次の設定が、git に残っています: \(leftover)。ターミナルで `git config --global --edit` を開いて、確かめてください",
+          "Registration failed and the rollback failed too. These settings are still in git: \(leftover). Open `git config --global --edit` in a terminal to check")
+    }
     static let gitConfigWriteFailed   = t("git の設定を書き込めませんでした（git が見つからないか、コマンドが失敗しました）",
                                           "Could not write the git configuration (git was not found, or the command failed)")
     static func gitTowerWriteFailed(_ error: Error) -> String {

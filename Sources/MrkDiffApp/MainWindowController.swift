@@ -50,10 +50,40 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let paneHost = NSView()
     /// 左のタブ一覧（開いている比較）。
     private let tabs = TabSidebar()
+    /// 「N 件を適用」の、残り（違いの番号・書き換える側）。1 件ずつ、読み直しを待って進める。
+    private var checkedQueue: [(Int, TextRows.MergeTarget)] = []
+    private var checkedSession: Session?
+    private var afterReload = false
+    /// テキスト比較の下の「N 件を適用」の帯（真ん中の矢印でチェックを入れたとき）。フォルダ比較と同じ作り。
+    private let textApplyBar = NSStackView()
+    private let textApplyButton = AccentButton()
+    private let textClearButton = NSButton(title: "", target: nil, action: nil)
+    /// 左のタブ一覧の幅（タブが 1 つ以下のときは 0 ＝隠す）。
+    private var tabsWidth: NSLayoutConstraint?
+    /// タブが 1 つしか無いとき、左の一覧は、見出しが 1 行あるだけで、情報が無い（幅を取るだけ）。2 つ以上になったら出す。
+    static func tabSidebarWidth(tabCount: Int) -> CGFloat { tabCount >= 2 ? 200 : 0 }
     /// 閉じた比較（⌘⇧T で、いちばん新しいものから開き直す）。窓ごと。
     private var closedComparisons = ClosedComparisons()
     /// 買っていない人向けの 1 行（試用中 ── ◯月◯日 ◯:◯◯ まで）。買っていれば空。
     private let accessNote = NSTextField(labelWithString: "")
+    private lazy var statusBar = StatusBar(summary: summary, accessNote: accessNote)
+    private lazy var pathA = PathBarView(fallback: labelA)
+    private lazy var pathB = PathBarView(fallback: labelB)
+    private let spotsPopover = NSPopover()
+    private let historyPanel = HistoryPanel()
+    private let bodySplit = NSSplitView()
+    private var historyKey: URL?
+    /// 履歴で比べている変更（行の id）と、読んだ版の中身。
+    private var selectedHistoryID: String?
+    private var historyData: [String: Data] = [:]
+    /// プレビュー中の、左右の見出し（A 後 / B 前）。nil なら、現在のファイルの名前。
+    private var previewNames: (a: String, b: String)?
+    private var historyToken = UUID()
+    private static let historyVisibleKey = "MrkDiff.historyVisible"
+    private var historyVisible: Bool {
+        get { UserDefaults.standard.object(forKey: Self.historyVisibleKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: Self.historyVisibleKey) }
+    }
     /// 試用が終わったときに表の代わりに出す板。
     private let lock = LockView()
     private let access: () -> Access
@@ -137,6 +167,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         /// 適用で持ってきた行の目印。同じ 2 つのファイルを開いている間は残して、表を読み直すたびに
         /// 塗る（別の組み合わせを開いたら捨てる）。
         var mergeMarks: [TextRows.Mark] = []
+        /// 編集モード（左右をテキストエディタにする）。小さい、生のテキストの比較だけで効く。
+        var editMode: Bool = {
+            #if DEBUG
+            // 動作確認用：編集モードで起動する。配布ビルドには存在しない。
+            //   MRKDIFF_EDIT_MODE=1 open -n ".build/MrkDiff Dev.app" …
+            return ProcessInfo.processInfo.environment["MRKDIFF_EDIT_MODE"] == "1"
+            #else
+            return false
+            #endif
+        }()
 
         /// タブに出す短い名前。
         var tabTitle: String {
@@ -193,6 +233,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         buildLayout()
         buildToolbar()
         spots.onSelect = { [weak self] i in self?.pane?.reveal(spot: i) }
+        spots.onChange = { [weak self] in
+            guard let self else { return }
+            self.statusBar.setSpots(index: self.spots.selected, count: self.spots.titles.count)
+        }
         timelineBar.onSnapshotSelected = { [weak self] snapshot, url in
             self?.previewSnapshot(snapshot, targetURL: url)
         }
@@ -242,6 +286,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         summary.textColor = t.chromeSecondaryText
         accessNote.textColor = t.chromeSecondaryText
         spots.applyColors()
+        statusBar.applyColors(t)
+        historyPanel.applyColors(t)
         tabs.applyColors()
     }
 
@@ -281,6 +327,62 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             activeIndex = sessions.count - 1
         }
         load(a: a, b: b)
+    }
+
+    /// 3-way マージを、新しいタブで開く（自分・共通の元・相手。`output` は、結果を書き出す先）。
+    /// 開けたら true。開けなかったら false（`git mergetool` から呼ばれたときは、呼び出し側が、終了コード 1 で終わる）。
+    @discardableResult
+    func openMerge3(mine: URL, base: URL, theirs: URL, output: URL?, waitForExit: Bool = false) -> Bool {
+        guard mayUse else { NSSound.beep(); return false }
+        switch Merge3Pane.load(mine: mine, base: base, theirs: theirs, output: output, allowMissingBase: waitForExit) {
+        case .failure(let error):
+            FileHandle.standardError.write(Data(("MrkDiff: " + error.message + "\n").utf8))
+            #if DEBUG
+            let silent = ProcessInfo.processInfo.environment["MRKDIFF_MERGE3_AUTO"] != nil   // 自動確認では、止まらない
+            #else
+            let silent = false
+            #endif
+            if !silent {
+                let alert = NSAlert()
+                alert.messageText = S.t("3-way マージを開けません", "Cannot open the 3-way merge")
+                alert.informativeText = error.message
+                alert.runModal()
+            }
+            return false
+        case .success(let merge):
+            closeTimelineBar()
+            if current.urlA != nil || current.urlB != nil || current.pendingA != nil || current.hasRemote {
+                sessions.append(Session())
+                activeIndex = sessions.count - 1
+            }
+            let session = current
+            session.urlA = mine; session.urlB = theirs
+            session.labelAText = S.t("自分", "Mine"); session.labelBText = S.t("相手", "Theirs")
+            session.summaryText = merge.summary
+            session.windowTitle = "\(mine.lastPathComponent) ⇄ \(theirs.lastPathComponent) — MrkDiff"
+            session.pane = merge
+            if waitForExit { MergeToolRun.pane = merge }
+            merge.onDirtyChange = { [weak self] _ in self?.refreshDirtyUI() }
+            merge.onChanged = { [weak self, weak merge, weak session] in
+                guard let self, let merge, let session, session === self.current else { return }
+                self.spots.titles = merge.spotTitles
+                self.summary.stringValue = merge.summary
+                session.summaryText = merge.summary
+            }
+            reloadTabs()
+            renderActiveSession()
+            #if DEBUG
+            runAutoMerge(merge)
+            #endif
+            // 表の大きさが決まってから、最初の競合へ動く。
+            DispatchQueue.main.async { [weak self, weak merge] in
+                guard let self, let merge, !merge.spotTitles.isEmpty else { return }
+                let first = merge.currentSpotForTesting ?? 0
+                merge.reveal(spot: first)
+                self.spots.select(first)
+            }
+            return true
+        }
     }
 
     /// 「パスを指定して開く」。両方あれば新しいタブで比べる。片方だけなら、その側だけ差し替える
@@ -404,7 +506,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 do { return try Self.prepare(a, b, root: root) }
                 catch let e as RemotePrepareError { throw e }
                 catch { throw RemotePrepareError.failed(a.display, "\(error)") }
-            }.mapError { $0 as! RemotePrepareError }
+            }.mapError { ($0 as? RemotePrepareError) ?? .failed(a.display, "\($0)") }   // 想定外の型でも、落とさない
             await MainActor.run { [weak self] in self?.finishRemote(result, a: a, b: b, in: session) }
         }
     }
@@ -547,7 +649,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// タブを閉じる（ファイル ▸ 比較を消す・⌘⌫・ツールバー「消す」もここ）。
     /// 最後の 1 つを閉じても、窓は閉じない ── 代わりに空のタブへ戻る。
     private func closeTab(at i: Int) {
-        guard sessions.indices.contains(i) else { return }
+        guard sessions.indices.contains(i), resolveUnsaved(sessions[i]) else { return }
+        // git mergetool から起動されたマージのタブを閉じたら、そこで終わる（終了コードは、終了の直前に返す）。
+        if let waiting = MergeToolRun.pane, sessions[i].pane === waiting {
+            NSApp.terminate(nil)
+            return
+        }
         closeTimelineBar()
         // 2 つ揃った比較だけ覚える（片方だけ待っているタブや空のタブは、戻す先が無い）。
         if let a = sessions[i].urlA, let b = sessions[i].urlB, !sessions[i].hasRemote {
@@ -562,6 +669,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     private func reloadTabs() {
         tabs.reload(titles: sessions.map(\.tabTitle), active: activeIndex)
+        let width = Self.tabSidebarWidth(tabCount: sessions.count)
+        tabsWidth?.constant = width
+        tabs.scrollView.isHidden = width == 0
     }
 
     // MARK: - 読み込み
@@ -573,6 +683,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `load(a:b:)` の中身。設定変更で開いている複数のタブを読み直すときは、
     /// `target` に今のタブ以外も渡す（`Session` は private なので、この口も private）。
     private func reload(a: URL, b: URL, target: Session) {
+        guard resolveUnsaved(target) else { return }   // 未保存の編集を、黙って捨てない
         // ssh 先を含む組は、取り直してから読む（手元の写しは、その取り直しの途中で作る）。
         if target.hasRemote { reloadRemote(target); return }
         reloadLocal(a: a, b: b, target: target)
@@ -619,8 +730,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                                              leftHash: { l[$0] }, rightHash: { r[$0] })
                     return .list(d, roots: (.local(a), .local(b)), kind: .folder, 0, 0)
                 }
-                let da = try Data(contentsOf: a, options: .mappedIfSafe)
-                let db = try Data(contentsOf: b, options: .mappedIfSafe)
+                // 小さいファイルは、メモリに写さずに読む（写したままだと、別のプログラムがファイルを縮めたとき、
+                // 触った所でクラッシュする。編集の保存の基準としても持ち続けるので、実体を持つ）。
+                func read(_ url: URL) throws -> Data {
+                    let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+                    return try Data(contentsOf: url, options: size > 8_000_000 ? .mappedIfSafe : [])
+                }
+                let da = try read(a)
+                let db = try read(b)
                 if isText(a, da) && isText(b, db) {
                     // JSON/YAML として両方読めたら、キーをソートして整形した正規化テキストへ
                     // 直してから、いつもの 2 画面テキスト diff に掛ける。**表は増やさない**
@@ -685,10 +802,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 switch loaded {
-                case .success(let loaded): self.apply(loaded, to: session)
+                case .success(let loaded):
+                    self.apply(loaded, to: session)
+                    self.continueChecked(after: session)
                 case .failure(let error):
                     session.loadError = S.cannotOpen(a.path, error.localizedDescription)
                     session.keepPosition = nil
+                    self.cancelChecked()
                     if session === self.current { self.renderActiveSession() }
                 }
             }
@@ -738,11 +858,44 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             pane = HexTable(rows: rows)
             sizeA = rows.result.sizeA; sizeB = rows.result.sizeB
         case .text(let rows, let a, let b, let raw, let structuredLabels):
+            if session.editMode, raw, a + b <= Self.editableByteLimit {
+                // 編集モード：折り畳みなしの全行を、編集できる左右の画面に。
+                let editor = TextEditPane(
+                    rows: TextRows(diff: rows.diff, marks: rows.marks, collapseIdentical: false),
+                    left: EditSource.make(url: session.urlA, source: rows.diff.left,
+                                          isLocalFile: session.remoteA == nil && !session.isClipboardA),
+                    right: EditSource.make(url: session.urlB, source: rows.diff.right,
+                                           isLocalFile: session.remoteB == nil && !session.isClipboardB))
+                editor.onDirtyChange = { [weak self] _ in self?.refreshDirtyUI() }
+                editor.onChecksChanged = { [weak self] _ in self?.refreshTextApplyBar() }
+                // 編集で比較が組み直されたら、要約と違いの一覧を取り直す。
+                editor.onChanged = { [weak self, weak editor] in
+                    guard let self, let editor else { return }
+                    self.spots.titles = editor.spotTitles
+                    self.summary.stringValue = editor.summary
+                }
+                pane = editor
+                sizeA = a; sizeB = b
+                break
+            }
+            if raw, !session.editMode, let table = Self.tablePane(session: session, rows: rows, bytes: a + b) {
+                // CSV/TSV は、セルの表で比べる（⌘E でテキストの編集に切り替わる）。
+                // 比べ方（キー列・見出し）を変えたら、要約と違いの一覧を取り直す。
+                table.onChanged = { [weak self, weak table] in
+                    guard let self, let table else { return }
+                    self.spots.titles = table.spotTitles
+                    self.summary.stringValue = table.summary
+                }
+                pane = table
+                sizeA = a; sizeB = b
+                break
+            }
             let t = TextTable(rows: rows)
             t.onLayoutChanged = { [weak self] in self?.refreshNameLabels() }
             t.isMergeable = raw && !session.hasRemote    // ssh 先へは書き戻さない
             t.structuredLabels = structuredLabels
             t.onSpotSelected = { [weak self] i in if let i { self?.spots.select(i) } }
+            t.onChecksChanged = { [weak self] _ in self?.refreshTextApplyBar() }
             pane = t
             sizeA = a; sizeB = b
         case .image(let ia, let ib, let a, let b):
@@ -779,8 +932,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             pane = t
             sizeA = a; sizeB = b
         case .list(let d, let roots, let kind, let a, let b):
-            let l = ListPane(diff: d, roots: roots, kind: kind)
+            // コピー・ゴミ箱のあとの作り直しでは、絞り込みと開閉を引き継ぐ。
+            let l = ListPane(diff: d, roots: roots, kind: kind, restoring: (session.pane as? ListPane)?.currentState)
             l.onOpenPair = { [weak self] x, y in self?.openNewEndpoints(a: x, b: y) }
+            l.onChanged = { [weak self] in
+                guard let self, let a = self.urlA, let b = self.urlB else { return }
+                self.load(a: a, b: b)
+            }
             pane = l
             sizeA = a; sizeB = b
         case .font(let da, let db, let comparison):
@@ -848,6 +1006,193 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
     }
 
+    /// 編集モードにできる大きさ（左右の合計）。これを超えるものは、軽い表のまま。
+    static let editableByteLimit = 4_000_000
+    /// 表（CSV/TSV）で見せる上限。これを超えたら、テキストの比較のまま。
+    static let tableByteLimit = 8_000_000
+    static let tableRowLimit = 400_000
+
+    /// 左右とも CSV か TSV（同じ区切り）のとき、セルの表で比べる画面を作る。
+    private static func tablePane(session: Session, rows: TextRows, bytes: Int) -> CSVPane? {
+        guard !session.hasRemote, let ua = session.urlA, let ub = session.urlB,
+              let delimiter = CSV.tableDelimiter(extA: ua.pathExtension, extB: ub.pathExtension,
+                                                 dataA: rows.diff.left.data, dataB: rows.diff.right.data,
+                                                 byteLimit: tableByteLimit) else { return nil }
+        let left = CSV.parse(rows.diff.left.data, delimiter: delimiter)
+        let right = CSV.parse(rows.diff.right.data, delimiter: delimiter)
+        guard left.count + right.count <= tableRowLimit else { return nil }
+        let info = StatusInfo.combine(left: StatusInfo.describe(rows.diff.left.data), right: StatusInfo.describe(rows.diff.right.data))
+        return CSVPane(left: left, right: right, infoText: info, byteCount: bytes)
+    }
+
+    #if DEBUG
+    /// 動作確認用：`git mergetool` を、人が押さずに端から端まで通す。配布ビルドには存在しない。
+    ///   MRKDIFF_MERGE3_AUTO=mine|theirs|both|base → 競合を全部その向きで解決して、保存して、閉じる
+    ///   MRKDIFF_MERGE3_AUTO=abort                 → 何もせず、保存せずに閉じる
+    private func runAutoMerge(_ merge: Merge3Pane) {
+        guard let mode = ProcessInfo.processInfo.environment["MRKDIFF_MERGE3_AUTO"] else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self, weak merge] in
+            guard let self, let merge else { return }
+            let resolution: Merge3.Resolution? = ["mine": .mine, "theirs": .theirs, "both": .both, "base": .base][mode]
+            if let resolution {
+                for chunk in merge.merge.conflictChunks { merge.resolve(chunk: chunk, as: resolution) }
+                if let url = merge.outputURL, (try? merge.dataToSave().write(to: url, options: .atomic)) != nil {
+                    merge.didSave()   // 書けたときだけ、保存した扱いにする
+                }
+            } else {
+                merge.discardChanges()
+            }
+            if let i = self.sessions.firstIndex(where: { $0.pane === merge }) { self.closeTab(at: i) }
+        }
+    }
+    #endif
+
+    // MARK: - 保存・未保存
+
+    /// 未保存の印（窓の閉じるボタンの点・ステータスバー）。
+    private func refreshDirtyUI() {
+        func isDirty(_ p: DiffPane?) -> Bool { (p as? TextEditPane)?.isDirty == true || (p as? Merge3Pane)?.isDirty == true }
+        window?.isDocumentEdited = sessions.contains { isDirty($0.pane) }
+        statusBar.setDirty(isDirty(pane))
+    }
+
+    /// 編集の内容を、ファイルへ書く（⌘S）。書く直前に、ディスクが読み込んだときのままか確かめる。
+    @objc func saveEdits(_ sender: Any?) {
+        if let merge = pane as? Merge3Pane {
+            guard mayUse, merge.isDirty else { NSSound.beep(); return }
+            save(merge: merge)
+            return
+        }
+        guard mayUse, let editor = pane as? TextEditPane, editor.isDirty else { NSSound.beep(); return }
+        save(editor: editor)
+    }
+
+    @discardableResult
+    private func save(editor: TextEditPane) -> Bool {
+        for w in editor.pendingWrites() {
+            if let disk = try? Data(contentsOf: w.url), disk != w.original {
+                let alert = NSAlert()
+                alert.messageText = S.t("ほかで書き換えられています", "The file was changed elsewhere")
+                alert.informativeText = S.t("「\(w.url.lastPathComponent)」は、読み込んだあとに、ほかで書き換えられています。上書きすると、その変更は失われます。",
+                                            "“\(w.url.lastPathComponent)” was modified after it was loaded. Saving will discard those changes.")
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: S.t("上書き", "Overwrite"))
+                alert.addButton(withTitle: S.t("やめる", "Cancel"))
+                guard alert.runModal() == .alertFirstButtonReturn else { return false }
+            }
+            do {
+                try w.data.write(to: w.url, options: .atomic)
+                editor.didSave(left: w.left, data: w.data)
+            } catch {
+                showWriteError(title: S.mergeWriteFailedTitle, url: w.url, why: error.localizedDescription)
+                return false
+            }
+        }
+        refreshDirtyUI()
+        return true
+    }
+
+    /// 3-way の結果を書く。競合が残っていれば、確かめる。書く先が決まっていなければ、選んでもらう。
+    @discardableResult
+    private func save(merge: Merge3Pane) -> Bool {
+        if merge.outputURL == nil {
+            let panel = NSSavePanel()
+            panel.message = S.t("マージの結果を保存する場所", "Where to save the merged result")
+            panel.nameFieldStringValue = merge.names.mine
+            guard panel.runModal() == .OK, let url = panel.url else { return false }
+            merge.outputURL = url
+        }
+        guard let url = merge.outputURL else { return false }
+        let left = merge.unresolvedCount
+        if left > 0 {
+            let alert = NSAlert()
+            alert.messageText = S.t("解決していない競合が \(left) 件あります", "\(left) conflict(s) are unresolved")
+            alert.informativeText = S.t("このまま保存すると、競合マーカー（<<<<<<< など）が、ファイルに残ります。",
+                                        "Saving now leaves conflict markers (<<<<<<< …) in the file.")
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: S.t("このまま保存", "Save Anyway"))
+            alert.addButton(withTitle: S.t("やめる", "Cancel"))
+            guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        }
+        do {
+            try merge.dataToSave().write(to: url, options: .atomic)
+            merge.didSave()
+        } catch {
+            showWriteError(title: S.mergeWriteFailedTitle, url: url, why: error.localizedDescription)
+            return false
+        }
+        refreshDirtyUI()
+        return true
+    }
+
+    /// 未保存の編集があるタブを手放す前の確認。true なら、進んでよい。
+    /// `discard` は「保存しない」を選ばれたときの後始末。**すぐ実行せず、呼び出し側に渡す**
+    /// （全部のタブの確認が済む前に、別のタブで「やめる」を選ばれたとき、先に捨てた分を、元に戻せないため）。
+    private func resolveUnsaved(_ session: Session, discard: (@escaping () -> Void) -> Void = { $0() }) -> Bool {
+        if let merge = session.pane as? Merge3Pane {
+            guard merge.isDirty else { return true }
+            let alert = NSAlert()
+            alert.messageText = S.t("マージの結果を保存しますか？", "Do you want to save the merged result?")
+            alert.informativeText = merge.unresolvedCount > 0
+                ? S.t("解決していない競合が \(merge.unresolvedCount) 件あります。", "\(merge.unresolvedCount) conflict(s) are unresolved.")
+                : S.t("結果が、まだ保存されていません。", "The result has not been saved.")
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: S.t("保存", "Save"))
+            alert.addButton(withTitle: S.t("保存しない", "Don't Save"))
+            alert.addButton(withTitle: S.t("やめる", "Cancel"))
+            switch alert.runModal() {
+            case .alertFirstButtonReturn: return save(merge: merge)
+            case .alertSecondButtonReturn: discard { merge.discardChanges() }; return true
+            default: return false
+            }
+        }
+        guard let editor = session.pane as? TextEditPane else { return true }
+        editor.flushPending()
+        guard editor.isDirty else { return true }
+        let names = editor.pendingWrites().map { $0.url.lastPathComponent }.joined(separator: "、")
+        let alert = NSAlert()
+        alert.messageText = S.t("変更を保存しますか？", "Do you want to save the changes?")
+        alert.informativeText = S.t("「\(names)」に、保存されていない変更があります。", "“\(names)” has unsaved changes.")
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: S.t("保存", "Save"))
+        alert.addButton(withTitle: S.t("保存しない", "Don't Save"))
+        alert.addButton(withTitle: S.t("やめる", "Cancel"))
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return save(editor: editor)
+        case .alertSecondButtonReturn: discard { editor.discardChanges() }; return true
+        default: return false
+        }
+    }
+
+    /// 窓を閉じる・アプリを終わる前に、全タブの未保存を確かめる。
+    func confirmCanClose() -> Bool {
+        CloseCoordinator.run([self]) { window, discards in window.confirmCanClose(collecting: &discards) }
+    }
+
+    /// 確認だけ行い、「保存しない」の後始末は `discards` に溜める（実行は、全部の窓が進んでよいと答えたあと）。
+    func confirmCanClose(collecting discards: inout [() -> Void]) -> Bool {
+        CloseCoordinator.collect(sessions, into: &discards) { session, mine in
+            resolveUnsaved(session) { mine.append($0) }
+        }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool { confirmCanClose() }
+
+    /// 編集モードの出入り（⌘E）。比較をやり直して、画面を差し替える。
+    @objc func toggleEditMode(_ sender: Any?) {
+        guard mayUse, let a = urlA, let b = urlB, pane is TextTable || pane is TextEditPane || pane is CSVPane else { NSSound.beep(); return }
+        if current.editMode, !resolveUnsaved(current) { return }   // 抜ける前に、未保存の確認
+        if !current.editMode, let csv = pane as? CSVPane, csv.byteCount > Self.editableByteLimit { NSSound.beep(); return }
+        if !current.editMode, let table = pane as? TextTable {
+            let size = table.rows.diff.left.data.count + table.rows.diff.right.data.count
+            guard table.isMergeable, size <= Self.editableByteLimit else {
+                NSSound.beep(); return
+            }
+        }
+        current.editMode.toggle()
+        load(a: a, b: b)
+    }
+
     /// 適用・戻す・やり直しの前に、いまの位置を控える（`target` ＝ 書き換える側は行番号がずれるので、反対側で）。
     private func rememberPosition(modifyingLeft: Bool, spot: Int) {
         guard let table = pane as? TextTable, let line = table.topLine(onLeft: !modifyingLeft) else { return }
@@ -856,6 +1201,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 今のタブの状態を画面へ映す（タブ切り替え・読み込み完了・消す、共通の出口）。
     private func renderActiveSession() {
+        if previewPane == nil { historyPanel.setPreviewing(nil); if selectedHistoryID != nil { clearHistorySelection(); refreshNameLabels() } }
+        applyHistoryVisibility()
+        defer { refreshHistory() }
         paneHost.subviews.forEach { $0.removeFromSuperview() }
         let session = current
         if let pane = session.pane {
@@ -885,7 +1233,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             spots.titles = []
         }
         refreshNameLabels()
+        headerBox.isHidden = session.pane is Merge3Pane   // 3 画面は、列の見出しを自分で持つ
         summary.stringValue = session.loadError ?? session.summaryText
+        statusBar.setInfo(Self.statusInfo(for: session.pane))
+        refreshTextApplyBar()
+        refreshDirtyUI()
+        statusBar.setSpots(index: nil, count: spots.titles.count)
         window?.title = session.pane != nil ? session.windowTitle : "MrkDiff"
     }
 
@@ -895,16 +1248,207 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let session = current
         let t = Theme.current()
         let unified = (session.pane as? TextTable)?.isUnifiedLayout ?? false
-        for (label, text, mark, color) in [(labelA, session.labelAText, "−", NSColor.systemRed),
-                                           (labelB, session.labelBText, "+", NSColor.systemGreen)] {
-            label.textColor = t.chromeText
-            guard unified else { label.stringValue = text; continue }
-            let s = NSMutableAttributedString(string: mark + "  ", attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .bold), .foregroundColor: color])
-            s.append(NSAttributedString(string: text, attributes: [
-                .font: label.font ?? NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: t.chromeText]))
-            label.attributedStringValue = s
+        // 手元のファイルなら、パスを階層で。ssh 先・クリップボード・空は、これまでどおりの 1 行。
+        for (path, text, url, remote, clip, mark, color, badge) in [
+            (pathA, session.labelAText, session.urlA, session.remoteA, session.isClipboardA, "−", NSColor.systemRed, S.left),
+            (pathB, session.labelBText, session.urlB, session.remoteB, session.isClipboardB, "+", NSColor.systemGreen, S.right)] {
+            let hasLocalFile = url != nil && remote == nil && !clip && session.pane != nil
+            // 末尾の「(6,492 B)」は、薄い字で別に添える。
+            var size: String?
+            var name = text
+            if let r = text.range(of: #"\s*\([^()]*\)\s*$"#, options: .regularExpression) {
+                size = String(text[r]).trimmingCharacters(in: .whitespaces)
+                name = String(text[..<r.lowerBound])
+            }
+            let decorated = unified ? mark + "  " + name : name
+            path.chromeText = t.chromeText
+            if let names = previewNames {   // 履歴のプレビュー中は、現在のファイルではなく「A 後 / B 前」を見出しに
+                path.show(badge: path === pathA ? "A 後" : "B 前", color: path === pathA ? .systemGreen : .systemOrange,
+                          url: nil, text: path === pathA ? names.a : names.b, size: nil)
+                continue
+            }
+            path.show(badge: badge, color: unified ? color : .secondaryLabelColor,
+                      url: hasLocalFile ? url : nil, text: decorated, size: size)
         }
+    }
+
+    /// ステータスバーの「文字コード · 改行」。テキストの比較のときだけ。
+    private static func statusInfo(for pane: DiffPane?) -> String {
+        if let csv = pane as? CSVPane { return csv.infoText }
+        if let m = pane as? Merge3Pane { return m.infoText }
+        let rows: TextRows?
+        switch pane {
+        case let t as TextTable: rows = t.rows
+        case let e as TextEditPane: rows = e.rows
+        default: rows = nil
+        }
+        guard let rows else { return "" }
+        let base = StatusInfo.combine(left: StatusInfo.describe(rows.diff.left.data), right: StatusInfo.describe(rows.diff.right.data))
+        if let note = (pane as? TextEditPane)?.notEditableNote { return base + "  ·  🔒 " + note }
+        return base
+    }
+
+    // MARK: - 履歴（右サイドバー）
+
+    /// 3-way マージのタブでは、履歴を出さない（押して比べる使い方と合わず、3 画面の横幅も要る）。
+    /// 利用者の「履歴を出す／隠す」の設定は変えず、他のタブへ移れば元に戻る。
+    /// フォルダ・zip の一覧も、出さない（履歴は、ファイルのもの。一覧では、いつも「履歴を出せるのは、手元のファイルだけです」の
+    /// 案内だけが出て、横幅を取る）。開いた行は、新しいタブで、そのタブの履歴が出る。
+    private var historyAvailable: Bool { !(current.pane is Merge3Pane) && !(current.pane is ListPane) }
+    private var historyShown: Bool { historyVisible && historyAvailable }
+
+    private func applyHistoryVisibility() {
+        let shown = historyShown
+        guard historyPanel.isHidden == shown else { return }
+        historyPanel.isHidden = !shown
+    }
+
+    @objc func toggleHistory(_ sender: Any?) {
+        guard historyAvailable else { NSSound.beep(); return }
+        historyVisible.toggle()
+        applyHistoryVisibility()
+        if historyVisible { refreshHistory(force: true) }
+    }
+
+    /// 選んだ側のファイルの履歴を読み直す（git。手元のファイルだけ）。
+    private func refreshHistory(force: Bool = false) {
+        guard !historyPanel.isHidden else { return }
+        let session = current
+        historyPanel.setFiles(left: session.urlA?.lastPathComponent, right: session.urlB?.lastPathComponent,
+                              sameFile: session.urlA != nil && session.urlA == session.urlB)
+        let left = historyPanel.forLeft   // 同じファイルのときは、どちらでも同じ
+        let url = left ? session.urlA : session.urlB
+        let remote = left ? session.remoteA : session.remoteB
+        let clip = left ? session.isClipboardA : session.isClipboardB
+        guard session.pane != nil else {
+            historyKey = nil
+            historyToken = UUID()   // 読み込み中の古い結果が、あとから、このメッセージを上書きしないように
+            historyPanel.show(message: S.t("比べるファイルを開くと、履歴が出ます。", "Open two files to see the history."))
+            return
+        }
+        var isDir: ObjCBool = false
+        guard let url, remote == nil, !clip,
+              FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+            historyKey = nil
+            historyToken = UUID()   // 読み込み中の古い結果が、あとから、このメッセージを上書きしないように
+            historyPanel.show(message: S.t("履歴を出せるのは、手元のファイルだけです。", "History is available for local files only."))
+            return
+        }
+        if !force, historyKey == url { return }
+        historyKey = url
+        historyPanel.show(message: S.t("読み込み中…", "Loading…"))
+        let token = UUID()
+        historyToken = token
+        Task.detached(priority: .utility) { [weak self] in
+            let root = GitHistory.repoRoot(for: url)
+            let checked: Result<[GitHistory.Entry], GitHistory.Failure> = root == nil ? .success([]) : GitHistory.entriesResult(for: url)
+            let entries = (try? checked.get()) ?? []
+            var failure: String?
+            if case .failure(let f) = checked { failure = f.reason }
+            let git = root.map { HistorySources.gitItems(root: $0, entries: entries) } ?? []
+            let items = HistorySources.merged([git, HistorySources.mergeItems(for: url, store: .shared),
+                                               HistorySources.versionItems(for: url)])
+            await self?.finishHistory(token: token, inGit: root != nil, gitFailure: failure, items: items)
+        }
+    }
+
+    private func finishHistory(token: UUID, inGit: Bool, gitFailure: String? = nil, items: [HistoryItem]) {
+        guard historyToken == token else { return }   // 古い読み込みの結果は、捨てる
+        if items.isEmpty, let gitFailure {
+            // 「履歴が無い」と「読めなかった」を、混ぜない。理由も出す（所有者の検査・時間切れなど）。
+            historyPanel.show(message: S.t("git の履歴を読めませんでした: \(gitFailure)", "Could not read the git history: \(gitFailure)"))
+            return
+        }
+        if items.isEmpty, !inGit {
+            historyPanel.show(message: S.t("git のリポジトリの外にあり、MrkDiff の記録も版もありません。",
+                                           "Not in a git repository, and no MrkDiff records or versions."))
+            return
+        }
+        historyPanel.show(items: items)
+        #if DEBUG
+        // 動作確認用：起動時に、履歴の n 番目の行を押したことにする。配布ビルドには存在しない。
+        //   MRKDIFF_HISTORY_SELECT=1 open -n … 
+        if let raw = ProcessInfo.processInfo.environment["MRKDIFF_HISTORY_SELECT"], let i = Int(raw), items.indices.contains(i),
+           selectedHistoryID == nil {
+            selectHistory(items[i], older: historyPanel.olderItem(at: i))
+        }
+        #endif
+    }
+
+    /// 履歴の行を押した：**その変更の「後」（その版）と「前」（1 つ古い版）を比べる。**
+    /// A ＝ 後（左）、B ＝ 前（右）。最初の版には前が無いので、空と比べる。同じ行をもう一度押すと、やめる。
+    private func selectHistory(_ item: HistoryItem, older: HistoryItem?) {
+        guard mayUse, urlA != nil, urlB != nil else { NSSound.beep(); return }
+        if selectedHistoryID == item.id { exitHistoryPreview(); return }
+        selectedHistoryID = item.id
+        historyPanel.setSelected(item.id)
+        let wanted = [item] + (older.map { [$0] } ?? [])
+        let missing = wanted.filter { historyData[$0.id] == nil }.map { ($0.id, $0.load) }
+        guard !missing.isEmpty else { showHistoryChange(item, older: older); return }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let loaded = missing.map { ($0.0, $0.1()) }
+            await self?.finishLoad(loaded, item: item, older: older)
+        }
+    }
+
+    private func finishLoad(_ loaded: [(String, Data?)], item: HistoryItem, older: HistoryItem?) {
+        guard selectedHistoryID == item.id else { return }   // 読んでいる間に、別の行へ移った
+        for (id, data) in loaded {
+            guard let data else {
+                summary.stringValue = "⚠️ " + S.t("この版の中身を読めませんでした。", "Could not read this version.")
+                exitHistoryPreview()
+                return
+            }
+            historyData[id] = data
+        }
+        showHistoryChange(item, older: older)
+    }
+
+    private func showHistoryChange(_ item: HistoryItem, older: HistoryItem?) {
+        guard let after = historyData[item.id] else { return }
+        let before = older.flatMap { historyData[$0.id] } ?? Data()
+        let beforeName = older?.title ?? S.t("（最初の版より前：空）", "(before the first version: empty)")
+        previewNames = (item.title, beforeName)
+        showPreview(left: after, right: before,
+                    label: S.t("後(A): ", "After (A): ") + item.title + "  /  " + S.t("前(B): ", "Before (B): ") + beforeName)
+        refreshNameLabels()
+    }
+
+    private func clearHistorySelection() {
+        selectedHistoryID = nil; historyData = [:]; previewNames = nil
+        historyPanel.setSelected(nil)
+    }
+
+    private func exitHistoryPreview() {
+        clearHistorySelection()
+        previewPane = nil
+        historyPanel.setPreviewing(nil)
+        renderActiveSession()
+    }
+
+    /// 「違い 2 / 3」を押したとき：違いの一覧を、ポップオーバーで。
+    private func showSpotsList(from button: NSButton) {
+        guard !spots.titles.isEmpty else { return }
+        if spotsPopover.isShown { spotsPopover.close(); return }
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 300))
+        spots.scrollView.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(spots.scrollView)
+        NSLayoutConstraint.activate([
+            spots.scrollView.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            spots.scrollView.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            spots.scrollView.topAnchor.constraint(equalTo: host.topAnchor),
+            spots.scrollView.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+        ])
+        let vc = NSViewController()
+        vc.view = host
+        spotsPopover.contentViewController = vc
+        spotsPopover.contentSize = host.frame.size
+        spotsPopover.behavior = .transient
+        NotificationCenter.default.addObserver(forName: NSPopover.didCloseNotification, object: spotsPopover, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.spots.scrollView.removeFromSuperview() }
+        }
+        spotsPopover.show(relativeTo: button.bounds, of: button, preferredEdge: .maxY)
+        if let i = spots.selected { spots.select(i) }
     }
 
     /// A だけ、B だけを選び直す（ファイル ▸ 左を選び直す… / 右を選び直す…）。今のタブの中身を差し替える
@@ -1107,6 +1651,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return mayUse && !closedComparisons.isEmpty
         case #selector(nextSpot(_:)), #selector(previousSpot(_:)):
             return pane != nil && mayUse
+        case #selector(toggleHistory(_:)):
+            item.state = historyShown ? .on : .off
+            if current.pane is Merge3Pane { return false }
+            return true
+        case #selector(saveEdits(_:)):
+            return mayUse && ((pane as? TextEditPane)?.isDirty == true || (pane as? Merge3Pane)?.isDirty == true)
+        case #selector(toggleEditMode(_:)):
+            item.state = current.editMode && pane is TextEditPane ? .on : .off
+            guard mayUse, pane is TextEditPane || pane is TextTable || pane is CSVPane else { return false }
+            if let csv = pane as? CSVPane { return csv.byteCount <= Self.editableByteLimit }
+            if let table = pane as? TextTable {
+                return table.isMergeable && table.rows.diff.left.data.count + table.rows.diff.right.data.count <= Self.editableByteLimit
+            }
+            return true
         case #selector(scrollToTop(_:)), #selector(scrollToBottom(_:)):
             return mayUse && paneScrollView != nil
         case #selector(replaceA(_:)), #selector(replaceB(_:)),
@@ -1119,8 +1677,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(openRightInEditor(_:)):
             return mayUse && urlB != nil && canOpenInEditor && current.remoteB == nil && !current.isClipboardB
         case #selector(applyLeftToRight(_:)):
+            if let editor = pane as? TextEditPane { return mayUse && editor.selectedHunk != nil && editor.canApply(into: .right) }
             return mayUse && currentMergeHunk != nil && !current.isClipboardB
         case #selector(applyRightToLeft(_:)):
+            if let editor = pane as? TextEditPane { return mayUse && editor.selectedHunk != nil && editor.canApply(into: .left) }
             return mayUse && currentMergeHunk != nil && !current.isClipboardA
         case #selector(undoMerge(_:)):
             return canUndoMerge
@@ -1161,18 +1721,30 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
 
         guard let blob = try? TimeMachineStore.shared.fetchBlob(hash: snapshot.hash) else { return }
-
         let isLeft = targetURL == urlA
+        showPreview(blob: blob, isLeft: isLeft,
+                    label: "Time Machine [\(isLeft ? S.left : S.right)]: \(snapshot.summary)")
+    }
+
+    /// `blob` を、`isLeft` の側の中身として、もう片側の現在のファイルと比べる（読み取り専用のプレビュー）。
+    /// タイムマシンの記録が使う。
+    private func showPreview(blob: Data, isLeft: Bool, label: String) {
+        guard let urlA, let urlB else { return }
         let otherURL = isLeft ? urlB : urlA
         guard let otherData = try? Data(contentsOf: otherURL) else {
             summary.stringValue = "⚠️ " + S.cannotOpen(otherURL.path, S.timeMachineEmpty)
             return
         }
-        let da = isLeft ? blob : otherData
-        let db = isLeft ? otherData : blob
+        showPreview(left: isLeft ? blob : otherData, right: isLeft ? otherData : blob, label: label)
+    }
+
+    /// 左右の中身を、そのまま比べる（読み取り専用のプレビュー）。履歴の A / B が使う。
+    /// すでにプレビュー中なら、スクロール位置を保つ（選び直すたびに、最初の差分へ飛ばさない）。
+    private func showPreview(left da: Data, right db: Data, label: String) {
+        let keepLine = (previewPane as? TextTable)?.topLine(onLeft: true)
 
         let preview: DiffPane
-        if isBinaryPane {
+        if StatusInfo.previewIsBinary(da, db) {
             let hexRows = HexRows(a: da, b: db, result: BinaryDiff.compare(da, db))
             let hexTable = HexTable(rows: hexRows)
             preview = hexTable
@@ -1200,12 +1772,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         ])
         spots.titles = preview.spotTitles
         focusPaneTable()
-        if !preview.spotTitles.isEmpty {
+        if let keepLine, let table = preview as? TextTable {
+            table.restore(line: keepLine, onLeft: true)
+            if !preview.spotTitles.isEmpty { spots.select(0) }
+        } else if !preview.spotTitles.isEmpty {
             preview.reveal(spot: 0)
             spots.select(0)
         }
-        let sideName = isLeft ? S.left : S.right
-        summary.stringValue = "🕒 Time Machine [\(sideName)]: \(snapshot.summary) — \(preview.summary)"
+        summary.stringValue = "🕒 \(label) — \(preview.summary)"
+        historyPanel.setPreviewing(label)
     }
 
     private func restoreSnapshot(_ snapshot: TimeMachineStore.SnapshotItem, targetURL: URL) {
@@ -1240,6 +1815,42 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
     }
 
+    // MARK: - 見出しの「⋯」（左右を選び直す・エディタで開く）
+
+    private let moreA = NSButton()
+    private let moreB = NSButton()
+
+    private func nameHead(path: PathBarView, button: NSButton, side: Selector) -> NSStackView {
+        button.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: S.t("メニュー", "Menu"))
+        button.imagePosition = .imageOnly
+        button.isBordered = false
+        button.contentTintColor = .secondaryLabelColor
+        button.toolTip = S.t("このファイルの操作", "Actions for this file")
+        button.target = self
+        button.action = side
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        path.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let head = NSStackView(views: [path, button])
+        head.orientation = .horizontal
+        head.spacing = 6
+        return head
+    }
+
+    @objc private func showMoreA(_ sender: NSButton) { popMore(for: sender, replace: #selector(replaceA(_:)), editor: #selector(openLeftInEditor(_:)), isA: true) }
+    @objc private func showMoreB(_ sender: NSButton) { popMore(for: sender, replace: #selector(replaceB(_:)), editor: #selector(openRightInEditor(_:)), isA: false) }
+
+    /// 有効・無効は、メニューバーと同じ `validateMenuItem` が決める（同じ操作に、別の条件を持たない）。
+    private func popMore(for button: NSButton, replace: Selector, editor: Selector, isA: Bool) {
+        let menu = NSMenu()
+        for (title, action) in [(isA ? S.menuReplaceA : S.menuReplaceB, replace),
+                                (isA ? S.menuOpenEditorA : S.menuOpenEditorB, editor)] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 2), in: button)
+    }
+
     // MARK: - Merge（片方をもう片方へ適用。3-Way Merge とは別の単純な merge）
 
     /// いま選ばれている違い。テキスト diff（生の中身のときだけ）でなければ nil。
@@ -1249,17 +1860,95 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         return (merge.textRows, index)
     }
 
+    /// 真ん中の矢印（▷ ◁）でチェックを入れた違いを、まとめて適用する（下の「N 件を適用」）。
+    /// 後ろの違いから順に、メニューと同じ適用に渡す（前の違いの番号は、後ろを適用してもずれない）。
+    /// 1 件ごとに、取り消しの記録が残る（⌘Z で 1 件ずつ戻る）。途中で失敗したら、そこで止める。
+    /// クリップボード側へは書かない、というメニューの検査も同じに通す。
+    /// 読み直し（裏で行う）が済んでから、次の 1 件を適用する。読み直しが終わる前に次へ進むと、古い表のまま、
+    /// 違いの番号がずれる。**読み直しに失敗・タブが替わったときは、残りを捨てる**（取り消せない書き込みを続けない）。
+    @objc func applyChecked(_ sender: Any?) {
+        // 編集表示は、メモリ上の本文への適用で、その場で終わる（読み直しを待たない）。
+        if let editor = pane as? TextEditPane {
+            guard mayUse else { NSSound.beep(); return }
+            editor.applyChecked()
+            refreshTextApplyBar()
+            return
+        }
+        guard mayUse, let table = pane as? TextTable else { NSSound.beep(); return }
+        checkedQueue = table.checks.sorted { $0.key > $1.key }.map { ($0.key, $0.value) }
+        checkedSession = current
+        stepChecked()
+    }
+
+    private func stepChecked() {
+        guard let session = checkedSession, session === current, !checkedQueue.isEmpty else {
+            cancelChecked(); return
+        }
+        let (index, target) = checkedQueue.removeFirst()
+        guard mayUse, let t = pane as? TextTable,
+              !(target == .right ? session.isClipboardB : session.isClipboardA),
+              let spot = t.selectSpot(index) else { NSSound.beep(); cancelChecked(); return }
+        spots.select(spot)
+        if checkedQueue.isEmpty { checkedSession = nil } else { afterReload = true }
+        if !applyMerge(into: target) { cancelChecked() }
+        else if checkedQueue.isEmpty { refreshTextApplyBar() }
+    }
+
+    /// 1 件の適用の読み直しが済んだ。続きがあれば、次へ。
+    private func continueChecked(after session: Session) {
+        guard afterReload else { return }
+        afterReload = false
+        if session === current, checkedSession === session { stepChecked() } else { cancelChecked() }
+    }
+
+    private func cancelChecked() {
+        checkedQueue = []; checkedSession = nil; afterReload = false
+        refreshTextApplyBar()
+    }
+
+    @objc private func clearChecked(_ sender: Any?) {
+        (pane as? TextTable)?.clearChecks()
+        (pane as? TextEditPane)?.clearChecks()
+        refreshTextApplyBar()
+    }
+
+    /// 下の適用の帯。チェックが 1 つ以上あるときだけ出す。
+    private func refreshTextApplyBar() {
+        let n = (pane as? TextTable)?.checks.count ?? (pane as? TextEditPane)?.checks.count ?? 0
+        textApplyBar.isHidden = n == 0
+        textApplyButton.title = S.t("\(n) 件を適用", "Apply \(n) item(s)")
+        textApplyButton.invalidateIntrinsicContentSize()
+        textApplyButton.needsDisplay = true
+    }
+
     @objc func applyLeftToRight(_ sender: Any?) { applyMerge(into: .right) }
     @objc func applyRightToLeft(_ sender: Any?) { applyMerge(into: .left) }
 
-    private func applyMerge(into target: TextRows.MergeTarget) {
+    @discardableResult
+    private func applyMerge(into target: TextRows.MergeTarget) -> Bool {
+        // 編集中は、ファイルでなく、画面の本文へ適用する（保存は ⌘S。⌘Z で戻せる）。
+        if let editor = pane as? TextEditPane {
+            guard mayUse, let index = editor.selectedHunk else { NSSound.beep(); return false }
+            return editor.applyHunk(index, into: target)
+        }
         guard mayUse, let (rows, index) = currentMergeHunk,
               let urlA, let urlB,
-              let result = rows.mergeResult(hunk: index, into: target) else { NSSound.beep(); return }
+              let result = rows.mergeResult(hunk: index, into: target) else { NSSound.beep(); return false }
         let data = result.data
         let url = target == .left ? urlA : urlB
         // 書き換える前の中身（いま表に出ているもの）。⌘Z で戻すために取っておく。
         let before = (target == .left ? rows.diff.left : rows.diff.right).data
+        // 書く直前に、ディスクが、比べたときのままか確かめる（ほかで書き換えられていたら、上書きしない）。
+        guard let onDisk = try? Data(contentsOf: url), onDisk == before else {
+            let alert = NSAlert()
+            alert.messageText = S.t("ほかで書き換えられています", "The file was changed elsewhere")
+            alert.informativeText = S.t("「\(url.lastPathComponent)」は、比べたあとに変わったので、適用しませんでした。読み直します。",
+                                        "“\(url.lastPathComponent)” changed after the comparison, so nothing was applied. Reloading.")
+            alert.alertStyle = .warning
+            alert.runModal()
+            load(a: urlA, b: urlB)
+            return false
+        }
         rememberPosition(modifyingLeft: target == .left, spot: index)
         do {
             try data.write(to: url, options: .atomic)
@@ -1288,8 +1977,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             let otherURL = target == .left ? urlB : urlA
             TimeMachineStore.shared.discardRedo(for: otherURL)
             load(a: urlA, b: urlB)
+            refreshHistory(force: true)   // 適用・取り消しの記録が、履歴に増減する
+            return true
         } catch {
             showWriteError(title: S.mergeWriteFailedTitle, url: url, why: error.localizedDescription)
+            return false
         }
     }
 
@@ -1297,6 +1989,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 切り替えたあとの記録は捨てる）。**書いた後に別の場所で変えられていたら戻さない** ──
     /// 戻すと、その変更を黙って消してしまう。
     @objc func undoMerge(_ sender: Any?) {
+        if let merge = pane as? Merge3Pane { guard mayUse else { NSSound.beep(); return }; merge.undo(); return }
+        if let editor = pane as? TextEditPane { guard mayUse else { NSSound.beep(); return }; editor.undo(); return }   // 編集中は、編集の取り消し
         guard mayUse, let urlA, let urlB else { NSSound.beep(); return }
         let session = current
         while let last = session.mergeHistory.last, last.url != urlA, last.url != urlB {
@@ -1339,6 +2033,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             session.mergeRedo.append(record)
             session.mergeMarks = record.marksBefore
             load(a: urlA, b: urlB)
+            refreshHistory(force: true)   // 適用・取り消しの記録が、履歴に増減する
         } catch {
             showWriteError(title: S.mergeUndoFailedTitle, url: record.url, why: error.localizedDescription)
         }
@@ -1347,6 +2042,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 戻した適用をやり直す（⌘⇧Z）。戻した直後の中身のままのときだけ ── 戻したあとに
     /// 別の場所で変えられていたら、その変更を消さない。
     @objc func redoMerge(_ sender: Any?) {
+        if let merge = pane as? Merge3Pane { guard mayUse else { NSSound.beep(); return }; merge.redo(); return }
+        if let editor = pane as? TextEditPane { guard mayUse else { NSSound.beep(); return }; editor.redo(); return }
         guard mayUse, let urlA, let urlB else { NSSound.beep(); return }
         let session = current
         while let last = session.mergeRedo.last, last.url != urlA, last.url != urlB {
@@ -1389,12 +2086,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             session.mergeHistory.append(record)
             session.mergeMarks = record.marksAfter
             load(a: urlA, b: urlB)
+            refreshHistory(force: true)   // 適用・取り消しの記録が、履歴に増減する
         } catch {
             showWriteError(title: S.mergeRedoFailedTitle, url: record.url, why: error.localizedDescription)
         }
     }
 
     private var canUndoMerge: Bool {
+        if let merge = pane as? Merge3Pane { return mayUse && merge.canUndo }
+        if let editor = pane as? TextEditPane { return mayUse && editor.canUndo }
         guard mayUse, let urlA, let urlB else { return false }
         if current.mergeHistory.contains(where: { $0.url == urlA || $0.url == urlB }) {
             return true
@@ -1404,6 +2104,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private var canRedoMerge: Bool {
+        if let merge = pane as? Merge3Pane { return mayUse && merge.canRedo }
+        if let editor = pane as? TextEditPane { return mayUse && editor.canRedo }
         guard mayUse, let urlA, let urlB else { return false }
         if current.mergeRedo.contains(where: { $0.url == urlA || $0.url == urlB }) {
             return true
@@ -1458,7 +2160,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: - 先頭／末尾へ（⌘↑ ⌘↓）
 
     /// 表が入っているスクロールビュー（Hex・テキスト・一覧・フォント）。画像・PDF は自前の見方なので nil。
-    private var paneScrollView: NSScrollView? { pane?.view as? NSScrollView }
+    private var paneScrollView: NSScrollView? {
+        // TextTable は地図との入れ物が view
+        (pane as? TextTable)?.scrollView ?? (pane as? TextEditPane)?.scrollView ?? (pane as? CSVPane)?.scrollView
+            ?? (pane as? Merge3Pane)?.scrollView ?? (pane as? ListPane)?.scrollView ?? pane?.view as? NSScrollView
+    }
 
     @objc func scrollToTop(_ sender: Any?) { scrollPane(toBottom: false) }
     @objc func scrollToBottom(_ sender: Any?) { scrollPane(toBottom: true) }
@@ -1474,7 +2180,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 表にキー入力を渡す（fn+↑↓ の PageUp／PageDown、↑↓ の 1 行移動が効くように）。
     /// 渡さないと、ファイルを開いた直後はどのキーも受け手がいない。
     private func focusPaneTable() {
-        guard mayUse, let table = paneScrollView?.documentView as? NSTableView else { return }
+        guard mayUse else { return }
+        // 編集表示は、本文にキーを渡す（渡さないと、見出しの `⋯` ボタンが、最初の受け手になり、青い印が出る）。
+        if let editor = pane as? TextEditPane { window?.makeFirstResponder(editor.leftTextView); return }
+        guard let table = paneScrollView?.documentView as? NSTableView else { return }
         window?.makeFirstResponder(table)
     }
 
@@ -1494,55 +2203,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 窓の上のボタン。メニューと同じ命令に絵を付けただけ（中身はメニューの action）。
     /// 初めて開いた人が、ドロップ以外の入口を見つけられるように。
+    /// ツールバーに出すのは、この 2 つだけ（前へ／次へは、最下部のステータスバーと ⌥↑ ⌥↓）。ほかの操作（左右を替える・外部エディタで開く・適用・
+    /// 元に戻す・閉じる）は、メニューとショートカットにあり、差分の横の小さな操作にも出す。
+    /// アイコンを並べない（WinMerge の好きなところは機能で、アイコンの行列ではない）。
     private enum Tool: String, CaseIterable {
-        case open, changeA, changeB, editorA, editorB, applyToRight, applyToLeft, undoMerge, timeMachine, previous, next, clear
+        case open, timeMachine
         var id: NSToolbarItem.Identifier { NSToolbarItem.Identifier(rawValue) }
         var label: String {
             switch self {
-            case .open:         return S.toolOpen
-            case .changeA:      return S.toolChangeA
-            case .changeB:      return S.toolChangeB
-            case .editorA:      return S.toolEditorA
-            case .editorB:      return S.toolEditorB
-            case .applyToRight: return S.toolApplyToRight
-            case .applyToLeft:  return S.toolApplyToLeft
-            case .undoMerge:    return S.toolUndoMerge
-            case .timeMachine:  return S.toolTimeMachine
-            case .previous:     return S.toolPrevious
-            case .next:         return S.toolNext
-            case .clear:        return S.toolClear
+            case .open:        return S.toolOpen
+            case .timeMachine: return S.toolTimeMachine
             }
         }
         var symbol: String {
             switch self {
-            case .open:         return "folder"
-            case .changeA:      return "rectangle.lefthalf.inset.filled"
-            case .changeB:      return "rectangle.righthalf.inset.filled"
-            case .editorA:      return "square.and.pencil"
-            case .editorB:      return "square.and.pencil"
-            case .applyToRight: return "arrow.right"
-            case .applyToLeft:  return "arrow.left"
-            case .undoMerge:    return "arrow.uturn.backward"
-            case .timeMachine:  return "clock.arrow.circlepath"
-            case .previous:     return "chevron.up"
-            case .next:         return "chevron.down"
-            case .clear:        return "xmark.circle"
+            case .open:        return "folder"
+            case .timeMachine: return "clock.arrow.circlepath"
             }
         }
         var action: Selector {
             switch self {
-            case .open:         return #selector(AppDelegate.openTwoFiles(_:))
-            case .changeA:      return #selector(MainWindowController.replaceA(_:))
-            case .changeB:      return #selector(MainWindowController.replaceB(_:))
-            case .editorA:      return #selector(MainWindowController.openLeftInEditor(_:))
-            case .editorB:      return #selector(MainWindowController.openRightInEditor(_:))
-            case .applyToRight: return #selector(MainWindowController.applyLeftToRight(_:))
-            case .applyToLeft:  return #selector(MainWindowController.applyRightToLeft(_:))
-            case .undoMerge:    return #selector(MainWindowController.undoMerge(_:))
-            case .timeMachine:  return #selector(MainWindowController.openTimeMachineSnapshot(_:))
-            case .previous:     return #selector(MainWindowController.previousSpot(_:))
-            case .next:         return #selector(MainWindowController.nextSpot(_:))
-            case .clear:        return #selector(MainWindowController.clearComparison(_:))
+            case .open:        return #selector(AppDelegate.openTwoFiles(_:))
+            case .timeMachine: return #selector(MainWindowController.openTimeMachineSnapshot(_:))
             }
         }
     }
@@ -1557,10 +2239,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Tool.open.id, Tool.changeA.id, Tool.changeB.id, .space,
-         Tool.editorA.id, Tool.editorB.id, .space,
-         Tool.applyToRight.id, Tool.applyToLeft.id, Tool.undoMerge.id, Tool.timeMachine.id, .space,
-         Tool.previous.id, Tool.next.id, .flexibleSpace, Tool.clear.id]
+        [Tool.open.id, .flexibleSpace, Tool.timeMachine.id]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -1580,29 +2259,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         return item
     }
 
-    /// ボタンのヒント。どのファイルを指すかを添える（左右のどちらか迷わないように）。
-    private static func tip(_ label: String, _ url: URL?) -> String {
-        url.map { label + " — " + $0.lastPathComponent } ?? label
-    }
-
-    /// 組が無いときは「左右を選び直す」「前へ／次へ」を灰色に。「開く」だけは常に。
-    /// 「消す」はタブが 2 つ以上あるか、今のタブに中身があるときだけ。
+    /// 組が無いときは「前へ／次へ」を灰色に。「開く」だけは常に。
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
         switch Tool(rawValue: item.itemIdentifier.rawValue) {
         case .open, .none: return mayUse
-        case .changeA: item.toolTip = Self.tip(S.toolChangeA, urlA); return mayUse
-        case .changeB: item.toolTip = Self.tip(S.toolChangeB, urlB); return mayUse
-        case .editorA:
-            item.toolTip = Self.tip(S.toolEditorA, urlA)
-            return mayUse && urlA != nil && canOpenInEditor && current.remoteA == nil
-        case .editorB:
-            item.toolTip = Self.tip(S.toolEditorB, urlB)
-            return mayUse && urlB != nil && canOpenInEditor && current.remoteB == nil
-        case .applyToRight, .applyToLeft: return mayUse && currentMergeHunk != nil
-        case .undoMerge: return canUndoMerge
         case .timeMachine: return mayUse && (urlA != nil || urlB != nil)
-        case .previous, .next: return pane != nil && mayUse
-        case .clear: return mayUse && (sessions.count > 1 || pane != nil)
         }
     }
 
@@ -1645,25 +2306,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         hintStack.addArrangedSubview(hintAlt)
         hintStack.addArrangedSubview(recentBlock)
 
-        let names = NSStackView(views: [labelA, labelB])
+        let names = NSStackView(views: [nameHead(path: pathA, button: moreA, side: #selector(showMoreA(_:))),
+                                        nameHead(path: pathB, button: moreB, side: #selector(showMoreB(_:)))])
         names.orientation = .horizontal
         names.distribution = .fillEqually
-        names.spacing = 16
 
         accessNote.font = .systemFont(ofSize: 11)
         accessNote.textColor = .secondaryLabelColor
         accessNote.alignment = .right
         accessNote.setContentHuggingPriority(.required, for: .horizontal)
-        let summaryRow = NSStackView(views: [summary, accessNote])
-        summaryRow.orientation = .horizontal
-        summaryRow.distribution = .fill
-        summary.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let header = NSStackView(views: [names, summaryRow])
+        let header = NSStackView(views: [names])
         header.orientation = .vertical
         header.alignment = .leading
         header.spacing = 4
-        header.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 8, right: 16)
+        header.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 8, right: 16)
         header.translatesAutoresizingMaskIntoConstraints = false
         headerBox.addSubview(header)
         NSLayoutConstraint.activate([
@@ -1673,22 +2330,52 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             header.bottomAnchor.constraint(equalTo: headerBox.bottomAnchor),
         ])
 
-        let split = NSSplitView()
-        split.isVertical = true
-        split.dividerStyle = .thin
-        split.addArrangedSubview(paneHost)
-        split.addArrangedSubview(spots.scrollView)
-        split.setHoldingPriority(.defaultLow, forSubviewAt: 0)
-        split.setHoldingPriority(.defaultHigh, forSubviewAt: 1)
-        spots.scrollView.widthAnchor.constraint(greaterThanOrEqualToConstant: 230).isActive = true
-        spots.scrollView.widthAnchor.constraint(lessThanOrEqualToConstant: 320).isActive = true
+        bodySplit.isVertical = true
+        bodySplit.dividerStyle = .thin
+        bodySplit.addArrangedSubview(paneHost)
+        bodySplit.addArrangedSubview(historyPanel)
+        bodySplit.setHoldingPriority(.defaultLow, forSubviewAt: 0)
+        bodySplit.setHoldingPriority(.defaultHigh, forSubviewAt: 1)
+        let minW = historyPanel.widthAnchor.constraint(greaterThanOrEqualToConstant: HistoryPanel.minWidth)
+        let maxW = historyPanel.widthAnchor.constraint(lessThanOrEqualToConstant: 380)
+        minW.priority = .init(999); maxW.priority = .init(999)
+        NSLayoutConstraint.activate([minW, maxW])
+        historyPanel.isHidden = !historyShown
+        historyPanel.onSideChange = { [weak self] in self?.clearHistorySelection(); self?.refreshHistory(force: true) }
+        historyPanel.onSelect = { [weak self] item, older in self?.selectHistory(item, older: older) }
+        historyPanel.onExitPreview = { [weak self] in self?.exitHistoryPreview() }
+        bodySplit.setContentHuggingPriority(.defaultLow, for: .vertical)
+        bodySplit.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        statusBar.onShowList = { [weak self] button in self?.showSpotsList(from: button) }
+        statusBar.setContentHuggingPriority(.required, for: .vertical)
 
         timelineBar.isHidden = true
-        let root = NSStackView(views: [headerBox, timelineBar, split])
+        textApplyButton.target = self
+        textApplyButton.action = #selector(applyChecked(_:))
+        textClearButton.title = S.t("チェックを外す", "Clear")
+        textClearButton.bezelStyle = .inline
+        textClearButton.controlSize = .small
+        textClearButton.target = self
+        textClearButton.action = #selector(clearChecked(_:))
+        let applySpacer = NSView()
+        applySpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        for v in [textApplyButton, textClearButton, applySpacer] as [NSView] { textApplyBar.addArrangedSubview(v) }
+        textApplyBar.orientation = .horizontal
+        textApplyBar.spacing = 12
+        textApplyBar.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        textApplyBar.isHidden = true
+        let root = NSStackView(views: [headerBox, timelineBar, bodySplit, textApplyBar, statusBar])
         root.orientation = .vertical
         root.alignment = .leading
         root.spacing = 0
         root.translatesAutoresizingMaskIntoConstraints = false
+        // 縦に余った幅は、本体（bodySplit）が取る。見出し・ステータスバーなどは、固有の大きさを持たない NSView なので、
+        // 「伸びにくさの優先度」（hugging）は効かない。実際に伸びを抑えるのは、見出しの中の制約（優先度 250）。
+        // そこで本体に「できるだけ大きくなりたい」という弱い希望（優先度 100）を持たせて、余りが、必ず本体へ行くようにする。
+        // （以前は、引き分けのような決まり方で、本体が潰れて、見出しが伸びる画面が出た。）
+        let grow = bodySplit.heightAnchor.constraint(equalToConstant: 10_000)
+        grow.priority = NSLayoutConstraint.Priority(100)
+        grow.isActive = true
         content.addSubview(root)
         timelineBar.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
         hintCard.material = .popover
@@ -1704,11 +2391,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         // 左のタブ一覧（開いている比較。MRDown / MrEditor と同じ、左サイドバーの形）。
         tabs.scrollView.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(tabs.scrollView)
+        let tabsWidthConstraint = tabs.scrollView.widthAnchor.constraint(equalToConstant: Self.tabSidebarWidth(tabCount: sessions.count))
+        tabsWidth = tabsWidthConstraint
+        tabs.scrollView.isHidden = tabsWidthConstraint.constant == 0
         NSLayoutConstraint.activate([
             tabs.scrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             tabs.scrollView.topAnchor.constraint(equalTo: content.topAnchor),
             tabs.scrollView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            tabs.scrollView.widthAnchor.constraint(equalToConstant: 200),
+            tabsWidthConstraint,
         ])
 
         // 試用切れの板。表の上に被せる（表そのものは残しておき、鍵を入れたら戻る）。
@@ -1720,18 +2410,27 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         NSLayoutConstraint.activate([
             lock.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             lock.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            lock.topAnchor.constraint(equalTo: split.topAnchor),
+            lock.topAnchor.constraint(equalTo: paneHost.topAnchor),
             lock.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
 
+        // 見出しを、左右の文字の列の真上へ（TextTable の並び: 行番号 56｜文字｜矢印の列 40｜行番号 56｜文字｜地図 16）。
+        names.translatesAutoresizingMaskIntoConstraints = false
+        names.spacing = 112
+        NSLayoutConstraint.activate([
+            names.leadingAnchor.constraint(equalTo: paneHost.leadingAnchor, constant: 62),
+            names.trailingAnchor.constraint(equalTo: paneHost.trailingAnchor, constant: -(DiffMapView.width + 6)),
+        ])
         NSLayoutConstraint.activate([
             root.leadingAnchor.constraint(equalTo: tabs.scrollView.trailingAnchor),
             root.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             root.topAnchor.constraint(equalTo: content.topAnchor),
             root.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             headerBox.widthAnchor.constraint(equalTo: root.widthAnchor),
-            summaryRow.widthAnchor.constraint(equalTo: header.widthAnchor, constant: -32),
-            split.widthAnchor.constraint(equalTo: root.widthAnchor),
+            bodySplit.widthAnchor.constraint(equalTo: root.widthAnchor),
+            statusBar.widthAnchor.constraint(equalTo: root.widthAnchor),
+            textApplyBar.widthAnchor.constraint(equalTo: root.widthAnchor),
+            textApplyBar.heightAnchor.constraint(equalToConstant: 44),
             hintStack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             hintStack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
             hintCard.leadingAnchor.constraint(equalTo: hintStack.leadingAnchor, constant: -28),
@@ -1747,8 +2446,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 final class SpotList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     let tableView = NSTableView()
     let scrollView = NSScrollView()
-    var titles: [String] = [] { didSet { tableView.reloadData() } }
+    var titles: [String] = [] { didSet { selected = nil; tableView.reloadData(); onChange?() } }
     var onSelect: ((Int) -> Void)?
+    /// いま選んでいる違い（ステータスバーの「2 / 3」）と、その変化。
+    private(set) var selected: Int?
+    var onChange: (() -> Void)?
     private var suppress = false
 
     override init() {
@@ -1778,6 +2480,7 @@ final class SpotList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         tableView.selectRowIndexes(IndexSet(integer: i), byExtendingSelection: false)
         tableView.scrollRowToVisible(i)
         suppress = false
+        if selected != i { selected = i; onChange?() }
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { titles.count }
@@ -1793,6 +2496,8 @@ final class SpotList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !suppress, tableView.selectedRow >= 0 else { return }
+        selected = tableView.selectedRow
+        onChange?()
         onSelect?(tableView.selectedRow)
     }
 }

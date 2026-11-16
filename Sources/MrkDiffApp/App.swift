@@ -28,6 +28,15 @@ public enum MrkDiffApp {
     @MainActor
     public static func main() {
         let app = NSApplication.shared
+        #if DEBUG
+        // 確認用：`MRKDIFF_APPEARANCE=dark`（または light）で、このアプリだけ、外観を決める（システムの設定は、変えない）。
+        // 起動の引数（`-AppleInterfaceStyle Dark`）では、アプリごとの外観は変わらないため。製品版には、入らない。
+        switch ProcessInfo.processInfo.environment["MRKDIFF_APPEARANCE"] {
+        case "dark": app.appearance = NSAppearance(named: .darkAqua)
+        case "light": app.appearance = NSAppearance(named: .aqua)
+        default: break
+        }
+        #endif
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.regular)
@@ -66,7 +75,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let args = CommandLine.arguments.dropFirst().filter { arg in
             !arg.hasPrefix("-") && (FileManager.default.fileExists(atPath: arg) || arg.contains(":"))
         }
-        if args.count == 2 {
+        // `MrkDiff --merge3 [--wait] 自分 元 相手 [結果の書き出し先]`（git mergetool の LOCAL BASE REMOTE MERGED と同じ順）。
+        // 共通の元は、両方が足したときは存在しないパスで渡される。存在で絞らず、並びのまま読む。
+        let mergeArgs = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
+        if CommandLine.arguments.contains("--merge3"), mergeArgs.count >= 3 {
+            let urls = mergeArgs.map { URL(fileURLWithPath: $0) }
+            let waiting = CommandLine.arguments.contains("--wait")
+            let opened = frontOrNewWindow().openMerge3(mine: urls[0], base: urls[1], theirs: urls[2], output: urls.count >= 4 ? urls[3] : nil,
+                                                       waitForExit: waiting)
+            // git mergetool（--wait）で開けなかったら、解消していないので、終了コード 1 で終わる
+            // （`trustExitCode` のもとでは、0 で終わると、競合マーカー入りのファイルが解消済みにされる）。
+            if waiting, !opened { exit(1) }
+        } else if CommandLine.arguments.contains("--merge3") {
+            // 引数が足りない。黙って通常起動しない（何も開かない理由が、分からなくなる）。
+            let usage = "MrkDiff: --merge3 には、自分・共通の元・相手の 3 つのファイル（と、結果の書き出し先）が要ります。"
+                + " / --merge3 needs three files: mine, base, theirs (and optionally the output)."
+            FileHandle.standardError.write(Data((usage + "\n").utf8))
+            if CommandLine.arguments.contains("--wait") { exit(1) }   // git mergetool：解消していない
+            let alert = NSAlert()
+            alert.messageText = S.t("3-way マージを開けません", "Cannot open the 3-way merge")
+            alert.informativeText = S.t("自分・共通の元・相手の、3 つのファイルを指定してください。", "Specify three files: mine, base and theirs.")
+            alert.runModal()
+            newWindow()
+        } else if args.count == 2 {
             // `MrkDiff a.txt host:/path/a.txt` のように、ssh 先も渡せる（CLI の `mrdiff` と同じ書き方）。
             let sides = args.map { arg -> Endpoint in
                 PathInput.parseRemote(arg).map { .remote($0) } ?? .local(URL(fileURLWithPath: arg))
@@ -84,7 +115,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    /// git mergetool から起動されたマージは、ウインドウを閉じたら終わる（git が、終了を待っている）。
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { MergeToolRun.isWaiting }
+
+    /// 終わる前に、未保存の編集を確かめる（保存する・しない・やめる）。
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // 全部の窓の確認が済んでから、「保存しない」の後始末をする（途中で「やめる」なら、何も捨てない）。
+        CloseCoordinator.run(windows) { window, discards in window.confirmCanClose(collecting: &discards) }
+            ? .terminateNow : .terminateCancel
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         if !CaptureMode.isEnabled {
@@ -92,6 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
             ClipboardScratch.removeAll()
             TimeMachineScratch.removeAll()
         }
+        MergeToolRun.exitIfWaiting()   // git mergetool へ、終了コードを返す
     }
 
     /// Finder から 2 つ選んで開いたとき。1 つだけなら空の窓に載せて、もう 1 つを待つ。
@@ -132,6 +172,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
     }
 
     // MARK: - メニュー
+
+    /// 3-way マージ：自分・共通の元・相手を、順に選ぶ。結果を書く先は、保存のときに決める。
+    @objc func openMerge3Files(_ sender: Any?) {
+        let target = frontOrNewWindow()
+        let steps = [(S.t("自分のファイル", "Your file (mine)"), S.t("自分が変更した版", "The version you changed")),
+                     (S.t("共通の元のファイル", "Common ancestor (base)"), S.t("どちらも変更する前の版", "The version before either change")),
+                     (S.t("相手のファイル", "Their file (theirs)"), S.t("相手が変更した版", "The version they changed"))]
+        func ask(_ i: Int, _ picked: [URL]) {
+            let panel = NSOpenPanel()
+            panel.title = S.t("3-way マージ（\(i + 1) / 3）", "3-Way Merge (\(i + 1) of 3)")
+            panel.message = steps[i].0 + " — " + steps[i].1
+            panel.prompt = i == 2 ? S.t("マージを開く", "Open Merge") : S.t("次へ", "Next")
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = false
+            panel.begin { response in
+                guard response == .OK, let url = panel.url else { return }
+                if i == 2 { target.openMerge3(mine: picked[0], base: picked[1], theirs: url, output: nil) } else { ask(i + 1, picked + [url]) }
+            }
+        }
+        ask(0, [])
+    }
 
     @objc func openTwoFiles(_ sender: Any?) {
         // どのタブへ入れるかは、パネルを出す前に決めておく。パネルを閉じた直後は
@@ -283,6 +344,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let open = NSMenuItem(title: S.menuOpen, action: #selector(openTwoFiles(_:)), keyEquivalent: "o")
         open.target = self
         fileMenu.addItem(open)
+        let openMerge3 = NSMenuItem(title: S.t("3 つのファイルでマージ…", "3-Way Merge…"), action: #selector(openMerge3Files(_:)), keyEquivalent: "")
+        openMerge3.target = self
+        fileMenu.addItem(openMerge3)
         let openPath = NSMenuItem(title: S.menuOpenByPath, action: #selector(openByPath(_:)), keyEquivalent: "o")
         openPath.keyEquivalentModifierMask = [.command, .shift]
         openPath.target = self
@@ -326,6 +390,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let tm = NSMenuItem(title: S.menuTimeMachine, action: #selector(MainWindowController.openTimeMachineSnapshot(_:)), keyEquivalent: "t")
         tm.keyEquivalentModifierMask = [.command, .option]
         fileMenu.addItem(tm)
+        fileMenu.addItem(NSMenuItem(title: S.t("保存", "Save"), action: #selector(MainWindowController.saveEdits(_:)), keyEquivalent: "s"))
         fileMenu.addItem(withTitle: S.menuClose, action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
@@ -369,6 +434,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         }
         layoutItem.submenu = layoutMenu
         viewMenu.addItem(layoutItem)
+        let editMode = NSMenuItem(title: S.t("編集モード", "Edit Mode"), action: #selector(MainWindowController.toggleEditMode(_:)), keyEquivalent: "e")
+        editMode.keyEquivalentModifierMask = [.command]
+        viewMenu.addItem(editMode)
+        let history = NSMenuItem(title: S.t("履歴", "History"), action: #selector(MainWindowController.toggleHistory(_:)), keyEquivalent: "y")
+        history.keyEquivalentModifierMask = [.command]
+        viewMenu.addItem(history)
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
 
@@ -476,7 +547,6 @@ extension Notification.Name {
     /// ライセンスの状態が変わった（鍵を入れた・外した）。窓が表示を引き直す。
     static let accessChanged = Notification.Name("MrkDiff.accessChanged")
 }
-
 
 /// 「パスを指定して開く」の入力欄が Esc を受けたときの動き。文字があれば欄を空にし、
 /// 空ならダイアログを閉じる（キャンセル）。検索欄は Esc を自分で受けるので、ダイアログの

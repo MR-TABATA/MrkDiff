@@ -2,6 +2,8 @@ import Foundation
 import SQLite3
 import CryptoKit
 
+// C のマクロ `SQLITE_TRANSIENT` と同じ名前にしている（検索しやすいように）。
+// swiftlint:disable:next identifier_name
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 /// 差分タイムマシンの永続化ストレージ（SQLite）。
@@ -111,6 +113,8 @@ public final class TimeMachineStore {
 
     public static let shared: TimeMachineStore = {
         let store = try? TimeMachineStore(path: defaultDatabaseURL.path)
+        // ファイルの DB が開けなかったときの退避先（メモリ上の DB。ここが開けないのは、SQLite 自体が使えないとき＝続けられない）。
+        // swiftlint:disable:next force_try
         return store ?? (try! TimeMachineStore(path: ":memory:"))
     }()
 
@@ -174,7 +178,7 @@ public final class TimeMachineStore {
             identical INTEGER NOT NULL
         );
 
-        CREATE INDEX IF NOT EXISTS idx_comparisons_sources 
+        CREATE INDEX IF NOT EXISTS idx_comparisons_sources
         ON comparisons(source_a, source_b, compared_at DESC);
 
         CREATE TABLE IF NOT EXISTS merge_journal (
@@ -191,7 +195,7 @@ public final class TimeMachineStore {
             user_note TEXT
         );
 
-        CREATE INDEX IF NOT EXISTS idx_merge_journal_url 
+        CREATE INDEX IF NOT EXISTS idx_merge_journal_url
         ON merge_journal(target_url, applied_at DESC);
         """
         try execute(ddl)
@@ -360,6 +364,39 @@ public final class TimeMachineStore {
                 throw StoreError.executionFailed(String(cString: sqlite3_errmsg(db)))
             }
             return sqlite3_last_insert_rowid(db)
+        }
+    }
+
+    /// 履歴の一覧用：このファイルへの適用の記録（新しい順）。中身（ブロブ）は読まない。
+    public struct MergeEntry: Equatable {
+        public let id: Int64
+        public let appliedAt: Date
+        public let spotIndex: Int
+        public let beforeHash: String
+        public let afterHash: String
+        public let undone: Bool
+    }
+
+    public func mergeEntries(for targetURL: URL) -> [MergeEntry] {
+        queue.sync {
+            var stmt: OpaquePointer?
+            let sql = """
+            SELECT id, applied_at, spot_index, before_hash, after_hash, undone
+            FROM merge_journal WHERE target_url = ? ORDER BY applied_at DESC, id DESC;
+            """
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_text(stmt, 1, targetURL.path, -1, SQLITE_TRANSIENT)
+            var out: [MergeEntry] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let b = sqlite3_column_text(stmt, 3), let a = sqlite3_column_text(stmt, 4) else { continue }
+                out.append(MergeEntry(id: sqlite3_column_int64(stmt, 0),
+                                      appliedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 1)),
+                                      spotIndex: Int(sqlite3_column_int(stmt, 2)),
+                                      beforeHash: String(cString: b), afterHash: String(cString: a),
+                                      undone: sqlite3_column_int(stmt, 5) == 1))
+            }
+            return out
         }
     }
 
@@ -677,11 +714,9 @@ public final class TimeMachineStore {
 
             var uniqueAsc: [SnapshotItem] = []
             var seenHashes = Set<String>()
-            for item in items {
-                if !seenHashes.contains(item.hash) {
-                    seenHashes.insert(item.hash)
-                    uniqueAsc.append(item)
-                }
+            for item in items where !seenHashes.contains(item.hash) {
+                seenHashes.insert(item.hash)
+                uniqueAsc.append(item)
             }
 
             // 返却は仕様通り最新順（DESC）にする

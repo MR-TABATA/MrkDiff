@@ -11,7 +11,10 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
 
     let tableView = NSTableView()
     let scrollView = NSScrollView()
-    var view: NSView { scrollView }
+    /// 表の右に、違いの地図（ロケーションペイン）を並べた入れ物。
+    private let container = NSView()
+    let map = DiffMapView()
+    var view: NSView { container }
 
     let rows: TextRows
     /// 要約に添える 1 句（Word の「本文以外の部品が N 個違う」）。
@@ -21,10 +24,35 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     /// 一致するパスが無い hunk は nil のまま ── その添字は既定のラベルに戻る。
     var structuredLabels: [String?]?
     /// merge を出してよいか（`MainWindowController` が生のテキスト diff のときだけ立てる）。
-    var isMergeable = false
+    var isMergeable = false { didSet { if oldValue != isMergeable { updateGutterVisibility() } } }
+    /// 真ん中の矢印（▷ ◁）でチェックを入れた違い（違いの添字 → 書き換える側）。窓の「適用」ボタンがまとめて使う。
+    /// 表は、読み直すたびに作り直すので、適用や再読み込みのあとは、空に戻る（添字がずれた印を残さない）。
+    private(set) var checks: [Int: TextRows.MergeTarget] = [:]
+    /// チェックが増減したとき（件数）。
+    var onChecksChanged: ((Int) -> Void)?
+
+    /// 違い `hunk` を、`target` へ写す対象に入れる／外す（同じ向きをもう一度押すと外れる。別の向きなら向きを替える）。
+    func toggleCheck(hunk: Int, target: TextRows.MergeTarget) {
+        guard isMergeable, rows.hunks.indices.contains(hunk) else { return }
+        if checks[hunk] == target { checks[hunk] = nil } else { checks[hunk] = target }
+        if let row = rows.hunks.indices.contains(hunk) ? rows.hunks[hunk].row : nil, row < tableView.numberOfRows {
+            tableView.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integersIn: 0..<tableView.numberOfColumns))
+        }
+        onChecksChanged?(checks.count)
+    }
+
+    func clearChecks() {
+        guard !checks.isEmpty else { return }
+        let rowsToDraw = IndexSet(checks.keys.compactMap { rows.hunks.indices.contains($0) ? rows.hunks[$0].row : nil }.filter { $0 < tableView.numberOfRows })
+        checks = [:]
+        tableView.reloadData(forRowIndexes: rowsToDraw, columnIndexes: IndexSet(integersIn: 0..<tableView.numberOfColumns))
+        onChecksChanged?(0)
+    }
+    /// 表の行 → その行から始まる違い（[→][←] は違いの先頭行にだけ出す）。
+    private lazy var hunkAtRow: [Int: Int] = Dictionary(uniqueKeysWithValues: rows.hunks.enumerated().map { ($1.row, $0) })
     var textRows: TextRows { rows }
     var currentHunkIndex: Int? { currentSpot }
-    private var currentSpot: Int?
+    private var currentSpot: Int? { didSet { map.currentSpan = currentSpot } }
     /// 表の行をクリックして違いが選ばれたとき（右の一覧の選択を合わせるため）。違いの外なら nil。
     var onSpotSelected: ((Int?) -> Void)?
     private var selectingProgrammatically = false
@@ -44,20 +72,26 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
 
     /// 色。地は薄く、行内の変わった範囲だけ濃く。
     enum Tint {
-        static let removed = NSColor.systemRed.withAlphaComponent(0.10)
-        static let added = NSColor.systemGreen.withAlphaComponent(0.12)
-        static let changed = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.12)
-        static let inline = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.45)
+        static let removed = NSColor.systemRed.withAlphaComponent(0.20)
+        static let added = NSColor.systemGreen.withAlphaComponent(0.22)
+        static let changed = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.22)
+        static let inline = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.60)
         /// 統合表示の行内の変わった範囲。左（消えた）は赤、右（足された）は緑。
         static let inlineRemoved = NSColor.systemRed.withAlphaComponent(0.40)
         static let inlineAdded = NSColor.systemGreen.withAlphaComponent(0.42)
         /// 直前のマージで持ってきた行（青。差分の赤・緑・橙と混ざらない色）。
         static let merged = NSColor.systemBlue.withAlphaComponent(0.20)
         static let collapsed = NSColor(calibratedWhite: 0.5, alpha: 0.08)
+        /// 変わった行の文字色（Beyond Compare と同じく、赤み）。行内の変わった範囲は、さらに濃く太く。
+        static let changedText = NSColor(name: nil) { a in
+            a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor(calibratedRed: 1.0, green: 0.62, blue: 0.58, alpha: 1)
+                : NSColor(calibratedRed: 0.70, green: 0.10, blue: 0.10, alpha: 1)
+        }
     }
 
     enum Column: String, CaseIterable {
-        case numA, textA, numB, textB
+        case numA, textA, gutter, numB, textB
     }
 
     init(rows: TextRows) {
@@ -70,6 +104,12 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
                 col.title = ""
                 col.width = Self.numberWidth
                 col.minWidth = Self.numberWidth
+                col.resizingMask = []
+            case .gutter:
+                col.title = ""
+                col.width = MergeGutterCell.width
+                col.minWidth = MergeGutterCell.width
+                col.maxWidth = MergeGutterCell.width
                 col.resizingMask = []
             case .textA:
                 col.title = S.left
@@ -97,9 +137,66 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         tableView.allowsMultipleSelection = false
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         scrollView.documentView = tableView
-        scrollView.hasVerticalScroller = true
+        scrollView.hasVerticalScroller = false   // 縦のバーは出さない（右端の違いの地図が、位置の枠のドラッグで、バーの代わりをする。2 本は、しつこい・2026-11-16）
         scrollView.hasHorizontalScroller = true
         scrollView.borderType = .noBorder
+        buildMap()
+    }
+
+    // MARK: - 違いの地図
+
+    /// 地図の上端。表の見出しの行は、本文の領域に重なる（クリップの上の余白＝見出しの高さ）ので、そのぶん下げる。
+    private lazy var mapTop = map.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor)
+
+    private func buildMap() {
+        for v in [scrollView, map] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            scrollView.topAnchor.constraint(equalTo: container.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: map.leadingAnchor),
+            map.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            // 本文の行が並ぶ範囲（見出しの行の下〜横バーの上）に、そろえる。窓の全高だと、行と帯の位置がずれる。
+            mapTop,
+            map.bottomAnchor.constraint(equalTo: scrollView.contentView.bottomAnchor),
+            map.widthAnchor.constraint(equalToConstant: DiffMapView.width),
+        ])
+        map.onJump = { [weak self] row in
+            guard let self, self.visualRowCount > 0 else { return }
+            self.tableView.scrollRowToCenter(min(row, self.visualRowCount - 1))
+        }
+        map.onAlign = { [weak self] rows, y in self?.tableView.scrollRows(rows, toContentY: y) }
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
+                                               object: scrollView.contentView, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateMapViewport() }
+        }
+        updateMapSpans()
+    }
+
+    /// 塊の位置と総行数を取り直す（見せ方が変わって、表の行の並びが変わったとき）。
+    private func updateMapSpans() {
+        let total = visualRowCount
+        map.totalRows = total
+        map.spans = DiffMapView.spans(from: rows.hunks) { row in
+            guard isUnified else { return row }
+            return unifiedFirstLine.indices.contains(row) ? unifiedFirstLine[row] : total
+        }
+        map.currentSpan = currentSpot
+        updateMapViewport()
+    }
+
+    private func updateMapViewport() {
+        let r = tableView.rows(in: scrollView.contentView.bounds)
+        map.visible = r.length > 0 ? r.location..<(r.location + r.length) : nil
+        let inset = scrollView.contentView.contentInsets.top
+        if mapTop.constant != inset { mapTop.constant = inset }
+        let clip = scrollView.contentView.bounds.height - inset
+        let doc = visualRowCount > 0 ? tableView.rect(ofRow: visualRowCount - 1).maxY : 0
+        map.contentFraction = clip > 0 && doc > 0 ? min(1, doc / clip) : 1
     }
 
     /// 自動のとき、幅で並べ方が変わるなら組み直す。違いの選択（今の違い）は残す。
@@ -126,9 +223,10 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         tableView.reloadData()
         // 統合表示は 行番号（左）| 行番号（右）| 文字。文字の列は右の列を使い、左の文字の列は隠す。
         tableView.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(Column.textA.rawValue))?.isHidden = isUnified
+        updateGutterVisibility()
         // 統合表示は列の見出し（左／右）が要らない ── 左右はヘッダの「− 左」「+ 右」が言う。
         tableView.headerView = isUnified ? nil : NSTableHeaderView()
-        tableView.rowHeight = (Settings.fontSize * 1.6).rounded()
+        tableView.rowHeight = (Settings.fontSize * 1.4).rounded()
         // 背景色。指定があれば縞をやめて一色に（縞は色を持たない前提の飾り）。
         if let bg = Settings.background {
             tableView.backgroundColor = bg
@@ -138,6 +236,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             tableView.usesAlternatingRowBackgroundColors = false
         }
         tableView.reloadData()
+        updateMapSpans()
         if isUnified != wasUnified { onLayoutChanged?() }
     }
 
@@ -149,7 +248,10 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         return extraSummary.map { base + "  ·  " + $0 } ?? base
     }
 
-    var spotTitles: [String] {
+    var spotTitles: [String] { Self.spotTitles(rows: rows, structuredLabels: structuredLabels) }
+
+    /// 右の一覧に並べる違いの見出し。編集画面（`TextEditPane`）と共通。
+    static func spotTitles(rows: TextRows, structuredLabels: [String?]?) -> [String] {
         rows.hunks.enumerated().map { i, h in
             if let labels = structuredLabels, labels.indices.contains(i), let label = labels[i] { return label }
             let r = rows.rows[h.row]
@@ -278,6 +380,9 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         let v = tableView.makeRowView("textRow") { TextRowView() }
         v.table = tableView
         v.fullTint = nil
+        v.stripe = row % 2 == 1          // 交互の縞（フォルダ比較と同じ青の濃淡）
+        v.ghostLeft = false; v.ghostRight = false
+        v.edgeKind = .equal; v.edgeTop = false; v.edgeBottom = false
         if isUnified {
             let u = unifiedLines[row]
             let r = rows.rows[u.row]
@@ -302,12 +407,26 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         } else {
             v.leftTint = Self.tint(for: r.kind, side: .left)
             v.rightTint = Self.tint(for: r.kind, side: .right)
+            v.ghostLeft = r.kind == .added       // 右にだけある行の、左は、空白
+            v.ghostRight = r.kind == .removed
             // マージで持ってきた行は、書き換えた側だけ青く塗る。
             let merged = mergedSides(r)
             if merged.left { v.leftTint = Self.Tint.merged }
             if merged.right { v.rightTint = Self.Tint.merged }
+            let e = edge(row: row)
+            v.edgeKind = e.kind; v.edgeTop = e.top; v.edgeBottom = e.bottom
         }
         return v
+    }
+
+    /// 違いの塊の上端・下端か（左右表示のみ。折りたたみ行・マージ済みの行には引かない）。
+    private func edge(row: Int) -> (kind: TextRows.Kind, top: Bool, bottom: Bool) {
+        let r = rows.rows[row]
+        guard r.collapsedCount == nil, r.kind != .equal, !isMerged(r) else { return (.equal, false, false) }
+        func same(_ i: Int) -> Bool {
+            rows.rows.indices.contains(i) && rows.rows[i].kind == r.kind && rows.rows[i].collapsedCount == nil && !isMerged(rows.rows[i])
+        }
+        return (r.kind, !same(row - 1), !same(row + 1))
     }
 
     /// 直前のマージで持ってきた行か（適用したあとは、もう両側で同じ行）。
@@ -332,27 +451,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
               row >= 0, row < visualRowCount else { return nil }
         let cell = tableView.makeLabelCell(tableColumn.identifier, font: font)
         cell.font = font
-        if isUnified {
-            let u = unifiedLines[row]
-            let r = rows.rows[u.row]
-            if let hidden = r.collapsedCount {
-                cell.attributedStringValue = column == .textB ? collapsedLabel(hidden) : NSAttributedString(string: "")
-                return cell
-            }
-            // 変わった行は 2 行に開いてある。行番号は文字を取る側のものだけ。
-            let hasLeft = u.side != .right, hasRight = u.side != .left
-            let (l, rr) = rows.inlineRanges(r)
-            switch column {
-            case .numA: cell.attributedStringValue = number(hasLeft ? r.left : nil)
-            case .numB: cell.attributedStringValue = number(hasRight ? r.right : nil)
-            case .textA: cell.attributedStringValue = NSAttributedString(string: "")
-            case .textB:
-                cell.attributedStringValue = u.side == .left
-                    ? line(rows.leftText(r), ranges: l, mark: Tint.inlineRemoved)
-                    : line(rows.rightText(r), ranges: rr, mark: Tint.inlineAdded)
-            }
-            return cell
-        }
+        if isUnified { return unifiedCell(cell, column: column, row: row) }
         let r = rows.rows[row]
         if let hidden = r.collapsedCount {
             // 畳んだ行の中身は要らない（どれも同じ）。文言は左の列だけに出す。
@@ -360,23 +459,72 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             return cell
         }
         switch column {
+        case .gutter: return gutterCell(row: row)
         case .numA: cell.attributedStringValue = number(r.left)
         case .numB: cell.attributedStringValue = number(r.right)
         case .textA:
             let (l, _) = rows.inlineRanges(r)
-            cell.attributedStringValue = line(rows.leftText(r), ranges: l)
+            cell.attributedStringValue = line(rows.leftText(r), ranges: l, changed: r.kind == .changed)
         case .textB:
             let (_, rr) = rows.inlineRanges(r)
-            cell.attributedStringValue = line(rows.rightText(r), ranges: rr)
+            cell.attributedStringValue = line(rows.rightText(r), ranges: rr, changed: r.kind == .changed)
         }
+        return cell
+    }
+
+    /// 統合表示（1 列）の 1 マス。
+    private func unifiedCell(_ cell: NSTextField, column: Column, row: Int) -> NSView {
+        let u = unifiedLines[row]
+        let r = rows.rows[u.row]
+        if let hidden = r.collapsedCount {
+            cell.attributedStringValue = column == .textB ? collapsedLabel(hidden) : NSAttributedString(string: "")
+            return cell
+        }
+        // 変わった行は 2 行に開いてある。行番号は文字を取る側のものだけ。
+        let hasLeft = u.side != .right, hasRight = u.side != .left
+        let (l, rr) = rows.inlineRanges(r)
+        switch column {
+        case .numA: cell.attributedStringValue = number(hasLeft ? r.left : nil)
+        case .numB: cell.attributedStringValue = number(hasRight ? r.right : nil)
+        case .textA, .gutter: cell.attributedStringValue = NSAttributedString(string: "")
+        case .textB:
+            cell.attributedStringValue = u.side == .left
+                ? line(rows.leftText(r), ranges: l, mark: Tint.inlineRemoved)
+                : line(rows.rightText(r), ranges: rr, mark: Tint.inlineAdded)
+        }
+        return cell
+    }
+
+    // MARK: - 差分の横の [→][←]
+
+    /// 左右表示では、常に出す（左右の境の線と、差分の色の帯）。**矢印だけ**が、生の中身のときだけ
+    /// （統合表示・整形し直した表示・履歴のプレビューは、書き戻せない。矢印は `gutterCell` が出し分ける）。
+    private func updateGutterVisibility() {
+        tableView.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(Column.gutter.rawValue))?.isHidden = isUnified
+    }
+
+    private func gutterCell(row: Int) -> NSView {
+        let id = NSUserInterfaceItemIdentifier("gutterCell")
+        let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? MergeGutterCell) ?? {
+            let c = MergeGutterCell(); c.identifier = id; return c
+        }()
+        let hunk = isMergeable && !isUnified && rows.rows[row].collapsedCount == nil ? hunkAtRow[row] : nil
+        let r = rows.rows[row]
+        let band: TextRows.Kind? = (r.collapsedCount == nil && r.kind != .equal) ? r.kind : nil
+        let e = edge(row: row)
+        cell.edge = (e.kind, e.top, e.bottom)
+        cell.configure(visible: hunk != nil, kind: hunk.map { rows.hunks[$0].kind }, band: band,
+                       checked: hunk.flatMap { checks[$0] })
+        cell.onRight = { [weak self] in if let hunk { self?.toggleCheck(hunk: hunk, target: .right) } }
+        cell.onLeft = { [weak self] in if let hunk { self?.toggleCheck(hunk: hunk, target: .left) } }
         return cell
     }
 
     // MARK: - 1 行の組み立て
 
-    private enum Side { case left, right }
+    enum Side { case left, right }
 
-    private static func tint(for kind: TextRows.Kind, side: Side) -> NSColor? {
+    static func tint(for kind: TextRows.Kind, side: Side) -> NSColor? {
         switch kind {
         case .equal:   return nil
         case .changed: return Tint.changed
@@ -398,10 +546,12 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
     /// タブは 4 桁に開く（NSTextField はタブ幅を持たないので、開かないと詰まって見える）。
     /// `Settings.showInvisibles` が立っていれば、開いたタブの頭を `→`、スペースを `·` にする
     /// ── どちらも幅は変えない（1 文字 → 1 文字）ので、下の行内ハイライトの位置計算に影響しない。
-    private func line(_ text: String?, ranges: [Range<Int>], mark: NSColor = Tint.inline) -> NSAttributedString {
+    private func line(_ text: String?, ranges: [Range<Int>], mark: NSColor = Tint.inline,
+                      changed: Bool = false) -> NSAttributedString {
         guard let text else { return NSAttributedString(string: "") }
         let out = NSMutableAttributedString(string: Self.displayText(text),
-                                            attributes: [.font: font, .foregroundColor: Settings.text])
+                                            attributes: [.font: font,
+                                                         .foregroundColor: changed ? Tint.changedText : Settings.text])
         guard !ranges.isEmpty, !text.contains("\t") else { return out }
         // 範囲は Character 単位（CharDiff の約束）。NSString の UTF-16 の位置へ写す。
         let chars = Array(text)
@@ -410,7 +560,11 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             guard hi > lo else { continue }
             let start = String(chars[0..<lo]).utf16.count
             let len = String(chars[lo..<hi]).utf16.count
-            out.addAttribute(.backgroundColor, value: mark, range: NSRange(location: start, length: len))
+            let range = NSRange(location: start, length: len)
+            out.addAttribute(.backgroundColor, value: mark, range: range)
+            if changed {   // 変わった範囲は太く（等幅なので、桁はずれない）
+                out.addAttribute(.font, value: Settings.font(weight: .bold), range: range)
+            }
         }
         return out
     }
@@ -432,9 +586,29 @@ final class TextRowView: OutlineRowView {
     /// 統合表示（1 列）のとき、行ぜんぶを塗る色。
     var fullTint: NSColor?
     weak var table: NSTableView?
+    /// 違いの塊の上端・下端の線（種類の色）。
+    var edgeKind: TextRows.Kind = .equal
+    var edgeTop = false
+    var edgeBottom = false
+    /// 奇数行＝縞（地の上に、薄い青を敷く。色の付いた行は、その上に重なる）。
+    var stripe = false
+    /// その側に、行が無い（反対側にだけある行の、空白）。縞を敷かない ── 縞が透けると、空白が、まだらになる。
+    var ghostLeft = false
+    var ghostRight = false
 
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
+        defer { HunkEdges.draw(in: bounds, kind: edgeKind, top: edgeTop, bottom: edgeBottom) }
+        if stripe {
+            ListPane.Tint.stripe.withAlphaComponent(0.7).setFill()
+            if ghostLeft || ghostRight, fullTint == nil, let table {
+                let end = table.rect(ofColumn: 1).maxX + table.intercellSpacing.width / 2
+                if !ghostLeft { NSRect(x: 0, y: 0, width: end, height: bounds.height).fill() }
+                if !ghostRight { NSRect(x: end, y: 0, width: bounds.width - end, height: bounds.height).fill() }
+            } else {
+                bounds.fill()
+            }
+        }
         if let fullTint {
             fullTint.setFill()
             bounds.fill()
@@ -452,4 +626,79 @@ final class TextRowView: OutlineRowView {
             NSRect(x: leftEnd, y: 0, width: bounds.width - leftEnd, height: bounds.height).fill()
         }
     }
+}
+
+/// 左右の文字の間の細い列。違いの先頭行に ◁ ▷（チェックボックス）を出す。
+/// 未チェックは輪郭だけ。押すと、その向きが塗りつぶし（アクセント色）になり、もう一方は消える（もう一度押すと外れる）。
+@MainActor
+final class MergeGutterCell: NSView {
+    static let width: CGFloat = 40
+    var onRight: (() -> Void)?
+    var onLeft: (() -> Void)?
+    private let right = NSButton()
+    private let left = NSButton()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        for (b, tip, action) in [(right, S.menuApplyToRight, #selector(tapRight)),
+                                 (left, S.menuApplyToLeft, #selector(tapLeft))] {
+            b.imagePosition = .imageOnly
+            b.isBordered = false
+            b.toolTip = tip
+            b.target = self
+            b.action = action
+            b.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(b)
+            b.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
+            b.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        }
+        left.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1).isActive = true
+        right.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1).isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
+
+    /// 差分の行では、背骨を種類の色で塗る（左右の差分が、帯でつながって見える）。
+    private var band: NSColor?
+    var edge: (kind: TextRows.Kind, top: Bool, bottom: Bool) = (.equal, false, false) { didSet { needsDisplay = true } }
+
+    override var isFlipped: Bool { true }
+
+    func configure(visible: Bool, kind: TextRows.Kind?, band: TextRows.Kind?, checked: TextRows.MergeTarget? = nil) {
+        switch band {
+        case .removed: self.band = NSColor.systemRed.withAlphaComponent(0.32)
+        case .added: self.band = NSColor.systemGreen.withAlphaComponent(0.34)
+        case .changed: self.band = NSColor(calibratedRed: 0.96, green: 0.71, blue: 0.16, alpha: 0.38)
+        default: self.band = nil
+        }
+        needsDisplay = true
+        right.isHidden = !visible
+        left.isHidden = !visible
+        // 未チェック＝薄い灰色の輪郭（▷ ◁）。チェック済み＝アクセント色の塗りつぶし（選んだ向きだけ。もう一方は消す）。
+        func style(_ b: NSButton, symbol: String, on: Bool) {
+            b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: on ? 15 : 12, weight: on ? .heavy : .regular))
+            b.contentTintColor = on ? .controlAccentColor : NSColor.secondaryLabelColor.withAlphaComponent(0.6)
+        }
+        style(right, symbol: checked == .right ? "arrowtriangle.right.fill" : "arrowtriangle.right", on: checked == .right)
+        style(left, symbol: checked == .left ? "arrowtriangle.left.fill" : "arrowtriangle.left", on: checked == .left)
+        if visible {
+            right.isHidden = checked == .left
+            left.isHidden = checked == .right
+        }
+    }
+
+    /// 左右の間の「背骨」。地色で区切り、両脇に細い線を引いて、ペインの境をはっきりさせる。
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.windowBackgroundColor.withAlphaComponent(0.85).setFill()
+        bounds.fill()
+        if let band { band.setFill(); bounds.fill() }
+        NSColor.separatorColor.setFill()
+        NSRect(x: 0, y: 0, width: 1, height: bounds.height).fill()
+        NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
+        HunkEdges.draw(in: bounds, kind: edge.kind, top: edge.top, bottom: edge.bottom)
+    }
+
+    @objc private func tapRight() { onRight?() }
+    @objc private func tapLeft() { onLeft?() }
 }
