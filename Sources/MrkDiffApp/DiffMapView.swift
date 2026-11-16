@@ -141,10 +141,9 @@ final class DiffMapView: NSView {
         }
         if let visible, !visible.isEmpty {
             let band = Geometry.viewport(visible, totalRows: totalRows, height: h)
+            // 見えている範囲は、細い輪郭だけ（塗りつぶすと、長い枠が、帯の色を覆って、うるさい）。
             let rect = NSRect(x: 0.5, y: band.y, width: bounds.width - 1, height: band.height)
-            NSColor.labelColor.withAlphaComponent(0.10).setFill()
-            rect.fill()
-            NSColor.labelColor.withAlphaComponent(0.45).setStroke()
+            NSColor.labelColor.withAlphaComponent(0.4).setStroke()
             let path = NSBezierPath(rect: rect.insetBy(dx: 0.5, dy: 0.5))
             path.lineWidth = 1
             path.stroke()
