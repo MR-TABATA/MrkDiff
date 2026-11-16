@@ -58,7 +58,7 @@ final class CSVPane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDeleg
             tv.columnAutoresizingStyle = .noColumnAutoresizing
             scroll.documentView = tv
             scroll.hasHorizontalScroller = true
-            scroll.hasVerticalScroller = !left
+            scroll.hasVerticalScroller = false   // 縦のバーは出さない（右端の違いの地図が、位置の枠のドラッグで、バーの代わりをする。2 本は、しつこい・2026-11-16）
             scroll.borderType = .noBorder
             scroll.contentView.postsBoundsChangedNotifications = true
             numbers.table = tv

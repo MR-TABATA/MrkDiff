@@ -137,7 +137,7 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
         tableView.allowsMultipleSelection = false
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         scrollView.documentView = tableView
-        scrollView.hasVerticalScroller = true
+        scrollView.hasVerticalScroller = false   // 縦のバーは出さない（右端の違いの地図が、位置の枠のドラッグで、バーの代わりをする。2 本は、しつこい・2026-11-16）
         scrollView.hasHorizontalScroller = true
         scrollView.borderType = .noBorder
         buildMap()
