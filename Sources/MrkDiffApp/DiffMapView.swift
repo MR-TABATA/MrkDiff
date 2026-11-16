@@ -125,30 +125,27 @@ final class DiffMapView: NSView {
         NSRect(x: 0, y: 0, width: 1, height: bounds.height).fill()   // 地図の左の細い線（ペインとの境）
         let h = mapHeight
         guard totalRows > 0, h > 0 else { return }
-        let inner = NSRect(x: 3, y: 0, width: max(2, bounds.width - 6), height: h)
-        for span in spans {
+        // 帯は、地図の全幅（左の細い線の右から端まで）。見えている範囲の印と、幅をそろえる。
+        let inner = NSRect(x: 1, y: 0, width: max(2, bounds.width - 1), height: h)
+        // いま選んでいる違いは、枠で囲まず、色の濃さで示す（ほかは、少し薄く）。
+        for (i, span) in spans.enumerated() {
             let band = Geometry.band(for: span, totalRows: totalRows, height: h)
-            Self.color(span.kind).withAlphaComponent(0.85).setFill()
+            Self.color(span.kind).withAlphaComponent(i == currentSpan ? 1.0 : 0.6).setFill()
             NSRect(x: inner.minX, y: band.y, width: inner.width, height: band.height).fill()
         }
-        if let current = currentSpan, spans.indices.contains(current) {
-            let band = Geometry.band(for: spans[current], totalRows: totalRows, height: h)
-            let rect = NSRect(x: inner.minX - 1.5, y: band.y - 1, width: inner.width + 3, height: band.height + 2)
-            NSColor.controlAccentColor.setStroke()
-            let path = NSBezierPath(roundedRect: rect, xRadius: 2, yRadius: 2)
-            path.lineWidth = 1.5
-            path.stroke()
-        }
         if let visible, !visible.isEmpty {
-            let band = Geometry.viewport(visible, totalRows: totalRows, height: h)
-            // 見えている範囲は、細い輪郭だけ（塗りつぶすと、長い枠が、帯の色を覆って、うるさい）。
-            let rect = NSRect(x: 0.5, y: band.y, width: bounds.width - 1, height: band.height)
-            NSColor.labelColor.withAlphaComponent(0.4).setStroke()
-            let path = NSBezierPath(rect: rect.insetBy(dx: 0.5, dy: 0.5))
-            path.lineWidth = 1
-            path.stroke()
+            // 見えている位置の印：薄い色の塗りつぶし（透過。下の帯の色が透ける）。長さは、見えている範囲の 1/4
+            // （正確な長さではなく、位置の目印。長いファイルでも、最低の高さは残す）。
+            let full = Geometry.viewport(visible, totalRows: totalRows, height: h)
+            let height = max(Geometry.minimumViewportHeight, full.height * Self.viewportShare)
+            let y = min(max(full.y + (full.height - height) / 2, 0), max(0, h - height))
+            NSColor.labelColor.withAlphaComponent(0.16).setFill()
+            NSRect(x: inner.minX, y: y, width: inner.width, height: height).fill()
         }
     }
+
+    /// 見えている位置の印の長さ（見えている範囲に対する割合）。
+    static let viewportShare: CGFloat = 0.25
 
     // MARK: - クリック・ドラッグで移る
 
