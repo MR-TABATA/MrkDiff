@@ -351,8 +351,9 @@ final class ListPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Diff
 
     var summary: String {
         if diff.allIdentical { return S.listIdentical(diff.rows.count, kind: kind) }
-        return S.listSummary(changed: diff.changed.count, onlyA: diff.onlyLeft.count, onlyB: diff.onlyRight.count,
-                             same: diff.identical.count, kind: kind)
+        // 違い・左のみ・右のみ・同じの数は、上の絞り込み（すべて／違いあり／左のみ…）が出している。
+        // 下の帯に、同じ数を、別の言い方（「違う」は、絞り込みの「違いあり」と、意味も数も違う）で出すと、食い違うので、出さない。
+        return ""
     }
 
     var spotTitles: [String] {

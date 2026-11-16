@@ -216,16 +216,6 @@ enum S {
         case .folder:  return t("違いはありません ── \(fmt(n)) 個が一致", "No differences — \(fmt(n)) files match")
         }
     }
-    static func listSummary(changed: Int, onlyA: Int, onlyB: Int, same: Int, kind: ListKind) -> String {
-        switch kind {
-        case .archive:
-            return t("違う \(changed)／左だけ \(onlyA)／右だけ \(onlyB)／同じ \(fmt(same))（zip の中）",
-                     "\(changed) changed, \(onlyA) left only, \(onlyB) right only, \(fmt(same)) same (inside the archive)")
-        case .folder:
-            return t("違う \(changed)／左だけ \(onlyA)／右だけ \(onlyB)／同じ \(fmt(same))",
-                     "\(changed) changed, \(onlyA) left only, \(onlyB) right only, \(fmt(same)) same")
-        }
-    }
     static let listOpenHint = t("行をダブルクリックで、その 2 本を開く", "Double-click a row to open that pair")
     // Word
     static func docxOthers(_ n: Int) -> String {

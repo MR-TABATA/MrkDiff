@@ -1291,7 +1291,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 3-way マージのタブでは、履歴を出さない（押して比べる使い方と合わず、3 画面の横幅も要る）。
     /// 利用者の「履歴を出す／隠す」の設定は変えず、他のタブへ移れば元に戻る。
-    private var historyShown: Bool { historyVisible && !(current.pane is Merge3Pane) }
+    /// フォルダ・zip の一覧も、出さない（履歴は、ファイルのもの。一覧では、いつも「履歴を出せるのは、手元のファイルだけです」の
+    /// 案内だけが出て、横幅を取る）。開いた行は、新しいタブで、そのタブの履歴が出る。
+    private var historyAvailable: Bool { !(current.pane is Merge3Pane) && !(current.pane is ListPane) }
+    private var historyShown: Bool { historyVisible && historyAvailable }
 
     private func applyHistoryVisibility() {
         let shown = historyShown
@@ -1300,7 +1303,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     @objc func toggleHistory(_ sender: Any?) {
-        guard !(current.pane is Merge3Pane) else { NSSound.beep(); return }
+        guard historyAvailable else { NSSound.beep(); return }
         historyVisible.toggle()
         applyHistoryVisibility()
         if historyVisible { refreshHistory(force: true) }
@@ -2174,7 +2177,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 表にキー入力を渡す（fn+↑↓ の PageUp／PageDown、↑↓ の 1 行移動が効くように）。
     /// 渡さないと、ファイルを開いた直後はどのキーも受け手がいない。
     private func focusPaneTable() {
-        guard mayUse, let table = paneScrollView?.documentView as? NSTableView else { return }
+        guard mayUse else { return }
+        // 編集表示は、本文にキーを渡す（渡さないと、見出しの `⋯` ボタンが、最初の受け手になり、青い印が出る）。
+        if let editor = pane as? TextEditPane { window?.makeFirstResponder(editor.leftTextView); return }
+        guard let table = paneScrollView?.documentView as? NSTableView else { return }
         window?.makeFirstResponder(table)
     }
 
