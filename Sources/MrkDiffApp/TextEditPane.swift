@@ -180,7 +180,7 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
             map.widthAnchor.constraint(equalToConstant: DiffMapView.width),
         ])
         spine.source = leftText
-        spine.onApply = { [weak self] index, target in _ = self?.applyHunk(index, into: target) }
+        spine.onToggle = { [weak self] index, target in self?.toggleCheck(hunk: index, target: target) }
         map.onJump = { [weak self] row in self?.scrollTo(row: row, centered: true) }
         for (clip, other) in [(leftScroll.contentView, rightScroll.contentView), (rightScroll.contentView, leftScroll.contentView)] {
             NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
@@ -252,6 +252,7 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
             return (out, tints, ghosts, starts, labels)
         }
         let l = build(side: .left), r = build(side: .right)
+        if !checks.isEmpty { checks = [:]; onChecksChanged?(0) }   // 比べ直したら、違いの番号がずれる。チェックは、持ち越さない
         rebuilding = true
         leftText.textStorage?.setAttributedString(l.0)
         rightText.textStorage?.setAttributedString(r.0)
@@ -409,6 +410,29 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
     // MARK: - 違いの適用（[→][←]）
 
     /// 選んでいる違い（無ければ nil）。メニューの「右へ適用・左へ適用」が使う。
+    /// 真ん中の矢印（▷ ◁）でチェックを入れた違い（違いの添字 → 書き換える側）。比べ直すたびに、空に戻る。
+    private(set) var checks: [Int: TextRows.MergeTarget] = [:] { didSet { spine.checks = checks } }
+    /// チェックが増減したとき（件数）。窓の「適用」ボタンの出し分けに使う。
+    var onChecksChanged: ((Int) -> Void)?
+
+    func toggleCheck(hunk: Int, target: TextRows.MergeTarget) {
+        guard rows.hunks.indices.contains(hunk), canApply(into: target) else { NSSound.beep(); return }
+        if checks[hunk] == target { checks[hunk] = nil } else { checks[hunk] = target }
+        onChecksChanged?(checks.count)
+    }
+
+    func clearChecks() {
+        guard !checks.isEmpty else { return }
+        checks = [:]
+        onChecksChanged?(0)
+    }
+
+    /// チェックした違いを、後ろから順に適用する（前の違いの番号は、後ろを適用してもずれない）。
+    /// メモリ上の本文への適用なので、1 件ごとに取り消せる（⌘Z）。途中で適用できなければ、そこで止める。
+    func applyChecked() {
+        for (index, target) in checks.sorted(by: { $0.key > $1.key }) where !applyHunk(index, into: target) { break }
+    }
+
     var selectedHunk: Int? { currentSpot }
 
     /// この向きへ適用できるか（書き込める側だけ）。
@@ -709,6 +733,11 @@ final class LineBandTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
+        // 奇数行＝縞（フォルダ比較と同じ青の濃淡）。色の付いた行は、その上に重なる。
+        for (i, r) in paragraphs(in: rect) where i % 2 == 1 {
+            ListPane.Tint.stripe.withAlphaComponent(0.7).setFill()
+            NSRect(x: 0, y: r.minY, width: bounds.width, height: r.height).fill()
+        }
         for (i, r) in paragraphs(in: rect) where tints.indices.contains(i) {
             if ghosts.indices.contains(i), ghosts[i] {
                 NSColor.secondaryLabelColor.withAlphaComponent(0.10).setFill()
@@ -742,7 +771,13 @@ final class LineNumberView: NSView {
         bounds.fill()
         guard let tv = source else { return }
         let attrs: [NSAttributedString.Key: Any] = [.font: Settings.font(weight: .regular), .foregroundColor: Settings.dimText]
-        for (i, r) in tv.paragraphs(in: tv.visibleRect) where labels.indices.contains(i) && !labels[i].isEmpty {
+        for (i, r) in tv.paragraphs(in: tv.visibleRect) where labels.indices.contains(i) {
+            if i % 2 == 1 {
+                let top = convert(NSPoint(x: 0, y: r.minY), from: tv).y
+                ListPane.Tint.stripe.withAlphaComponent(0.7).setFill()
+                NSRect(x: 0, y: top, width: bounds.width, height: r.height).fill()
+            }
+            if labels[i].isEmpty { continue }
             let s = NSAttributedString(string: labels[i], attributes: attrs)
             let font = Settings.font(weight: .regular)
             let base = tv.baseline(ofParagraph: i) ?? (r.minY + font.ascender)
@@ -762,12 +797,15 @@ final class EditSpineView: NSView {
     /// 違い（`hunks` の添字）ごとの、先頭の行。矢印を、その行に出す。
     var hunkRows: [Int] = [] { didSet { needsDisplay = true } }
     var canLeft = false, canRight = false
-    var onApply: ((Int, TextRows.MergeTarget) -> Void)?
+    /// チェックを入れた違い（違いの添字 → 書き換える側）。
+    var checks: [Int: TextRows.MergeTarget] = [:] { didSet { needsDisplay = true } }
+    /// ▷ ◁ が押されたとき（違いの添字、書き換える側）。チェックの入れ外し。
+    var onToggle: ((Int, TextRows.MergeTarget) -> Void)?
 
     override var isFlipped: Bool { true }
 
-    private static func arrow(_ name: String, _ color: NSColor) -> NSImage? {
-        let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .heavy)
+    private static func arrow(_ name: String, _ color: NSColor, pointSize: CGFloat, weight: NSFont.Weight) -> NSImage? {
+        let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
             .applying(.init(paletteColors: [color]))
         return NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
     }
@@ -790,8 +828,9 @@ final class EditSpineView: NSView {
         let p = convert(event.locationInWindow, from: nil)
         for h in visibleHunks() {
             let rects = arrowRects(centerY: h.centerY)
-            if canLeft, rects.left.contains(p) { onApply?(h.index, .left); return }
-            if canRight, rects.right.contains(p) { onApply?(h.index, .right); return }
+            let checked = checks[h.index]
+            if canLeft, checked != .right, rects.left.contains(p) { onToggle?(h.index, .left); return }
+            if canRight, checked != .left, rects.right.contains(p) { onToggle?(h.index, .right); return }
         }
         super.mouseDown(with: event)
     }
@@ -807,6 +846,11 @@ final class EditSpineView: NSView {
                     HunkEdges.draw(in: NSRect(x: 0, y: y, width: bounds.width, height: r.height),
                                    kind: kinds[i], top: edges[i].top, bottom: edges[i].bottom)
                 }
+            }
+            for (i, r) in tv.paragraphs(in: tv.visibleRect) where i % 2 == 1 {
+                let y = convert(NSPoint(x: 0, y: r.minY), from: tv).y
+                ListPane.Tint.stripe.withAlphaComponent(0.7).setFill()
+                NSRect(x: 0, y: y, width: bounds.width, height: r.height).fill()
             }
             for (i, r) in tv.paragraphs(in: tv.visibleRect) where kinds.indices.contains(i) {
                 let color: NSColor
@@ -825,11 +869,20 @@ final class EditSpineView: NSView {
         NSRect(x: 0, y: 0, width: 1, height: bounds.height).fill()
         NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
         for h in visibleHunks() {
-            let color: NSColor = h.kind == .removed ? .systemRed : h.kind == .added ? .systemGreen
-                : NSColor(calibratedRed: 0.86, green: 0.55, blue: 0.05, alpha: 1)
+            // 未チェック＝薄い灰色の輪郭（▷ ◁）。チェック済み＝アクセント色の塗りつぶし（選んだ向きだけ残す）。
             let rects = arrowRects(centerY: h.centerY)
-            if canLeft { Self.arrow("arrow.left", color)?.draw(in: rects.left.insetBy(dx: 1, dy: 3)) }
-            if canRight { Self.arrow("arrow.right", color)?.draw(in: rects.right.insetBy(dx: 1, dy: 3)) }
+            let checked = checks[h.index]
+            let faint = NSColor.secondaryLabelColor.withAlphaComponent(0.6)
+            if canLeft, checked != .right {
+                let on = checked == .left
+                Self.arrow(on ? "arrowtriangle.left.fill" : "arrowtriangle.left", on ? .controlAccentColor : faint,
+                           pointSize: on ? 15 : 12, weight: on ? .heavy : .regular)?.draw(in: rects.left.insetBy(dx: 1, dy: 3))
+            }
+            if canRight, checked != .left {
+                let on = checked == .right
+                Self.arrow(on ? "arrowtriangle.right.fill" : "arrowtriangle.right", on ? .controlAccentColor : faint,
+                           pointSize: on ? 15 : 12, weight: on ? .heavy : .regular)?.draw(in: rects.right.insetBy(dx: 1, dy: 3))
+            }
         }
     }
 }

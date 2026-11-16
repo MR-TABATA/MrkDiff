@@ -324,3 +324,47 @@ final class TextEditSaveTests: XCTestCase {
         XCTAssertEqual(TextEditPane.normalizeNewlines("a\r\nb\rc\u{2028}d"), "a\nb\nc\nd")
     }
 }
+
+/// 編集表示の、真ん中の矢印（▷ ◁）のチェックと、まとめて適用。
+@MainActor
+final class EditPaneCheckTests: XCTestCase {
+    private static let filler = (1...12).map { "same \($0)" }.joined(separator: "\n")   // 違いが近いと 1 つにまとまるので、間を空ける
+    private let left = "a\nb\n" + filler + "\ne\n" + filler + "\nz\n"
+    private let right = "a\nB\n" + filler + "\nE\n" + filler + "\nz\nNEW\n"
+
+    func testCheckingIsAToggleAndSwitchingDirectionReplacesIt() {
+        let pane = makeEditPane(left, right)
+        var counts: [Int] = []
+        pane.onChecksChanged = { counts.append($0) }
+        pane.toggleCheck(hunk: 0, target: .right)
+        XCTAssertEqual(pane.checks, [0: .right])
+        pane.toggleCheck(hunk: 0, target: .left)
+        XCTAssertEqual(pane.checks, [0: .left], "別の向きを押すと替わる")
+        pane.toggleCheck(hunk: 0, target: .left)
+        XCTAssertTrue(pane.checks.isEmpty, "同じ向きでもう一度押すと外れる")
+        XCTAssertEqual(counts, [1, 1, 0])
+        pane.toggleCheck(hunk: 99, target: .right)
+        XCTAssertTrue(pane.checks.isEmpty, "存在しない違いは無視")
+    }
+
+    func testApplyingAllCheckedHunksFromTheBackMakesBothSidesEqual() {
+        let pane = makeEditPane(left, right)
+        XCTAssertEqual(pane.rows.hunks.count, 3)
+        pane.toggleCheck(hunk: 0, target: .right)   // b → B を、左の b へ戻す向き（左 → 右）
+        pane.toggleCheck(hunk: 1, target: .left)    // 右の E を、左へ
+        pane.toggleCheck(hunk: 2, target: .right)   // 左に無い NEW を、右から消す向き（左 → 右）
+        pane.applyChecked()
+        XCTAssertEqual(pane.rows.hunks.count, 0, "3 つとも適用して、違いが無くなる")
+        let expected = "a\nb\n" + Self.filler + "\nE\n" + Self.filler + "\nz\n"
+        XCTAssertEqual(pane.leftString, expected)
+        XCTAssertEqual(pane.rightString, expected)
+        XCTAssertTrue(pane.checks.isEmpty, "適用したら、チェックは空に戻る")
+    }
+
+    func testChecksAreDroppedWhenTheComparisonIsRebuilt() {
+        let pane = makeEditPane(left, right)
+        pane.toggleCheck(hunk: 1, target: .right)
+        pane.settle()
+        XCTAssertTrue(pane.checks.isEmpty, "比べ直すと違いの番号がずれるので、持ち越さない")
+    }
+}

@@ -867,6 +867,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                     right: EditSource.make(url: session.urlB, source: rows.diff.right,
                                            isLocalFile: session.remoteB == nil && !session.isClipboardB))
                 editor.onDirtyChange = { [weak self] _ in self?.refreshDirtyUI() }
+                editor.onChecksChanged = { [weak self] _ in self?.refreshTextApplyBar() }
                 // 編集で比較が組み直されたら、要約と違いの一覧を取り直す。
                 editor.onChanged = { [weak self, weak editor] in
                     guard let self, let editor else { return }
@@ -1862,6 +1863,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 読み直し（裏で行う）が済んでから、次の 1 件を適用する。読み直しが終わる前に次へ進むと、古い表のまま、
     /// 違いの番号がずれる。**読み直しに失敗・タブが替わったときは、残りを捨てる**（取り消せない書き込みを続けない）。
     @objc func applyChecked(_ sender: Any?) {
+        // 編集表示は、メモリ上の本文への適用で、その場で終わる（読み直しを待たない）。
+        if let editor = pane as? TextEditPane {
+            guard mayUse else { NSSound.beep(); return }
+            editor.applyChecked()
+            refreshTextApplyBar()
+            return
+        }
         guard mayUse, let table = pane as? TextTable else { NSSound.beep(); return }
         checkedQueue = table.checks.sorted { $0.key > $1.key }.map { ($0.key, $0.value) }
         checkedSession = current
@@ -1896,12 +1904,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     @objc private func clearChecked(_ sender: Any?) {
         (pane as? TextTable)?.clearChecks()
+        (pane as? TextEditPane)?.clearChecks()
         refreshTextApplyBar()
     }
 
     /// 下の適用の帯。チェックが 1 つ以上あるときだけ出す。
     private func refreshTextApplyBar() {
-        let n = (pane as? TextTable)?.checks.count ?? 0
+        let n = (pane as? TextTable)?.checks.count ?? (pane as? TextEditPane)?.checks.count ?? 0
         textApplyBar.isHidden = n == 0
         textApplyButton.title = S.t("\(n) 件を適用", "Apply \(n) item(s)")
         textApplyButton.invalidateIntrinsicContentSize()
