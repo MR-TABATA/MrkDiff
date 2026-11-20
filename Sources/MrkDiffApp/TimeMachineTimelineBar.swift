@@ -15,6 +15,8 @@ final class TimeMachineTimelineBar: NSView {
 
     private var urlA: URL?
     private var urlB: URL?
+    /// 版が 1 つも無いときの文言。履歴に残さない種類（Terraform）では、その理由を出す。
+    var emptyMessage = S.timeMachineEmpty
     private var activeURL: URL? {
         didSet { reloadSnapshots() }
     }
@@ -105,7 +107,7 @@ final class TimeMachineTimelineBar: NSView {
         guard let url = activeURL else {
             slider.isEnabled = false
             slider.numberOfTickMarks = 0
-            statusLabel.stringValue = S.timeMachineEmpty
+            statusLabel.stringValue = emptyMessage
             restoreButton.isEnabled = false
             return
         }
@@ -116,7 +118,7 @@ final class TimeMachineTimelineBar: NSView {
             slider.numberOfTickMarks = 0
             prevButton.isEnabled = false
             nextButton.isEnabled = false
-            statusLabel.stringValue = S.timeMachineEmpty
+            statusLabel.stringValue = emptyMessage
             restoreButton.isEnabled = false
             onSnapshotSelected?(nil, url)
             return

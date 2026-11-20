@@ -155,6 +155,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         var labelAText = S.left
         var labelBText = S.right
         var summaryText = ""
+        /// この比較の中身を、履歴に残していないか（Terraform の state / plan）。Time Machine の空の理由を、変えるために持つ。
+        var keptOutOfHistory = false
         var windowTitle = "MrkDiff"
         var loadError: String?
         /// 「適用」で書いたファイルの、書く前と書いた後の中身（新しい順に積む。⌘Z で 1 つずつ戻す）。
@@ -739,6 +741,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 let da = try read(a)
                 let db = try read(b)
                 if isText(a, da) && isText(b, db) {
+                    // Terraform の state / plan は、秘密を伏せる専用の経路で比べる（普通の JSON の経路に乗せると、
+                    // パスワードが画面に平文で出る）。片方だけが Terraform なら、比べずに断る（`MixedError`）。
+                    switch CompareEntry.decide(da, db) {
+                    case .refused: throw TerraformText.MixedError()
+                    case .terraform(let left, let right, let hidden):
+                        let rows = TextRows(diff: compareText(TextSource(text: left, ignoreWhitespace: ignoreWS),
+                                                              TextSource(text: right, ignoreWhitespace: ignoreWS)))
+                        return .terraform(rows, hidden, da.count, db.count)
+                    case .ordinary: break
+                    }
                     // JSON/YAML として両方読めたら、キーをソートして整形した正規化テキストへ
                     // 直してから、いつもの 2 画面テキスト diff に掛ける。**表は増やさない**
                     // ── 一覧だけの画面は「パスと状態だけでは何が変わったか分からない」で
@@ -824,8 +836,27 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case image(DecodedImage, DecodedImage, Int, Int)
         case pdf(Data, Data, PDFComparison, TextDiff?)
         case docx(TextRows, Int, Int, Int)
+        /// Terraform の state / plan（秘密を伏せた文章）。Int は、伏せた値の数。
+        /// **中身（rawDatas）を持たせない**: 履歴（Diff Time Machine）に、秘密を残さないため。
+        case terraform(TextRows, Int, Int, Int)
         case list(TreeDiff, roots: (Endpoint, Endpoint)?, kind: ListKind, Int, Int)
         case font(Data, Data, FontComparison)
+
+        /// 履歴に、ファイルの中身を残してはいけない種類（秘密が入りうる）。
+        var keepsContentsOutOfHistory: Bool { HistoryPolicy.keepsContentsOutOfHistory(historyKind) }
+
+        private var historyKind: HistoryPolicy.Kind {
+            switch self {
+            case .hex: return .hex
+            case .text: return .text
+            case .image: return .image
+            case .pdf: return .pdf
+            case .docx: return .docx
+            case .terraform: return .terraform
+            case .list: return .list
+            case .font: return .font
+            }
+        }
 
         var rawDatas: (Data?, Data?) {
             switch self {
@@ -931,6 +962,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             t.extraSummary = others > 0 ? S.docxOthers(others) : nil
             pane = t
             sizeA = a; sizeB = b
+        case .terraform(let rows, let hidden, let a, let b):
+            let t = TextTable(rows: rows)
+            t.onLayoutChanged = { [weak self] in self?.refreshNameLabels() }
+            t.extraSummary = hidden > 0 ? S.terraformHidden(hidden) : nil
+            pane = t
+            sizeA = a; sizeB = b
         case .list(let d, let roots, let kind, let a, let b):
             // コピー・ゴミ箱のあとの作り直しでは、絞り込みと開閉を引き継ぐ。
             let l = ListPane(diff: d, roots: roots, kind: kind, restoring: (session.pane as? ListPane)?.currentState)
@@ -946,6 +983,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             sizeA = da.count; sizeB = db.count
         }
         session.pane = pane
+        session.keptOutOfHistory = loaded.keepsContentsOutOfHistory
         session.loadError = nil
         session.summaryText = pane.summary
         if !CaptureMode.isEnabled, let fileA = session.urlA, let fileB = session.urlB, !session.hasRemote {
@@ -954,26 +992,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             let isIdentical = spotCount == 0
             let limit = Settings.timeMachineMaxFileSize
             let (rawA, rawB) = loaded.rawDatas
+            let keepOut = loaded.keepsContentsOutOfHistory   // 秘密が入りうる種類は、中身を履歴へ送らない
             Task.detached(priority: .utility) {
-                let dataA: Data?
-                if let rawA {
-                    dataA = Int64(rawA.count) <= limit ? rawA : nil
-                } else if let size = (try? fileA.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
-                          Int64(size) <= limit {
-                    dataA = try? Data(contentsOf: fileA)
-                } else {
-                    dataA = nil
-                }
-
-                let dataB: Data?
-                if let rawB {
-                    dataB = Int64(rawB.count) <= limit ? rawB : nil
-                } else if let size = (try? fileB.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
-                          Int64(size) <= limit {
-                    dataB = try? Data(contentsOf: fileB)
-                } else {
-                    dataB = nil
-                }
+                let dataA = HistoryContents.data(raw: rawA, keepOut: keepOut, limit: limit, file: fileA)
+                let dataB = HistoryContents.data(raw: rawB, keepOut: keepOut, limit: limit, file: fileB)
 
                 _ = try? TimeMachineStore.shared.recordComparison(
                     sourceA: fileA.path,
@@ -1698,6 +1720,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func openTimeMachineSnapshot(_ sender: Any?) {
         guard mayUse, urlA != nil || urlB != nil else { NSSound.beep(); return }
         if timelineBar.isHidden {
+            timelineBar.emptyMessage = current.keptOutOfHistory ? S.timeMachineNotKept : S.timeMachineEmpty
             timelineBar.configure(urlA: urlA, urlB: urlB)
             timelineBar.isHidden = false
         } else {
@@ -1743,12 +1766,36 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func showPreview(left da: Data, right db: Data, label: String) {
         let keepLine = (previewPane as? TextTable)?.topLine(onLeft: true)
 
+        // 履歴の版も、Time Machine の過去の版も、ここを通る。Terraform の state / plan は、ここでも、秘密を伏せた
+        // 文章で比べる（ふつうの JSON として出すと、過去の版に残っている秘密が、そのまま画面に出る）。
+        let plan = PreviewPlan.decide(left: da, right: db, isBinary: StatusInfo.previewIsBinary)
         let preview: DiffPane
-        if StatusInfo.previewIsBinary(da, db) {
+        switch plan {
+        case .refused(let reason):
+            // 断るときは、前のプレビューを残さない（断りの文言と、前の版の差分が混ざって見えるため）。
+            // 空の左右の表に、断りの理由を 1 行だけ出す。
+            let ignoreWS = Settings.ignoreWhitespace
+            let rows = TextRows(diff: compareText(TextSource(text: reason, ignoreWhitespace: ignoreWS),
+                                                  TextSource(text: "", ignoreWhitespace: ignoreWS)))
+            let table = TextTable(rows: rows)
+            table.isMergeable = false
+            preview = table
+        case .terraform(let left, let right, let hidden):
+            let ignoreWS = Settings.ignoreWhitespace
+            let rows = TextRows(diff: compareText(TextSource(text: left, ignoreWhitespace: ignoreWS),
+                                                  TextSource(text: right, ignoreWhitespace: ignoreWS)),
+                                collapseIdentical: !timelineBar.showsAllLines)
+            let table = TextTable(rows: rows)
+            table.onLayoutChanged = { [weak self] in self?.refreshNameLabels() }
+            table.onSpotSelected = { [weak self] i in if let i { self?.spots.select(i) } }
+            table.isMergeable = false
+            table.extraSummary = hidden > 0 ? S.terraformHidden(hidden) : nil
+            preview = table
+        case .binary:
             let hexRows = HexRows(a: da, b: db, result: BinaryDiff.compare(da, db))
             let hexTable = HexTable(rows: hexRows)
             preview = hexTable
-        } else {
+        case .text:
             let ignoreWS = Settings.ignoreWhitespace
             let textA = TextSource(data: da, ignoreWhitespace: ignoreWS)
             let textB = TextSource(data: db, ignoreWhitespace: ignoreWS)

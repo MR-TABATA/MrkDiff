@@ -116,6 +116,8 @@ enum S {
 
     static let timeMachineTitle = t("過去のスナップショットと比較", "Compare with Snapshot")
     static let timeMachineTargetFile = t("対象ファイル:", "Target file:")
+    static let timeMachineNotKept = t("この比較は、秘密の値を守るため、履歴に残していません（Terraform の state / plan）",
+                                      "This comparison is not kept in the history, to protect secret values (Terraform state / plan)")
     static let timeMachineEmpty = t("このファイルの過去のスナップショットはありません", "No snapshots available for this file")
     static let timeMachineCompareButton = t("新しいタブで比較", "Compare in New Tab")
     static let timeMachineDate  = t("記録日時", "Timestamp")
@@ -221,6 +223,20 @@ enum S {
     static func docxOthers(_ n: Int) -> String {
         t("本文以外の部品が \(n) 個違う（書式・画像・プロパティ）", "\(n) other parts differ (formatting, media, properties)")
     }
+    // MARK: - Terraform の state / plan（秘密は常に伏せる）
+
+    static let terraformRoot          = t("(全体)", "(root)")
+    static let terraformActions       = t("動作", "actions")
+    static let terraformSecret        = t("(秘密の値)", "(sensitive value)")
+    static let terraformSecretChanged = t("(秘密の値が変わった)", "(sensitive value changed)")
+    static let terraformSecretAdded   = t("(秘密の値が増えた)", "(sensitive value added)")
+    static let terraformSecretRemoved = t("(秘密の値が消えた)", "(sensitive value removed)")
+    static let terraformMixed = t("片方だけが Terraform の state / plan です（または、state と plan の取り合わせです）。秘密の値を画面に出さないため、比べません。",
+                                  "Only one of the two is a Terraform state or plan (or one is a state and the other a plan). Not compared, to keep secret values out of view.")
+    static func terraformHidden(_ n: Int) -> String {
+        t("秘密の値 \(n) 件を伏せています（画面にも履歴にも残しません）", "\(n) sensitive value(s) hidden — kept out of the window and the history")
+    }
+
     static func docxIdentical(_ n: Int) -> String { t("本文に違いはありません（\(n) 段落）", "No differences in the text (\(n) paragraphs)") }
     // PDF
     static let pdfModeVisual = t("見た目", "Rendering")
