@@ -146,7 +146,7 @@ Hex の 1 行のバイト数（8 / 16 / 32）、画像を開いたときの見�
 
 ## 購入
 
-$39、買い切り、Mac 2 台、アップデート無期限。Checkout Link:
+$29、買い切り、Mac 2 台、アップデート無期限。Checkout Link:
 https://buy.polar.sh/polar_cl_d6KBxOv3nFDqlc4iAShXcvyKOuoYhbFmG0kqY18zYj3
 
 LP（`../MrDiff` の `docs/index.*.html` の `#hex` 節）と `LicenseConfig.shipping.purchaseURL`
