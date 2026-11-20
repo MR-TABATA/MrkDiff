@@ -119,6 +119,11 @@ final class CSVPane: NSObject, DiffPane, NSTableViewDataSource, NSTableViewDeleg
         spine.table = rightTable
         map.onJump = { [weak self] row in self?.scrollTo(row: row, centered: true) }
         map.onAlign = { [weak self] rows, y in self?.rightTable.scrollRows(rows, toContentY: y) }
+        map.onLayout = { [weak self] in self?.updateMapViewport() }
+        map.onScrollTop = { [weak self] row in
+            guard let self, self.table.rowCount > 0 else { return }
+            self.rightTable.scrollRowToTop(min(max(row, 0), self.table.rowCount - 1))
+        }
         for (clip, other) in [(leftScroll.contentView, rightScroll.contentView), (rightScroll.contentView, leftScroll.contentView)] {
             NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.scrolled(from: clip, to: other) }

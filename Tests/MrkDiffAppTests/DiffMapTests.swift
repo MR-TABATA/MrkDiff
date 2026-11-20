@@ -90,4 +90,109 @@ final class DiffMapAlignTests: XCTestCase {
         m.jumpForTesting(y: 600 - 2)
         XCTAssertEqual(aligned, [60..<61, 60..<61])
     }
+
+    typealias G = DiffMapView.Geometry
+
+    // MARK: - つまみ（いまの位置の印）
+
+    func testThumbIsAtTheTopWhenAtTheStartAndAtTheBottomWhenAtTheEnd() {
+        let top = G.thumb(visible: 0..<20, totalRows: 100, height: 1000, share: 0.25)
+        XCTAssertEqual(top.y, 0)
+        let end = G.thumb(visible: 80..<100, totalRows: 100, height: 1000, share: 0.25)
+        XCTAssertEqual(end.y + end.height, 1000, accuracy: 0.001, "末尾にいれば、つまみは下端に付く")
+    }
+
+    func testThumbHasAGrabbableMinimumHeightEvenForHugeDocuments() {
+        let t = G.thumb(visible: 0..<30, totalRows: 10_000_000, height: 400, share: 0.25)
+        XCTAssertEqual(t.height, G.minimumThumbHeight)
+        XCTAssertGreaterThan(G.minimumThumbHeight, G.minimumViewportHeight, "つかめる大きさは、描くだけの最小より大きい")
+    }
+
+    func testThumbPositionAndTopRowAreInverses() {
+        for first in [0, 1, 17, 40, 63, 80] {
+            let visible = first..<(first + 20)
+            let t = G.thumb(visible: visible, totalRows: 100, height: 1000, share: 0.25)
+            let row = G.topRow(forThumbY: t.y, thumbHeight: t.height, totalRows: 100, visibleCount: 20, height: 1000)
+            XCTAssertEqual(row, first, "つまみの位置から、元の先頭の行に戻る（\(first)）")
+        }
+    }
+
+    func testTopRowClampsAtBothEnds() {
+        XCTAssertEqual(G.topRow(forThumbY: -50, thumbHeight: 100, totalRows: 100, visibleCount: 20, height: 1000), 0)
+        XCTAssertEqual(G.topRow(forThumbY: 5000, thumbHeight: 100, totalRows: 100, visibleCount: 20, height: 1000), 80,
+                       "一番下まで引いても、最後の画面の先頭（見える行数ぶん手前）で止まる")
+        XCTAssertEqual(G.topRow(forThumbY: 10, thumbHeight: 100, totalRows: 0, visibleCount: 0, height: 1000), 0)
+    }
+
+    func testDraggingTheThumbScrollsProportionallyAndDoesNotAlignABand() {
+        let m = map()                       // 帯: 10〜13 行（100〜140pt）と 60 行（600〜610pt）
+        m.visible = 0..<20                  // 見えている範囲が、帯の上にかぶる
+        var tops: [Int] = []
+        var aligned: [Range<Int>] = [], jumped: [Int] = []
+        m.onScrollTop = { tops.append($0) }
+        m.onAlign = { rows, _ in aligned.append(rows) }
+        m.onJump = { jumped.append($0) }
+        let thumb = try! XCTUnwrap(m.thumbForTesting)
+        // つまみの真ん中をつかんで、下へ 400pt 引く
+        let grab = thumb.y + thumb.height / 2
+        m.dragThumbForTesting(grabY: grab, toY: grab + 400)
+        XCTAssertEqual(tops.count, 1)
+        XCTAssertGreaterThan(tops[0], 30, "400pt（地図の 4 割）引けば、全体の 4 割ほど先へ")
+        XCTAssertLessThan(tops[0], 50)
+        XCTAssertTrue(aligned.isEmpty && jumped.isEmpty, "つまみのドラッグは、帯への移動（違いに合わせる・ジャンプ）にならない")
+    }
+
+    func testWithoutOnScrollTopTheThumbFallsBackToJump() {
+        let m = map()
+        m.visible = 0..<20
+        var jumped: [Int] = []
+        m.onJump = { jumped.append($0) }
+        let thumb = try! XCTUnwrap(m.thumbForTesting)
+        m.dragThumbForTesting(grabY: thumb.y + 1, toY: thumb.y + 301)
+        XCTAssertEqual(jumped.count, 1)
+    }
+
+    // MARK: - つまみを押した判定（余裕の幅・帯より先）
+
+    func testPressInsideTheSlopGrabsTheThumbAndOutsideDoesNot() {
+        let m = map()                       // 帯: 10〜13 行（100〜140pt）と 60 行（600〜610pt）、高さ 1000pt・100 行
+        m.visible = 0..<20
+        let thumb = try! XCTUnwrap(m.thumbForTesting)
+        var aligned: [Range<Int>] = [], jumped: [Int] = []
+        m.onAlign = { rows, _ in aligned.append(rows) }
+        m.onJump = { jumped.append($0) }
+        let slop = DiffMapView.thumbSlop
+        // 上端の 4pt 手前と、下端の 4pt 先: つまみを握る
+        XCTAssertTrue(m.pressForTesting(y: thumb.y - slop)); m.releaseForTesting()
+        XCTAssertTrue(m.pressForTesting(y: thumb.y + thumb.height + slop)); m.releaseForTesting()
+        XCTAssertTrue(aligned.isEmpty && jumped.isEmpty, "握ったときは、帯へも、ジャンプへも行かない")
+        // 4pt を超えた所（下端の 5pt 先）: つまみではない → ジャンプか帯
+        XCTAssertFalse(m.pressForTesting(y: thumb.y + thumb.height + slop + 1)); m.releaseForTesting()
+        XCTAssertEqual(aligned.count + jumped.count, 1, "つまみの外は、これまでどおり、帯に合わせる／その位置へ移る")
+    }
+
+    func testThumbWinsOverABandItOverlaps() {
+        let m = map()
+        m.visible = 8..<28                  // つまみが、帯（10〜13 行 = 100〜140pt）の上にかぶる
+        let thumb = try! XCTUnwrap(m.thumbForTesting)
+        XCTAssertLessThan(thumb.y, 140); XCTAssertGreaterThan(thumb.y + thumb.height, 100)
+        var aligned: [Range<Int>] = []
+        m.onAlign = { rows, _ in aligned.append(rows) }
+        let y = max(thumb.y, 100) + 5       // つまみの中で、帯の中でもある高さ
+        XCTAssertNotNil(m.span(atY: y), "この高さは、帯の中")
+        XCTAssertTrue(m.pressForTesting(y: y), "つまみが先")
+        XCTAssertTrue(m.isHoldingThumbForTesting)
+        XCTAssertTrue(aligned.isEmpty, "帯への合わせ（onAlign）は、呼ばれない")
+        m.releaseForTesting()
+        XCTAssertFalse(m.isHoldingThumbForTesting)
+    }
+
+    func testPressWithoutAVisibleRangeFallsBackToTheOldBehaviour() {
+        let m = map()                       // visible を決めていない（開いた直後で、まだ読めていない）
+        XCTAssertNil(m.thumbForTesting)
+        var jumped: [Int] = []
+        m.onJump = { jumped.append($0) }
+        XCTAssertFalse(m.pressForTesting(y: 300))
+        XCTAssertEqual(jumped.count, 1)
+    }
 }

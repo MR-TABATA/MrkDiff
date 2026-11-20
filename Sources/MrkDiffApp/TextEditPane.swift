@@ -183,6 +183,8 @@ final class TextEditPane: NSObject, DiffPane, NSTextViewDelegate {
         spine.onToggle = { [weak self] index, target in self?.toggleCheck(hunk: index, target: target) }
         map.onJump = { [weak self] row in self?.scrollTo(row: row, centered: true) }
         map.onAlign = { [weak self] rows, y in self?.scrollTo(rows: rows, centerAtY: y) }
+        map.onLayout = { [weak self] in self?.updateMapViewport() }
+        map.onScrollTop = { [weak self] row in self?.scrollTo(row: row, centered: false) }
         for (clip, other) in [(leftScroll.contentView, rightScroll.contentView), (rightScroll.contentView, leftScroll.contentView)] {
             NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.scrolled(from: clip, to: other) }

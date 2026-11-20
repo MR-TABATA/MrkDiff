@@ -37,6 +37,11 @@ final class DiffMapView: NSView {
     /// 帯（違い）を押したとき（その違いの表の行の範囲、本文の違いの**中心**を置きたい、地図の上端からの高さ）。
     /// 押した帯の中心の高さに、本文のその違いの中心が来るように動かす ── 押した色と、本文の色が、同じ高さで並ぶ。
     var onAlign: ((Range<Int>, CGFloat) -> Void)?
+    /// つまみ（いまの位置の印）をつかんでドラッグしたとき、一番上に来てほしい表の行。
+    /// 無ければ、`onJump`（その行を真ん中へ）に倒す。
+    var onScrollTop: ((Int) -> Void)?
+    /// つまみをつかんでいる間の、つまみの上端から押した所までの高さ。nil なら、つかんでいない。
+    private var thumbGrab: CGFloat?
     /// いま押している帯と、押した高さ・帯の中心の高さ（ドラッグしている間、動いたぶんだけ、中心をずらし続ける）。
     private var anchor: (span: Span, pressY: CGFloat, centerY: CGFloat)?
     /// 文書が、見える高さの何割を占めるか（1＝見える高さより長い。短いときは、その割合）。
@@ -45,6 +50,17 @@ final class DiffMapView: NSView {
     private var mapHeight: CGFloat { bounds.height * min(max(contentFraction, 0.02), 1) }
 
     override var isFlipped: Bool { true }
+
+    /// 配置が決まったあとに呼ぶ（持ち主が、見えている範囲を取り直す）。
+    /// 作った直後は、本文の領域に大きさが無く、見えている範囲を読めない。スクロールするまで、いまの位置の印が
+    /// 出なかった（違いが密なとき、位置を目でつかめなかった）。
+    var onLayout: (() -> Void)?
+
+    override func layout() {
+        super.layout()
+        // 配置の最中に、制約や再描画を触らない。次の回しで、取り直す。
+        if onLayout != nil { DispatchQueue.main.async { [weak self] in self?.onLayout?() } }
+    }
 
     /// 押せる印（指の形のカーソル）。
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
@@ -86,6 +102,33 @@ final class DiffMapView: NSView {
             let h = max(minimumSpanHeight, bottom - top)
             // 最小の高さで下へはみ出すなら、上へずらして、地図の中に収める。
             return (y: min(top, max(0, height - h)), height: h)
+        }
+
+        /// つまみ（いまの位置の印）の最小の高さ。つかめる大きさ（`minimumViewportHeight` は、描くだけの最小）。
+        static let minimumThumbHeight: CGFloat = 18
+
+        /// つまみの縦の範囲（上端・高さ）。位置は、スクロールバーと同じ決め方：先頭にいれば上端に付き、
+        /// 末尾にいれば下端に付く。長さは、見えている範囲の `share` 倍（最低でも `minimumThumbHeight`）。
+        static func thumb(visible: Range<Int>, totalRows: Int, height: CGFloat, share: CGFloat) -> (y: CGFloat, height: CGFloat) {
+            let full = viewport(visible, totalRows: totalRows, height: height)
+            let h = min(height, max(minimumThumbHeight, full.height * share))
+            let scrollable = max(1, totalRows - visible.count)
+            let fraction = min(max(CGFloat(visible.lowerBound) / CGFloat(scrollable), 0), 1)
+            return (y: fraction * (height - h), height: h)
+        }
+
+        /// 高さ `y` を押したとき、つまみとして動かすか（上下に `slop` の余裕）。違いの帯と重なっていても、つまみが先
+        /// （違いが密でも、つまみが、つかめる）。
+        static func hitsThumb(y: CGFloat, thumb: (y: CGFloat, height: CGFloat), slop: CGFloat) -> Bool {
+            y >= thumb.y - slop && y <= thumb.y + thumb.height + slop
+        }
+
+        /// `thumb` の逆。つまみの上端を高さ `y` に置いたとき、一番上に来る表の行（範囲の外は端）。
+        static func topRow(forThumbY y: CGFloat, thumbHeight: CGFloat, totalRows: Int, visibleCount: Int, height: CGFloat) -> Int {
+            guard totalRows > 0, height > thumbHeight else { return 0 }
+            let scrollable = max(1, totalRows - visibleCount)
+            let fraction = min(max(y / (height - thumbHeight), 0), 1)
+            return min(max(Int((fraction * CGFloat(scrollable)).rounded()), 0), max(0, totalRows - 1))
         }
 
         /// 見えている範囲の枠（上端・高さ）。
@@ -138,18 +181,22 @@ final class DiffMapView: NSView {
             Self.color(span.kind).withAlphaComponent(i == currentSpan ? 1.0 : 0.6).setFill()
             NSRect(x: inner.minX, y: band.y, width: inner.width, height: band.height).fill()
         }
-        if let visible, !visible.isEmpty {
-            // 見えている位置の印：薄い色の塗りつぶし（透過。下の帯の色が透ける）。長さは、見えている範囲の一部
-            // （正確な長さではなく、位置の目印。最低の高さは残す）。
-            // 位置は、スクロールバーと同じ決め方：先頭にいれば上端に付き、末尾にいれば下端に付く
-            // （見えている範囲の中心に置くと、いちばん上でも、上端まで届かない）。
-            let full = Geometry.viewport(visible, totalRows: totalRows, height: h)
-            let height = min(h, max(Geometry.minimumViewportHeight, full.height * Self.viewportShare))
-            let scrollable = max(1, totalRows - visible.count)
-            let fraction = min(max(CGFloat(visible.lowerBound) / CGFloat(scrollable), 0), 1)
-            NSColor.labelColor.withAlphaComponent(0.16).setFill()
-            NSRect(x: inner.minX, y: fraction * (h - height), width: inner.width, height: height).fill()
+        if let thumb = thumbRect() {
+            // つまみ（いまの位置の印）：薄い色の塗りつぶし＋細い枠（下の帯の色が透ける。違いが密でも、紛れない）。
+            let rect = NSRect(x: inner.minX, y: thumb.y, width: inner.width, height: thumb.height)
+            NSColor.labelColor.withAlphaComponent(thumbGrab == nil ? 0.20 : 0.32).setFill()
+            rect.fill()
+            NSColor.labelColor.withAlphaComponent(0.55).setStroke()
+            let outline = NSBezierPath(rect: rect.insetBy(dx: 0.5, dy: 0.5))
+            outline.lineWidth = 1
+            outline.stroke()
         }
+    }
+
+    /// つまみの縦の範囲（見えている範囲が分からないときは nil）。
+    private func thumbRect() -> (y: CGFloat, height: CGFloat)? {
+        guard totalRows > 0, mapHeight > 0, let visible, !visible.isEmpty else { return nil }
+        return Geometry.thumb(visible: visible, totalRows: totalRows, height: mapHeight, share: Self.viewportShare)
     }
 
     /// 見えている位置の印の長さ（見えている範囲に対する割合）。
@@ -159,15 +206,43 @@ final class DiffMapView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        anchor = onAlign == nil ? nil : span(atY: p.y).map { ($0, p.y, bandCenter($0)) }
-        move(toY: p.y)
+        if press(y: p.y) { needsDisplay = true }
+    }
+
+    /// 高さ `y` を押したときの動き。つまみの上なら、つまみとして握る（違いの帯の上でも、つまみが先。違いが密でも、
+    /// つかめる）。そうでなければ、帯に合わせる／その位置へ移る。本物の `mouseDown` と、試験が、同じ道を通る。
+    /// - Returns: つまみを握ったら true。
+    @discardableResult private func press(y: CGFloat) -> Bool {
+        if let thumb = thumbRect(), Geometry.hitsThumb(y: y, thumb: thumb, slop: Self.thumbSlop) {
+            thumbGrab = y - thumb.y
+            anchor = nil
+            return true
+        }
+        anchor = onAlign == nil ? nil : span(atY: y).map { ($0, y, bandCenter($0)) }
+        move(toY: y)
+        return false
     }
 
     override func mouseDragged(with event: NSEvent) {
-        move(toY: convert(event.locationInWindow, from: nil).y)
+        let y = convert(event.locationInWindow, from: nil).y
+        if let grab = thumbGrab { dragThumb(toY: y, grab: grab) } else { move(toY: y) }
     }
 
-    override func mouseUp(with event: NSEvent) { anchor = nil }
+    override func mouseUp(with event: NSEvent) {
+        anchor = nil
+        if thumbGrab != nil { thumbGrab = nil; needsDisplay = true }
+    }
+
+    /// つまみを、つかんだ所を保ったまま、`y` へ動かす。
+    private func dragThumb(toY y: CGFloat, grab: CGFloat) {
+        guard let thumb = thumbRect(), let visible else { return }
+        let row = Geometry.topRow(forThumbY: y - grab, thumbHeight: thumb.height, totalRows: totalRows,
+                                  visibleCount: visible.count, height: mapHeight)
+        if let onScrollTop { onScrollTop(row) } else { onJump?(row) }
+    }
+
+    /// つまみとして押せる範囲の、上下の余裕。
+    static let thumbSlop: CGFloat = 4
 
     private func move(toY y: CGFloat) {
         if let anchor {
@@ -197,6 +272,18 @@ final class DiffMapView: NSView {
 
     // 試験用の読み口。
     var spanCountForTesting: Int { spans.count }
+    var thumbForTesting: (y: CGFloat, height: CGFloat)? { thumbRect() }
+    /// 高さ `y` を押した結果（本物の `mouseDown` と同じ判定）。つまみを握れば true、帯・ジャンプへ回れば false。
+    @discardableResult func pressForTesting(y: CGFloat) -> Bool { press(y: y) }
+    var isHoldingThumbForTesting: Bool { thumbGrab != nil }
+    func releaseForTesting() { thumbGrab = nil; anchor = nil }
+    /// つまみの上端 `thumbTop` を、`grabY`（つまみの上端から `grab` 下）でつかんで、`toY` へドラッグした結果。
+    func dragThumbForTesting(grabY: CGFloat, toY: CGFloat) {
+        guard let thumb = thumbRect() else { return }
+        thumbGrab = grabY - thumb.y
+        dragThumb(toY: toY, grab: thumbGrab!)
+        thumbGrab = nil
+    }
     func jumpForTesting(y: CGFloat) {
         anchor = onAlign == nil ? nil : span(atY: y).map { ($0, y, bandCenter($0)) }
         move(toY: y)

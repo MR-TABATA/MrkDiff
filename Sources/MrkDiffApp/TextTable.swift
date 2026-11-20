@@ -169,6 +169,11 @@ final class TextTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, Dif
             self.tableView.scrollRowToCenter(min(row, self.visualRowCount - 1))
         }
         map.onAlign = { [weak self] rows, y in self?.tableView.scrollRows(rows, toContentY: y) }
+        map.onLayout = { [weak self] in self?.updateMapViewport() }
+        map.onScrollTop = { [weak self] row in
+            guard let self, self.visualRowCount > 0 else { return }
+            self.tableView.scrollRowToTop(min(row, self.visualRowCount - 1))
+        }
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
                                                object: scrollView.contentView, queue: .main) { [weak self] _ in
