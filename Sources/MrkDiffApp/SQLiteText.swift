@@ -26,16 +26,56 @@ enum SQLiteText {
         var errorDescription: String? { S.sqliteCannotRead(why) }
     }
 
-    /// 両方が SQLite のファイルなら、スキーマを比べた文章を返す。**どちらかが違えば nil**（これまでの経路へ）。
-    /// 読めなければ `ReadError`（壊れたファイルなど。バイナリとして出すよりも、読めない理由を言う）。
-    static func compare(_ a: URL, _ b: URL, headA: Data, headB: Data) throws -> Result? {
-        guard looksLikeSQLite(headA), looksLikeSQLite(headB) else { return nil }
+    /// 比べる入口での、最初の振り分け（画面に依らない）。**ファイルの先頭は、1 回だけ**読む。
+    enum Entry {
+        /// 両方 SQLite で、読めた。スキーマの文章。
+        case schema(Result)
+        /// これまでの経路へ（片方だけ SQLite、SQLite でない、先頭が読めない、フォルダ）。
+        /// 先頭が読めないときは、ここに来て、ふつうの読み込みが、失敗の理由を言う。
+        case ordinary
+        /// 両方 SQLite と見えたが、スキーマを読めない（壊れている・ロックされている）。16 進へ戻し、理由を言う。
+        case unreadable(reason: String)
+    }
+
+    /// 公開コアのエラー文から、理由の部分だけを取り出す（「cannot read the SQLite schema: file is not a database」→「file is not a database」）。
+    static func briefly(_ error: Error) -> String {
+        let text = String(describing: error)
+        if let r = text.range(of: ": ", options: .backwards) { return String(text[r.upperBound...]) }
+        return text
+    }
+
+    /// 先頭 16 バイトを読む。読めなければ nil（権限・I/O の失敗）。
+    static func head(of url: URL) -> Data? {
+        guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? h.close() }
+        return (try? h.read(upToCount: 16)) ?? nil
+    }
+
+    static func decide(_ a: URL, _ b: URL, isDirectory: (URL) -> Bool = { u in
+        var d: ObjCBool = false
+        return FileManager.default.fileExists(atPath: u.path, isDirectory: &d) && d.boolValue
+    }) -> Entry {
+        if isDirectory(a) || isDirectory(b) { return .ordinary }
+        // 先頭は、1 回だけ読む。読めない側があれば、ふつうの経路へ（そちらの読み込みが、失敗の理由を言う）。
+        guard let ha = head(of: a), let hb = head(of: b), looksLikeSQLite(ha), looksLikeSQLite(hb) else { return .ordinary }
+        do {
+            return .schema(try compare(a, b))
+        } catch let e as ReadError {
+            return .unreadable(reason: e.errorDescription ?? "")
+        } catch {
+            return .unreadable(reason: S.sqliteCannotRead(error.localizedDescription))
+        }
+    }
+
+    /// 2 つの SQLite のスキーマを比べた文章。読めなければ `ReadError`。
+    /// 呼び出し側（`decide`）が、両方が SQLite であることを、先に確かめている。
+    static func compare(_ a: URL, _ b: URL) throws -> Result {
         let sa: SQLiteSchema, sb: SQLiteSchema
         do {
             sa = try readSQLiteSchema(at: a)
             sb = try readSQLiteSchema(at: b)
         } catch {
-            throw ReadError(why: String(describing: error))
+            throw ReadError(why: Self.briefly(error))
         }
         let d = compareSQLiteSchemas(sa, sb)
         let (l, r) = texts(d)
@@ -44,14 +84,6 @@ enum SQLiteText {
             + d.viewsAdded.count + d.viewsRemoved.count + d.viewsChanged.count
             + d.triggersAdded.count + d.triggersRemoved.count + d.triggersChanged.count
         return Result(left: l, right: r, changed: n)
-    }
-
-    /// 先頭の 16 バイトだけで、SQLite のファイルかを見る（ファイル全体を、読まない）。
-    static func isSQLiteFile(_ url: URL) -> Bool {
-        guard let h = try? FileHandle(forReadingFrom: url) else { return false }
-        defer { try? h.close() }
-        let head = (try? h.read(upToCount: 16)) ?? Data()
-        return looksLikeSQLite(head)
     }
 
     /// 左右の文章。消えたものは左に、足されたものは右に。変わったものは、両側に見出しを出し、変わった列を 1 行ずつ。
@@ -86,7 +118,9 @@ enum SQLiteText {
                 }
             }
             if c.definitionChanged {
-                left.append("    \(S.sqliteDefinitionChanged)"); right.append("    \(S.sqliteDefinitionChanged)")
+                // 左右で言葉を変える（同じ行だと、列の変更が無いとき、画面が「違いなし」に見える）。
+                // CREATE TABLE の文そのものは出さない（既定値などに、値が入りうる）。
+                left.append("    ~ \(S.sqliteDefinitionBefore)"); right.append("    ~ \(S.sqliteDefinitionAfter)")
             }
         }
         objects("index", added: d.indexesAdded, removed: d.indexesRemoved, changed: d.indexesChanged)

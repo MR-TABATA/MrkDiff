@@ -742,14 +742,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 }
                 // SQLite は、先頭 16 バイトで見分け、スキーマだけを比べる（行のデータは、読まない）。
                 // ファイル全体を、メモリに読み込む前に振り分ける（数 GB の DB でも、固まらない）。
-                if !Self.isDirectory(a), !Self.isDirectory(b), SQLiteText.isSQLiteFile(a), SQLiteText.isSQLiteFile(b) {
-                    let head: (URL) -> Data = { u in (try? FileHandle(forReadingFrom: u).read(upToCount: 16)) ?? Data() }
-                    if let sq = try SQLiteText.compare(a, b, headA: head(a), headB: head(b)) {
-                        let rows = TextRows(diff: compareText(TextSource(text: sq.left, ignoreWhitespace: false),
-                                                              TextSource(text: sq.right, ignoreWhitespace: false)))
-                        let size: (URL) -> Int = { ((try? $0.resourceValues(forKeys: [.fileSizeKey]))?.fileSize) ?? 0 }
-                        return .sqlite(rows, sq.changed, size(a), size(b))
-                    }
+                var sqliteFallbackReason: String?
+                switch SQLiteText.decide(a, b) {
+                case .schema(let sq):
+                    let rows = TextRows(diff: compareText(TextSource(text: sq.left, ignoreWhitespace: false),
+                                                          TextSource(text: sq.right, ignoreWhitespace: false)))
+                    let size: (URL) -> Int = { ((try? $0.resourceValues(forKeys: [.fileSizeKey]))?.fileSize) ?? 0 }
+                    return .sqlite(rows, sq.changed, size(a), size(b))
+                case .unreadable(let reason):
+                    // 壊れた・ロックされた DB は、これまでどおり 16 進で見られるようにする。理由は、画面に出す。
+                    sqliteFallbackReason = reason
+                case .ordinary:
+                    break
                 }
                 let da = try read(a)
                 let db = try read(b)
@@ -822,7 +826,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 if looksLikeImage(da) && looksLikeImage(db) {
                     return .image(try loadImage(at: a), try loadImage(at: b), da.count, db.count)
                 }
-                return .hex(HexRows(a: da, b: db, result: BinaryDiff.compare(da, db)))
+                let hexRows = HexRows(a: da, b: db, result: BinaryDiff.compare(da, db))
+                // SQLite のスキーマを読めず、16 進へ戻したときは、その理由を、画面に出す（黙って切り替えない）。
+                if let sqliteFallbackReason { return .sqliteUnreadable(hexRows, sqliteFallbackReason) }
+                return .hex(hexRows)
             }
             await MainActor.run { [weak self] in
                 guard let self else { return }
@@ -842,6 +849,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     private enum Loaded {
         case hex(HexRows)
+        /// SQLite と見えたが、スキーマを読めなかったので、16 進で並べる。理由は、要約欄に出す。
+        /// **中身（rawDatas）を持たせない**: 行のデータが入りうるため、履歴に残さない（SQLite と同じ）。
+        case sqliteUnreadable(HexRows, String)
         /// Bool は「表がファイルの生の中身か」（false なら JSON/YAML を整形し直した表示）。
         /// 最後の `[String?]?` は JSON/YAML のときだけ ── hunk ごとの構造差分ラベル
         /// （`structuredHunkLabel`。`rows.hunks` と同じ添字、無ければ nil）。
@@ -860,12 +870,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         /// 履歴に、ファイルの中身を残してはいけない種類（秘密が入りうる）。
         var keepsContentsOutOfHistory: Bool { HistoryPolicy.keepsContentsOutOfHistory(historyKind) }
 
+        /// 別の表示へ戻したときの、理由の 1 行（SQLite を読めず、16 進へ戻したとき）。
+        var fallbackNote: String? {
+            if case .sqliteUnreadable(_, let reason) = self { return S.sqliteFellBack(reason) }
+            return nil
+        }
+
         /// 履歴に残さない理由。
         var keptOutReason: String { if case .sqlite = self { return S.sqliteKept } else { return S.timeMachineNotKept } }
 
         private var historyKind: HistoryPolicy.Kind {
             switch self {
             case .hex: return .hex
+            case .sqliteUnreadable: return .sqlite
             case .text: return .text
             case .image: return .image
             case .pdf: return .pdf
@@ -907,6 +924,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case .hex(let rows):
             pane = HexTable(rows: rows)
             sizeA = rows.result.sizeA; sizeB = rows.result.sizeB
+        case .sqliteUnreadable(let rows, let reason):
+            pane = HexTable(rows: rows)
+            sizeA = rows.result.sizeA; sizeB = rows.result.sizeB
+            _ = reason   // 理由は、下の要約欄で出す（`Loaded.fallbackNote`）
         case .text(let rows, let a, let b, let raw, let structuredLabels):
             if session.editMode, raw, a + b <= Self.editableByteLimit {
                 // 編集モード：折り畳みなしの全行を、編集できる左右の画面に。
@@ -1011,7 +1032,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         session.keptOutOfHistory = loaded.keepsContentsOutOfHistory
         session.keptOutReason = loaded.keepsContentsOutOfHistory ? loaded.keptOutReason : nil
         session.loadError = nil
-        session.summaryText = pane.summary
+        // SQLite を 16 進へ戻したときは、その理由を、要約の頭に添える（黙って切り替えない）。
+        session.summaryText = loaded.fallbackNote.map { "⚠️ \($0)  ·  " + pane.summary } ?? pane.summary
         if !CaptureMode.isEnabled, let fileA = session.urlA, let fileB = session.urlB, !session.hasRemote {
             RecentComparisons.record(fileA, fileB)
             let spotCount = pane.spotTitles.count

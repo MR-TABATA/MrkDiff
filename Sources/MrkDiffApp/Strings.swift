@@ -226,8 +226,11 @@ enum S {
     // MARK: - SQLite（スキーマだけ。行のデータは、読まない・出さない）
 
     static let sqliteRowsNotCompared = t("行のデータは比べていません（スキーマだけ）", "Row data was not compared (schema only)")
-    static let sqliteDefinitionChanged = t("定義が変わっています（制約・外部キーなど）", "Definition changed (constraints, foreign keys, …)")
-    static func sqliteCannotRead(_ why: String) -> String { t("SQLite のスキーマを読めません: \(why)", "Cannot read the SQLite schema: \(why)") }
+    static let sqliteDefinitionBefore = t("定義（制約・外部キーなど）: 変更前", "definition (constraints, foreign keys, …): before")
+    static let sqliteDefinitionAfter = t("定義（制約・外部キーなど）: 変更後", "definition (constraints, foreign keys, …): after")
+    /// `why` は、`SQLiteText.ReadError`（すでに「SQLite のスキーマを読めません（…）」の形）をそのまま受ける。
+    static func sqliteFellBack(_ why: String) -> String { t("\(why)。16 進で並べています", "\(why). Showing hex instead") }
+    static func sqliteCannotRead(_ why: String) -> String { t("SQLite のスキーマを読めません（\(why)）", "Cannot read the SQLite schema (\(why))") }
     static let sqliteKept = t("この比較は、行のデータが入りうるため、履歴に残していません（SQLite）",
                               "This comparison is not kept in the history, because row data may be in the files (SQLite)")
     static func sqliteSummary(_ n: Int) -> String { t("SQLite のスキーマ: \(n) 件の違い", "SQLite schema: \(n) difference(s)") }
