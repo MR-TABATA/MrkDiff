@@ -28,10 +28,11 @@ enum PreviewPlan: Equatable {
 /// 履歴（`history.db`）へ、ファイルの中身を送ってよい種類か。
 /// **Terraform だけ、送らない。** 呼び出し側（`Loaded`）は、種類を、この関数に渡して決める。
 enum HistoryPolicy {
-    enum Kind { case hex, text, image, pdf, docx, terraform, list, font }
+    enum Kind { case hex, text, image, pdf, docx, terraform, sqlite, list, font }
 
+    /// 中身を送らない種類: Terraform（秘密）と SQLite（行のデータが入りうる）。
     static func keepsContentsOutOfHistory(_ kind: Kind) -> Bool {
-        kind == .terraform
+        kind == .terraform || kind == .sqlite
     }
 }
 

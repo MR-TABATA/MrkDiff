@@ -223,6 +223,15 @@ enum S {
     static func docxOthers(_ n: Int) -> String {
         t("本文以外の部品が \(n) 個違う（書式・画像・プロパティ）", "\(n) other parts differ (formatting, media, properties)")
     }
+    // MARK: - SQLite（スキーマだけ。行のデータは、読まない・出さない）
+
+    static let sqliteRowsNotCompared = t("行のデータは比べていません（スキーマだけ）", "Row data was not compared (schema only)")
+    static let sqliteDefinitionChanged = t("定義が変わっています（制約・外部キーなど）", "Definition changed (constraints, foreign keys, …)")
+    static func sqliteCannotRead(_ why: String) -> String { t("SQLite のスキーマを読めません: \(why)", "Cannot read the SQLite schema: \(why)") }
+    static let sqliteKept = t("この比較は、行のデータが入りうるため、履歴に残していません（SQLite）",
+                              "This comparison is not kept in the history, because row data may be in the files (SQLite)")
+    static func sqliteSummary(_ n: Int) -> String { t("SQLite のスキーマ: \(n) 件の違い", "SQLite schema: \(n) difference(s)") }
+
     // MARK: - Terraform の state / plan（秘密は常に伏せる）
 
     static let terraformRoot          = t("(全体)", "(root)")

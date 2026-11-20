@@ -157,6 +157,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         var summaryText = ""
         /// この比較の中身を、履歴に残していないか（Terraform の state / plan）。Time Machine の空の理由を、変えるために持つ。
         var keptOutOfHistory = false
+        /// 履歴に残さない理由（Time Machine の空の文言に使う）。残していないときは nil。
+        var keptOutReason: String?
         var windowTitle = "MrkDiff"
         var loadError: String?
         /// 「適用」で書いたファイルの、書く前と書いた後の中身（新しい順に積む。⌘Z で 1 つずつ戻す）。
@@ -738,6 +740,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                     let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
                     return try Data(contentsOf: url, options: size > 8_000_000 ? .mappedIfSafe : [])
                 }
+                // SQLite は、先頭 16 バイトで見分け、スキーマだけを比べる（行のデータは、読まない）。
+                // ファイル全体を、メモリに読み込む前に振り分ける（数 GB の DB でも、固まらない）。
+                if !Self.isDirectory(a), !Self.isDirectory(b), SQLiteText.isSQLiteFile(a), SQLiteText.isSQLiteFile(b) {
+                    let head: (URL) -> Data = { u in (try? FileHandle(forReadingFrom: u).read(upToCount: 16)) ?? Data() }
+                    if let sq = try SQLiteText.compare(a, b, headA: head(a), headB: head(b)) {
+                        let rows = TextRows(diff: compareText(TextSource(text: sq.left, ignoreWhitespace: false),
+                                                              TextSource(text: sq.right, ignoreWhitespace: false)))
+                        let size: (URL) -> Int = { ((try? $0.resourceValues(forKeys: [.fileSizeKey]))?.fileSize) ?? 0 }
+                        return .sqlite(rows, sq.changed, size(a), size(b))
+                    }
+                }
                 let da = try read(a)
                 let db = try read(b)
                 if isText(a, da) && isText(b, db) {
@@ -839,11 +852,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         /// Terraform の state / plan（秘密を伏せた文章）。Int は、伏せた値の数。
         /// **中身（rawDatas）を持たせない**: 履歴（Diff Time Machine）に、秘密を残さないため。
         case terraform(TextRows, Int, Int, Int)
+        /// SQLite のスキーマ（文章）。Int は、違いの数。**中身（rawDatas）を持たせない**: 行のデータが入りうるため、履歴に残さない。
+        case sqlite(TextRows, Int, Int, Int)
         case list(TreeDiff, roots: (Endpoint, Endpoint)?, kind: ListKind, Int, Int)
         case font(Data, Data, FontComparison)
 
         /// 履歴に、ファイルの中身を残してはいけない種類（秘密が入りうる）。
         var keepsContentsOutOfHistory: Bool { HistoryPolicy.keepsContentsOutOfHistory(historyKind) }
+
+        /// 履歴に残さない理由。
+        var keptOutReason: String { if case .sqlite = self { return S.sqliteKept } else { return S.timeMachineNotKept } }
 
         private var historyKind: HistoryPolicy.Kind {
             switch self {
@@ -853,6 +871,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             case .pdf: return .pdf
             case .docx: return .docx
             case .terraform: return .terraform
+            case .sqlite: return .sqlite
             case .list: return .list
             case .font: return .font
             }
@@ -968,6 +987,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             t.extraSummary = hidden > 0 ? S.terraformHidden(hidden) : nil
             pane = t
             sizeA = a; sizeB = b
+        case .sqlite(let rows, let changed, let a, let b):
+            let t = TextTable(rows: rows)
+            t.onLayoutChanged = { [weak self] in self?.refreshNameLabels() }
+            t.extraSummary = S.sqliteSummary(changed)
+            pane = t
+            sizeA = a; sizeB = b
         case .list(let d, let roots, let kind, let a, let b):
             // コピー・ゴミ箱のあとの作り直しでは、絞り込みと開閉を引き継ぐ。
             let l = ListPane(diff: d, roots: roots, kind: kind, restoring: (session.pane as? ListPane)?.currentState)
@@ -984,6 +1009,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         session.pane = pane
         session.keptOutOfHistory = loaded.keepsContentsOutOfHistory
+        session.keptOutReason = loaded.keepsContentsOutOfHistory ? loaded.keptOutReason : nil
         session.loadError = nil
         session.summaryText = pane.summary
         if !CaptureMode.isEnabled, let fileA = session.urlA, let fileB = session.urlB, !session.hasRemote {
@@ -1720,7 +1746,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func openTimeMachineSnapshot(_ sender: Any?) {
         guard mayUse, urlA != nil || urlB != nil else { NSSound.beep(); return }
         if timelineBar.isHidden {
-            timelineBar.emptyMessage = current.keptOutOfHistory ? S.timeMachineNotKept : S.timeMachineEmpty
+            timelineBar.emptyMessage = current.keptOutReason ?? S.timeMachineEmpty
             timelineBar.configure(urlA: urlA, urlB: urlB)
             timelineBar.isHidden = false
         } else {

@@ -55,11 +55,11 @@ final class HistoryContentsTests: XCTestCase {
         XCTAssertEqual(try store.fetchBlob(hash: try XCTUnwrap(plain.hashA)), secret)
     }
 
-    /// 履歴へ中身を送らないのは Terraform だけ（ほかの種類は、これまでどおり送る）。実際の方針の関数を、直接呼ぶ。
+    /// 履歴へ中身を送らないのは Terraform と SQLite だけ（ほかの種類は、これまでどおり送る）。実際の方針の関数を、直接呼ぶ。
     func testOnlyTerraformKeepsContentsOutOfHistory() {
-        let all: [HistoryPolicy.Kind] = [.hex, .text, .image, .pdf, .docx, .terraform, .list, .font]
+        let all: [HistoryPolicy.Kind] = [.hex, .text, .image, .pdf, .docx, .terraform, .sqlite, .list, .font]
         for kind in all {
-            XCTAssertEqual(HistoryPolicy.keepsContentsOutOfHistory(kind), kind == .terraform, "\(kind)")
+            XCTAssertEqual(HistoryPolicy.keepsContentsOutOfHistory(kind), kind == .terraform || kind == .sqlite, "\(kind)")
         }
     }
 }
