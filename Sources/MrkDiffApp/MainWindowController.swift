@@ -594,7 +594,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         func fingerprints(_ e: Endpoint) throws -> [String: String] {
             switch e {
-            case .local(let url), .clipboard(let url, _): return try RemoteTree.local(url)
+            case .local(let url), .clipboard(let url, _): return try OpenSelection.localTreeFingerprints(url)
             case .remote(let s):
                 do { return try RemoteAccess.fingerprints(s) }
                 catch let f as RemoteAccess.Failure { throw RemotePrepareError.failed(s.display, f.message) }
@@ -729,7 +729,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             let loaded: Result<Loaded, Error> = Result {
                 // フォルダ同士は一覧（どのファイルが違うか）。行を開けばその 2 本が新しいタブになる。
                 if Self.isDirectory(a) && Self.isDirectory(b) {
-                    let l = try RemoteTree.local(a), r = try RemoteTree.local(b)
+                    let l = try OpenSelection.localTreeFingerprints(a), r = try OpenSelection.localTreeFingerprints(b)
                     let d = TreeDiff.compare(leftPaths: l.keys.sorted(), rightPaths: r.keys.sorted(),
                                              leftHash: { l[$0] }, rightHash: { r[$0] })
                     return .list(d, roots: (.local(a), .local(b)), kind: .folder, 0, 0)

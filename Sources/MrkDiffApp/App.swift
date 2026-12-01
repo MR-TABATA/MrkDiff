@@ -230,6 +230,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
                 secondPanel.canChooseDirectories = isFolder
                 secondPanel.begin { secondResponse in
                     guard secondResponse == .OK, let second = secondPanel.url else { return }
+                    if OpenSelection.isTypeMismatch(first, second) {
+                        let alert = NSAlert()
+                        alert.messageText = S.remoteMismatch(first.lastPathComponent, second.lastPathComponent)
+                        alert.runModal()
+                        return
+                    }
                     target.openNewComparison(a: first, b: second)
                 }
             }
@@ -612,7 +618,7 @@ final class PathDialogHelper: NSObject, NSSearchFieldDelegate {
         panel.allowsMultipleSelection = false
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
-        panel.directoryURL = OpenSelection.initialDirectory(for: field.stringValue)
+        panel.directoryURL = OpenSelection.initialDirectory(for: field.stringValue, picked: isLeft ? pickedLeft : pickedRight)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         field.stringValue = url.path
         let picked = OpenSelection.PickedPath(text: url.path, url: url)

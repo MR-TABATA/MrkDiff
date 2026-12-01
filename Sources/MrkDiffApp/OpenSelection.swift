@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MrDiffCore
 
 /// ⌘O（開く）および ⌘⇧O（パスを指定して開く）の選択判定ロジック。
 enum OpenSelection {
@@ -20,7 +21,12 @@ enum OpenSelection {
     }
 
     /// 1 回目のパネルで選ばれた URL 群から、次に取るべき動きを決める。
-    static func decideFirst(urls: [URL], isFolder: (URL) -> Bool = OpenSelection.isFolder) -> FirstStep {
+    /// 1 件選択時の 2 回目パネル種別は `isFolder`（パッケージはファイル側）、2 件選択時の異種判定は `isDirectory`（パッケージ含む実体ディレクトリ）を使う。
+    static func decideFirst(
+        urls: [URL],
+        isFolder: (URL) -> Bool = OpenSelection.isFolder,
+        isDirectory: (URL) -> Bool = OpenSelection.isDirectory
+    ) -> FirstStep {
         switch urls.count {
         case 0:
             return .none
@@ -30,18 +36,35 @@ enum OpenSelection {
         case 2:
             let a = urls[0]
             let b = urls[1]
-            if isFolder(a) != isFolder(b) { return .mixedTypes(a, b) }
+            if isTypeMismatch(a, b, isDirectory: isDirectory) { return .mixedTypes(a, b) }
             return .openPair(a, b)
         default:
             return .tooMany
         }
     }
 
-    /// フォルダかどうかの判定。シンボリックリンクはリンク先を見、パッケージ（`.rtfd` 等）はファイル扱いとする。
+    /// 実体がディレクトリかどうかの判定（パッケージ `.rtfd` 等も含む。シンボリックリンクはリンク先を見る）。
+    static func isDirectory(_ url: URL) -> Bool {
+        let resolved = url.resolvingSymlinksInPath()
+        let values = try? resolved.resourceValues(forKeys: [.isDirectoryKey])
+        return values?.isDirectory == true
+    }
+
+    /// `NSOpenPanel` のフォルダ選択モード判定。シンボリックリンクはリンク先を見、パッケージ（`.rtfd` 等）はファイル扱いとする。
     static func isFolder(_ url: URL) -> Bool {
         let resolved = url.resolvingSymlinksInPath()
         let values = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
         return values?.isDirectory == true && values?.isPackage != true
+    }
+
+    /// 2 つの URL がディレクトリ（パッケージ含む）と通常ファイルの異種混在か判定する。
+    static func isTypeMismatch(_ a: URL, _ b: URL, isDirectory: (URL) -> Bool = OpenSelection.isDirectory) -> Bool {
+        isDirectory(a) != isDirectory(b)
+    }
+
+    /// 手元のフォルダ比較用の指紋一覧を取る。ルート自体がシンボリックリンクでも中身を走査できるよう実体パスへ解決して渡す。
+    static func localTreeFingerprints(_ url: URL) throws -> [String: String] {
+        try RemoteTree.local(url.resolvingSymlinksInPath())
     }
 
     /// 2 回目のパネルに「左で選んだ項目」を示す短いラベル（同名ファイル識別のため親フォルダを 1 階層だけ添える）。
@@ -52,8 +75,13 @@ enum OpenSelection {
         return "\(parent)/\(name)"
     }
 
-    /// ⌘⇧O の「選ぶ…」パネルの初期ディレクトリ。欄に実在するローカルパスがあるときだけ返す。
-    static func initialDirectory(for rawPath: String) -> URL? {
+    /// ⌘⇧O の「選ぶ…」パネルの初期ディレクトリ。欄に実在するローカルパスがあるときだけ返す（`picked` 未編集時は特殊文字を保護）。
+    static func initialDirectory(for rawPath: String, picked: PickedPath? = nil) -> URL? {
+        if let picked, rawPath == picked.text {
+            guard FileManager.default.fileExists(atPath: picked.url.path) else { return nil }
+            let url = picked.url.standardizedFileURL
+            return isFolder(url) ? url : url.deletingLastPathComponent()
+        }
         guard PathInput.parseRemote(rawPath) == nil, let url = try? PathInput.resolve(rawPath) else { return nil }
         return isFolder(url) ? url : url.deletingLastPathComponent()
     }
@@ -69,10 +97,10 @@ enum OpenSelection {
         return try PathInput.resolveEndpoint(raw, pasteboard: pasteboard)
     }
 
-    /// 左右ともローカルのとき、片方だけフォルダ・片方だけファイルなら名前組を返す。
-    static func localTypeMismatch(left: Endpoint?, right: Endpoint?, isFolder: (URL) -> Bool = OpenSelection.isFolder) -> (String, String)? {
+    /// 左右ともローカルのとき、片方だけディレクトリ（パッケージ含む）・片方だけ通常ファイルなら名前組を返す。
+    static func localTypeMismatch(left: Endpoint?, right: Endpoint?, isDirectory: (URL) -> Bool = OpenSelection.isDirectory) -> (String, String)? {
         guard case .local(let a)? = left, case .local(let b)? = right else { return nil }
-        guard isFolder(a) != isFolder(b) else { return nil }
+        guard isTypeMismatch(a, b, isDirectory: isDirectory) else { return nil }
         return (a.lastPathComponent, b.lastPathComponent)
     }
 }
