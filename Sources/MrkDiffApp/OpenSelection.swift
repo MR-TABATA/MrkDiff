@@ -20,6 +20,24 @@ enum OpenSelection {
         case tooMany
     }
 
+    /// ⌘O の 2 回目の選択結果に応じた動き。
+    enum SecondStep: Equatable {
+        case openPair(URL, URL)
+        case mixedTypes(URL, URL)
+    }
+
+    /// 2 回目のパネルで選ばれた URL と 1 つ目の組が開けるかを判定する。
+    static func decideSecond(
+        first: URL,
+        second: URL,
+        isDirectory: (URL) -> Bool = OpenSelection.isDirectory
+    ) -> SecondStep {
+        if isTypeMismatch(first, second, isDirectory: isDirectory) {
+            return .mixedTypes(first, second)
+        }
+        return .openPair(first, second)
+    }
+
     /// 1 回目のパネルで選ばれた URL 群から、次に取るべき動きを決める。
     /// 1 件選択時の 2 回目パネル種別は `isFolder`（パッケージはファイル側）、2 件選択時の異種判定は `isDirectory`（パッケージ含む実体ディレクトリ）を使う。
     static func decideFirst(

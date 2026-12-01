@@ -729,9 +729,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             let loaded: Result<Loaded, Error> = Result {
                 // フォルダ同士は一覧（どのファイルが違うか）。行を開けばその 2 本が新しいタブになる。
                 if Self.isDirectory(a) && Self.isDirectory(b) {
-                    let l = try OpenSelection.localTreeFingerprints(a), r = try OpenSelection.localTreeFingerprints(b)
-                    let d = TreeDiff.compare(leftPaths: l.keys.sorted(), rightPaths: r.keys.sorted(),
-                                             leftHash: { l[$0] }, rightHash: { r[$0] })
+                    let d = try Self.compareLocalFolders(a, b)
                     return .list(d, roots: (.local(a), .local(b)), kind: .folder, 0, 0)
                 }
                 // 小さいファイルは、メモリに写さずに読む（写したままだと、別のプログラムがファイルを縮めたとき、
@@ -908,6 +906,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 return (nil, nil)
             }
         }
+    }
+
+    /// 手元の 2 つのフォルダを比べる（ルートがシンボリックリンクでも中身を辿る）。
+    nonisolated static func compareLocalFolders(_ a: URL, _ b: URL) throws -> TreeDiff {
+        let l = try OpenSelection.localTreeFingerprints(a)
+        let r = try OpenSelection.localTreeFingerprints(b)
+        return TreeDiff.compare(leftPaths: l.keys.sorted(), rightPaths: r.keys.sorted(),
+                                leftHash: { l[$0] }, rightHash: { r[$0] })
     }
 
     nonisolated private static func isDirectory(_ u: URL) -> Bool {

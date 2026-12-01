@@ -159,4 +159,69 @@ final class OpenSelectionTests: XCTestCase {
         try FileManager.default.removeItem(at: specialFile)
         XCTAssertNil(OpenSelection.initialDirectory(for: specialFile.path, picked: pickedFile))
     }
+
+    func testDecideSecondCoversFilesFoldersAndPackages() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("openselection-second-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let f1 = root.appendingPathComponent("a.txt")
+        let f2 = root.appendingPathComponent("b.txt")
+        try Data("a".utf8).write(to: f1)
+        try Data("b".utf8).write(to: f2)
+        let d1 = root.appendingPathComponent("dir1")
+        let d2 = root.appendingPathComponent("dir2")
+        try FileManager.default.createDirectory(at: d1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: d2, withIntermediateDirectories: true)
+        let pkg1 = root.appendingPathComponent("p1.rtfd")
+        let pkg2 = root.appendingPathComponent("p2.rtfd")
+        try FileManager.default.createDirectory(at: pkg1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: pkg2, withIntermediateDirectories: true)
+
+        XCTAssertEqual(OpenSelection.decideSecond(first: f1, second: f2), .openPair(f1, f2))
+        XCTAssertEqual(OpenSelection.decideSecond(first: d1, second: d2), .openPair(d1, d2))
+        XCTAssertEqual(OpenSelection.decideSecond(first: pkg1, second: pkg2), .openPair(pkg1, pkg2))
+        XCTAssertEqual(OpenSelection.decideSecond(first: f1, second: d1), .mixedTypes(f1, d1))
+        XCTAssertEqual(OpenSelection.decideSecond(first: d1, second: f1), .mixedTypes(d1, f1))
+        XCTAssertEqual(OpenSelection.decideSecond(first: pkg1, second: f1), .mixedTypes(pkg1, f1))
+        XCTAssertEqual(OpenSelection.decideSecond(first: f1, second: pkg1), .mixedTypes(f1, pkg1))
+    }
+
+    func testMainWindowCompareLocalFoldersFollowsSymlinkDirectories() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("openselection-mw-sym-\(UUID().uuidString)")
+        let realA = root.appendingPathComponent("realA")
+        let realB = root.appendingPathComponent("realB")
+        try FileManager.default.createDirectory(at: realA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: realB, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try Data("left".utf8).write(to: realA.appendingPathComponent("config.txt"))
+        try Data("right".utf8).write(to: realB.appendingPathComponent("config.txt"))
+        let linkA = root.appendingPathComponent("linkA")
+        let linkB = root.appendingPathComponent("linkB")
+        try FileManager.default.createSymbolicLink(at: linkA, withDestinationURL: realA)
+        try FileManager.default.createSymbolicLink(at: linkB, withDestinationURL: realB)
+
+        let diff = try MainWindowController.compareLocalFolders(linkA, linkB)
+        XCTAssertEqual(diff.rows.map(\.path), ["config.txt"])
+        XCTAssertEqual(diff.rows.first?.status, .changed)
+    }
+
+    @MainActor
+    func testPathDialogHelperClearsPickedPathWhenFieldTextChanges() {
+        let helper = PathDialogHelper()
+        let url = URL(fileURLWithPath: "/tmp/a\\b trailing ")
+        helper.recordPicked(url, isLeft: true)
+        XCTAssertEqual(helper.pickedLeft, OpenSelection.PickedPath(text: url.path, url: url))
+
+        // 「×」クリアや手編集でテキストが変わったら pickedLeft はリセットされる
+        helper.left.stringValue = ""
+        helper.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: helper.left))
+        XCTAssertNil(helper.pickedLeft)
+
+        // 同じ文字列を貼り直しても、古い pickedLeft は復活しない
+        helper.left.stringValue = url.path
+        helper.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: helper.left))
+        XCTAssertNil(helper.pickedLeft)
+    }
 }
