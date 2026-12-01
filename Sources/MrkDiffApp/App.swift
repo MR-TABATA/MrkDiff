@@ -201,48 +201,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let target = frontOrNewWindow()
         let panel = NSOpenPanel()
         panel.title = S.openTitle
-        panel.message = S.openTitle
+        panel.message = S.openFirstMessage
         panel.allowsMultipleSelection = true
+        panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.begin { response in
             guard response == .OK else { return }
-            let urls = panel.urls
-            guard urls.count == 2 else {
-                let alert = NSAlert()
-                alert.messageText = S.openTwo
-                alert.runModal()
+            switch OpenSelection.decideFirst(urls: panel.urls) {
+            case .none:
                 return
+            case .openPair(let a, let b):
+                target.openNewComparison(a: a, b: b)
+            case .mixedTypes(let a, let b):
+                let alert = NSAlert()
+                alert.messageText = S.remoteMismatch(a.lastPathComponent, b.lastPathComponent)
+                alert.runModal()
+            case .tooMany:
+                let alert = NSAlert()
+                alert.messageText = S.openTooMany
+                alert.runModal()
+            case .needSecond(let first, let isFolder):
+                let secondPanel = NSOpenPanel()
+                secondPanel.title = S.openSecondTitle
+                secondPanel.message = S.openSecondMessage(left: OpenSelection.leftContextLabel(for: first), isFolder: isFolder)
+                secondPanel.prompt = S.openSecondPrompt
+                secondPanel.allowsMultipleSelection = false
+                secondPanel.canChooseFiles = !isFolder
+                secondPanel.canChooseDirectories = isFolder
+                secondPanel.begin { secondResponse in
+                    guard secondResponse == .OK, let second = secondPanel.url else { return }
+                    target.openNewComparison(a: first, b: second)
+                }
             }
-            target.openNewComparison(a: urls[0], b: urls[1])
         }
     }
 
-    /// パスを貼り付けて開く。左・右の 2 欄。空の側は「指定なし」。入力が読めなければ、
+    /// パスを貼り付けるか「選ぶ…」から開く。左・右の 2 欄。空の側は「指定なし」。入力が読めなければ、
     /// 理由を出してダイアログを開いたまま直させる（貼り付けた文字を消さない）。
     @objc func openByPath(_ sender: Any?) {
         let target = frontOrNewWindow()   // ダイアログを出す前に決める（openTwoFiles と同じ理由）
-        func row(_ title: String) -> (NSStackView, NSTextField) {
-            let label = NSTextField(labelWithString: title)
-            label.alignment = .right
-            label.widthAnchor.constraint(equalToConstant: 28).isActive = true
-            // 検索欄の形にして、右端の「×」で空にできるようにする（虫眼鏡は要らないので外す）。
-            // 1 行で、はみ出したぶんは横に流れる。
-            let field = NSSearchField()
-            (field.cell as? NSSearchFieldCell)?.searchButtonCell = nil
-            field.placeholderString = S.pathPlaceholder
-            field.widthAnchor.constraint(equalToConstant: 420).isActive = true
-            let stack = NSStackView(views: [label, field])
-            stack.orientation = .horizontal
-            stack.spacing = 8
-            return (stack, field)
-        }
-        let (leftRow, left) = row(S.left)
-        let (rightRow, right) = row(S.right)
-        let form = NSStackView(views: [leftRow, rightRow])
-        form.orientation = .vertical
-        form.alignment = .leading
-        form.spacing = 8
-        form.frame = NSRect(x: 0, y: 0, width: 456, height: 56)
+        let helper = PathDialogHelper()
+        let form = helper.makeForm()
 
         let alert = NSAlert()
         alert.messageText = S.pathDialogTitle
@@ -251,22 +250,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         alert.addButton(withTitle: S.pathOpen)
         alert.addButton(withTitle: S.pathCancel)
         alert.layout()
-        alert.window.initialFirstResponder = left
-        let escape = PathFieldDelegate()   // runModal の間、この関数が持つ
-        left.delegate = escape
-        right.delegate = escape
+        alert.window.initialFirstResponder = helper.left
 
-        withExtendedLifetime(escape) {
+        withExtendedLifetime(helper) {
             while alert.runModal() == .alertFirstButtonReturn {
                 // クリップボードから作った一時置き場は、開けなかったときに、ここで消す（開けたら、タブが持つ）。
                 var made: [Endpoint?] = []
                 defer { ClipboardScratch.discard(made) }
                 do {
-                    let a = try PathInput.resolveEndpoint(left.stringValue)
+                    let a = try OpenSelection.resolvePathField(raw: helper.left.stringValue, picked: helper.pickedLeft)
                     made.append(a)
-                    let b = try PathInput.resolveEndpoint(right.stringValue)
+                    let b = try OpenSelection.resolvePathField(raw: helper.right.stringValue, picked: helper.pickedRight)
                     made.append(b)
                     guard a != nil || b != nil else { alert.informativeText = S.pathNeedOne; continue }
+                    if let (aName, bName) = OpenSelection.localTypeMismatch(left: a, right: b) {
+                        alert.informativeText = S.remoteMismatch(aName, bName)
+                        continue
+                    }
                     // ssh 先を含むときは、相手が足りないなどの理由を返す（ダイアログを開いたまま直させる）。
                     if let reason = target.openEndpoints(left: a, right: b) { alert.informativeText = reason; continue }
                     made = []   // 開けた。置き場は、タブのもの
@@ -548,11 +548,78 @@ extension Notification.Name {
     static let accessChanged = Notification.Name("MrkDiff.accessChanged")
 }
 
-/// 「パスを指定して開く」の入力欄が Esc を受けたときの動き。文字があれば欄を空にし、
-/// 空ならダイアログを閉じる（キャンセル）。検索欄は Esc を自分で受けるので、ダイアログの
-/// キャンセルへは届かない ── ここで決める。
+/// 「パスを指定して開く」のフォーム組み立て、入力欄（Esc 処理）、左右「選ぶ…」ボタンの動き。
+/// 検索欄は Esc を自分で受けるので、文字があれば欄を空にし、空ならダイアログを閉じる。
 @MainActor
-final class PathFieldDelegate: NSObject, NSSearchFieldDelegate {
+final class PathDialogHelper: NSObject, NSSearchFieldDelegate {
+    let left: NSSearchField
+    let right: NSSearchField
+    private(set) var pickedLeft: OpenSelection.PickedPath?
+    private(set) var pickedRight: OpenSelection.PickedPath?
+
+    override init() {
+        left = Self.makeField()
+        right = Self.makeField()
+        super.init()
+        left.delegate = self
+        right.delegate = self
+    }
+
+    private static func makeField() -> NSSearchField {
+        // 検索欄の形にして、右端の「×」で空にできるようにする（虫眼鏡は要らないので外す）。
+        // 1 行で、はみ出したぶんは横に流れる。
+        let field = NSSearchField()
+        (field.cell as? NSSearchFieldCell)?.searchButtonCell = nil
+        field.placeholderString = S.pathPlaceholder
+        field.widthAnchor.constraint(equalToConstant: 420).isActive = true
+        return field
+    }
+
+    func makeForm() -> NSView {
+        func row(_ title: String, field: NSSearchField, chooseAction: Selector) -> NSStackView {
+            let label = NSTextField(labelWithString: title)
+            label.alignment = .right
+            label.widthAnchor.constraint(equalToConstant: 38).isActive = true
+            let choose = NSButton(title: S.prefsChooseEditor, target: self, action: chooseAction)
+            choose.bezelStyle = .rounded
+            choose.setContentHuggingPriority(.required, for: .horizontal)
+            choose.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let stack = NSStackView(views: [label, field, choose])
+            stack.orientation = .horizontal
+            stack.alignment = .centerY
+            stack.spacing = 8
+            return stack
+        }
+        let form = NSStackView(views: [
+            row(S.left, field: left, chooseAction: #selector(chooseLeft(_:))),
+            row(S.right, field: right, chooseAction: #selector(chooseRight(_:))),
+        ])
+        form.orientation = .vertical
+        form.alignment = .leading
+        form.spacing = 8
+        form.layoutSubtreeIfNeeded()
+        form.frame = NSRect(origin: .zero, size: form.fittingSize)
+        return form
+    }
+
+    @objc func chooseLeft(_ sender: Any?) { choose(isLeft: true) }
+    @objc func chooseRight(_ sender: Any?) { choose(isLeft: false) }
+
+    private func choose(isLeft: Bool) {
+        let field = isLeft ? left : right
+        let panel = NSOpenPanel()
+        panel.message = isLeft ? S.chooseA : S.chooseB
+        panel.allowsMultipleSelection = false
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.directoryURL = OpenSelection.initialDirectory(for: field.stringValue)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        field.stringValue = url.path
+        let picked = OpenSelection.PickedPath(text: url.path, url: url)
+        if isLeft { pickedLeft = picked } else { pickedRight = picked }
+        field.window?.makeFirstResponder(field)
+    }
+
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         guard commandSelector == #selector(NSResponder.cancelOperation(_:)) else { return false }
         if control.stringValue.isEmpty {
@@ -560,6 +627,7 @@ final class PathFieldDelegate: NSObject, NSSearchFieldDelegate {
         } else {
             control.stringValue = ""
             textView.string = ""
+            if control === left { pickedLeft = nil } else if control === right { pickedRight = nil }
         }
         return true
     }

@@ -139,8 +139,8 @@ enum S {
     static let newTabTitle      = t("新規", "New")
     static let menuOpenByPath   = t("パスを指定して開く…", "Open by Path…")
     static let pathDialogTitle  = t("パスを指定して開く", "Open by Path")
-    static let pathDialogMessage = t("コピーしたパスを貼り付けます。ssh 先は host:/パス でも指定できます。片方だけなら、もう片方は今のままです。",
-                                     "Paste copied paths. A server can be given as host:/path. If you fill only one, the other stays as it is.")
+    static let pathDialogMessage = t("パスを貼り付けるか、「選ぶ…」から指定します。ssh 先は host:/パス でも指定できます。片方だけなら、もう片方は今のままです。",
+                                     "Paste paths or click “Choose…”. A server can be given as host:/path. If you fill only one, the other stays as it is.")
     static let pathPlaceholder  = t("空のままなら今のまま（~/ も使えます）", "Leave empty to keep the current one (~/ works)")
     static let pathOpen         = t("開く", "Open")
     static let pathCancel       = t("キャンセル", "Cancel")
@@ -150,7 +150,17 @@ enum S {
         t("絶対パスか ~/ で始めてください: \(p)", "Start with an absolute path or ~/ : \(p)")
     }
     static let openTitle        = t("比べる 2 つのファイルを選ぶ", "Choose the two files to compare")
-    static let openTwo          = t("ファイルは 2 つ選んでください", "Please choose exactly two files")
+    static let openFirstMessage = t("2 つ選んで開くか、1 つ（左）を選んで続けて右を選びます",
+                                    "Choose two items to open now, or one for the left to choose the right next.")
+    static let openSecondTitle  = t("右を選ぶ（2 / 2）", "Choose the Right (2 of 2)")
+    static func openSecondMessage(left: String, isFolder: Bool) -> String {
+        if isFolder {
+            return t("左: \(left) — 右に置くフォルダを選ぶ", "Left: \(left) — Choose the folder for the right")
+        }
+        return t("左: \(left) — 右に置くファイルを選ぶ", "Left: \(left) — Choose the file for the right")
+    }
+    static let openSecondPrompt = t("開く", "Open")
+    static let openTooMany      = t("1 つ（左）か 2 つ選んでください", "Please choose one item (for the left) or two items.")
     static let identical        = t("違いはありません", "No differences")
     static let spotsHeader      = t("違い", "Differences")
     static let structuredRoot   = t("（ルート）", "(root)")
