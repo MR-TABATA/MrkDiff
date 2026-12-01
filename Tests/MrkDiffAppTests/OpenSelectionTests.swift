@@ -47,4 +47,62 @@ final class OpenSelectionTests: XCTestCase {
         XCTAssertEqual(OpenSelection.leftContextLabel(for: URL(fileURLWithPath: "/Users/alice/dirA/config.json")), "dirA/config.json")
         XCTAssertEqual(OpenSelection.leftContextLabel(for: URL(fileURLWithPath: "/config.json")), "config.json")
     }
+
+    func testInitialDirectory() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("openselection-init-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let file = root.appendingPathComponent("sample.txt")
+        try Data("x".utf8).write(to: file)
+
+        XCTAssertEqual(OpenSelection.initialDirectory(for: file.path), root.standardizedFileURL)
+        XCTAssertEqual(OpenSelection.initialDirectory(for: root.path), root.standardizedFileURL)
+        XCTAssertNil(OpenSelection.initialDirectory(for: ""))
+        XCTAssertNil(OpenSelection.initialDirectory(for: "host:/etc/hosts"))
+        XCTAssertNil(OpenSelection.initialDirectory(for: "clipboard"))
+        XCTAssertNil(OpenSelection.initialDirectory(for: "/no/such/path/\(UUID().uuidString)"))
+    }
+
+    func testResolvePathFieldPreservesSpecialCharactersWhenUnedited() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("openselection-pick-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let special = root.appendingPathComponent("a\\b trailing ")
+        try Data("x".utf8).write(to: special)
+        let other = root.appendingPathComponent("other.txt")
+        try Data("y".utf8).write(to: other)
+
+        let picked = OpenSelection.PickedPath(text: special.path, url: special)
+        XCTAssertEqual(try OpenSelection.resolvePathField(raw: special.path, picked: picked), .local(special.standardizedFileURL))
+        XCTAssertEqual(try OpenSelection.resolvePathField(raw: other.path, picked: picked), .local(other.standardizedFileURL))
+        XCTAssertNil(try OpenSelection.resolvePathField(raw: "", picked: picked))
+
+        try FileManager.default.removeItem(at: special)
+        XCTAssertThrowsError(try OpenSelection.resolvePathField(raw: special.path, picked: picked)) {
+            XCTAssertEqual($0 as? PathInput.Failure, .notFound(special.path))
+        }
+    }
+
+    func testLocalTypeMismatch() {
+        let file = Endpoint.local(URL(fileURLWithPath: "/a/one.txt"))
+        let file2 = Endpoint.local(URL(fileURLWithPath: "/b/two.txt"))
+        let dir = Endpoint.local(URL(fileURLWithPath: "/a/dirA"))
+        let dir2 = Endpoint.local(URL(fileURLWithPath: "/b/dirB"))
+        let remote = Endpoint.remote(RemoteSpec(host: "srv", path: "/etc/hosts"))
+        let isDir: (URL) -> Bool = { $0.lastPathComponent.hasPrefix("dir") }
+
+        XCTAssertNil(OpenSelection.localTypeMismatch(left: file, right: file2, isFolder: isDir))
+        XCTAssertNil(OpenSelection.localTypeMismatch(left: dir, right: dir2, isFolder: isDir))
+        XCTAssertNil(OpenSelection.localTypeMismatch(left: file, right: nil, isFolder: isDir))
+        XCTAssertNil(OpenSelection.localTypeMismatch(left: dir, right: remote, isFolder: isDir))
+
+        let mismatch1 = OpenSelection.localTypeMismatch(left: file, right: dir, isFolder: isDir)
+        XCTAssertEqual(mismatch1?.0, "one.txt")
+        XCTAssertEqual(mismatch1?.1, "dirA")
+        let mismatch2 = OpenSelection.localTypeMismatch(left: dir, right: file, isFolder: isDir)
+        XCTAssertEqual(mismatch2?.0, "dirA")
+        XCTAssertEqual(mismatch2?.1, "one.txt")
+    }
 }
