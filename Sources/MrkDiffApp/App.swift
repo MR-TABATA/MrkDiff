@@ -1,5 +1,4 @@
 import AppKit
-import MrLicense
 
 /// Debug-only capture mode keeps screenshot recipes from touching user persistence.
 enum CaptureMode {
@@ -48,7 +47,6 @@ public enum MrkDiffApp {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidation, NSMenuItemValidation {
 
     private var windows: [MainWindowController] = []
-    private let license = LicenseController()
     private var preferences: PreferencesWindowController?
     private var about: AboutWindowController?
 
@@ -63,7 +61,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
             }
         }
         buildMenu()
-        if !CaptureMode.isEnabled { license.activate() }
         NSApp.activate(ignoringOtherApps: true)
 
         // 引数に 2 つ来ていればそれを開く（`open -a "MrkDiff" a.bin b.bin` と、開発中の直起動）。
@@ -148,9 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
 
     @discardableResult
     private func newWindow() -> MainWindowController {
-        let w = MainWindowController(access: { [weak self] in self?.license.access ?? .licensed },
-                                     openLicense: { [weak self] in self?.license.openWindow() },
-                                     purchaseURL: LicenseConfig.shipping.purchaseURL)
+        let w = MainWindowController()
         windows.append(w)
         w.showWindow(nil)
         return w
@@ -297,8 +292,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
 
     @objc private func newDocument(_ sender: Any?) { newWindow() }
 
-    /// 「開く」は AppDelegate が受けるので、試用切れの灰色もここで。
-    func validateToolbarItem(_ item: NSToolbarItem) -> Bool { license.access.allowsUse }
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool { true }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(setLayoutAutomatic(_:)): item.state = Settings.textLayout == .automatic ? .on : .off
@@ -306,15 +300,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         case #selector(setLayoutUnified(_:)): item.state = Settings.textLayout == .unified ? .on : .off
         default: break
         }
-        return item.action == #selector(openTwoFiles(_:)) || item.action == #selector(openByPath(_:))
-            ? license.access.allowsUse : true
+        return true
     }
 
     @objc private func setLayoutAutomatic(_ sender: Any?) { Settings.textLayout = .automatic }
     @objc private func setLayoutSideBySide(_ sender: Any?) { Settings.textLayout = .sideBySide }
     @objc private func setLayoutUnified(_ sender: Any?) { Settings.textLayout = .unified }
-
-    @objc private func openLicense(_ sender: Any?) { license.openWindow() }
 
     @objc private func openAbout(_ sender: Any?) {
         let controller = about ?? AboutWindowController()
@@ -336,10 +327,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
         let about = NSMenuItem(title: S.menuAbout, action: #selector(openAbout(_:)), keyEquivalent: "")
         about.target = self
         appMenu.addItem(about)
-        // 「ライセンス…」は「…について」の直下、設定の上（MrkEditor・MrkDown と同じ並び）
-        let lic = NSMenuItem(title: S.menuLicense, action: #selector(openLicense(_:)), keyEquivalent: "")
-        lic.target = self
-        appMenu.addItem(lic)
         appMenu.addItem(.separator())
         let prefs = NSMenuItem(title: S.menuPreferences, action: #selector(openPreferences(_:)), keyEquivalent: ",")
         prefs.target = self
@@ -484,81 +471,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSToolbarItemValidatio
 
         NSApp.mainMenu = main
     }
-}
-
-/// ライセンスの状態と窓。**この app は全部が有償**なので、MrkEditor のように core へ
-/// 「権利」を差し込む形ではなく、ここが状態を持つだけ。何を制限するか（試用の形）は未決で、
-/// いまは窓とメニューだけ ── 販売設定が空のあいだは「販売の準備中」と出て、ネットへ出ない。
-@MainActor
-final class LicenseController {
-    private let config: LicenseConfig
-    private let license: LicenseManager
-    private(set) var state: LicenseState { didSet { NotificationCenter.default.post(name: .accessChanged, object: nil) } }
-    private var window: LicenseWindowController?
-    private let trialStore: TrialStore
-
-    init(config: LicenseConfig = .shipping) {
-        self.config = config
-        self.license = config.makeManager()
-        // 起動時はネットワークに触らない（保存済みの答えだけを見る）。
-        self.state = CaptureMode.isEnabled ? .none : license.currentState()
-        // 試用の始まりは、ライセンスと同じ Keychain のサービスに別の鍵で。
-        self.trialStore = TrialStore(store: KeychainSecretStore(service: config.keychainService), secret: config.recordSecret)
-    }
-
-    var isEntitled: Bool { state.isEntitled }
-
-    /// いま比較してよいか。買っていれば常に。買っていなければ試用の間だけ。
-    var access: Access {
-        if CaptureMode.isEnabled { return .licensed }
-        if isEntitled { return .licensed }
-        var now = Date()
-        #if DEBUG
-        // 試用切れの画面を見るための逃げ道。配布ビルドには存在しない。
-        //   MRKDIFF_TRIAL_DAYS_AGO=20 open -a "MrkDiff"
-        if let raw = ProcessInfo.processInfo.environment["MRKDIFF_TRIAL_DAYS_AGO"], let days = Double(raw) {
-            now = trialStore.trial().start.addingTimeInterval(days * 86_400)
-        }
-        #endif
-        switch trialStore.trial().state(now: now) {
-        case .active(let until):  return .trial(until: until)
-        case .expired(let since): return .expired(since: since)
-        }
-    }
-
-    /// 起動後に 1 度。再検証は裏で、失敗しても何も起きない（猶予の中なら状態は変わらない）。
-    func activate() {
-        Task { @MainActor in
-            let refreshed = await license.refresh()
-            self.state = refreshed
-            self.window?.show(state: refreshed, keySuffix: self.license.displayKey())
-        }
-    }
-
-    func openWindow() {
-        let controller = window ?? LicenseWindowController(
-            config: config,
-            activate: { [weak self] key in
-                guard let self else { return .none }
-                let s = try await self.license.activate(key: key)
-                self.state = s
-                return s
-            },
-            deactivate: { [weak self] in
-                guard let self else { return (.none, true) }
-                let released = await self.license.deactivate()
-                self.state = .none
-                return (.none, released)
-            }
-        )
-        window = controller
-        controller.show(state: state, keySuffix: license.displayKey())
-    }
-}
-
-extension Notification.Name {
-    /// ライセンスの状態が変わった（鍵を入れた・外した）。窓が表示を引き直す。
-    static let accessChanged = Notification.Name("MrkDiff.accessChanged")
 }
 
 /// 「パスを指定して開く」のフォーム組み立て、入力欄（Esc 処理）、左右「選ぶ…」ボタンの動き。

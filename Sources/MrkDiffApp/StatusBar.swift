@@ -13,7 +13,7 @@ final class StatusBar: NSView {
     /// 「2 / 3」を押したとき（一覧の出し入れ）。
     var onShowList: ((NSButton) -> Void)?
 
-    init(summary: NSTextField, accessNote: NSTextField) {
+    init(summary: NSTextField) {
         super.init(frame: .zero)
         wantsLayer = true
         summary.font = .systemFont(ofSize: 12)
@@ -23,7 +23,6 @@ final class StatusBar: NSView {
         info.font = .systemFont(ofSize: 11)
         info.textColor = .tertiaryLabelColor
         info.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        accessNote.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
 
         counter.bezelStyle = .inline
         counter.isBordered = false
@@ -46,7 +45,7 @@ final class StatusBar: NSView {
         dirty.stringValue = "● " + S.t("未保存", "Unsaved")
         dirty.isHidden = true
         dirty.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let row = NSStackView(views: [summary, info, dirty, accessNote, counter, up, down])
+        let row = NSStackView(views: [summary, info, dirty, counter, up, down])
         row.orientation = .horizontal
         row.spacing = 12
         row.edgeInsets = NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 12)

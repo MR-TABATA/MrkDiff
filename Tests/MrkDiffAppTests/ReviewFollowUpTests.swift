@@ -349,7 +349,6 @@ final class MergeToolExitCodeTests: XCTestCase {
         p.executableURL = binary
         p.arguments = ["--capture"] + args
         var env = ProcessInfo.processInfo.environment
-        env["MRKDIFF_KEYCHAIN_SERVICE"] = "com.aaedit.MrkDiff.license.dev"
         if let auto { env["MRKDIFF_MERGE3_AUTO"] = auto } else { env.removeValue(forKey: "MRKDIFF_MERGE3_AUTO") }
         p.environment = env
         let err = Pipe()

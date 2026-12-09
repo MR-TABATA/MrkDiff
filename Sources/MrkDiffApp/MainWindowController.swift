@@ -65,8 +65,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 閉じた比較（⌘⇧T で、いちばん新しいものから開き直す）。窓ごと。
     private var closedComparisons = ClosedComparisons()
     /// 買っていない人向けの 1 行（試用中 ── ◯月◯日 ◯:◯◯ まで）。買っていれば空。
-    private let accessNote = NSTextField(labelWithString: "")
-    private lazy var statusBar = StatusBar(summary: summary, accessNote: accessNote)
+    private lazy var statusBar = StatusBar(summary: summary)
     private lazy var pathA = PathBarView(fallback: labelA)
     private lazy var pathB = PathBarView(fallback: labelB)
     private let spotsPopover = NSPopover()
@@ -84,11 +83,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         get { UserDefaults.standard.object(forKey: Self.historyVisibleKey) as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: Self.historyVisibleKey) }
     }
-    /// 試用が終わったときに表の代わりに出す板。
-    private let lock = LockView()
-    private let access: () -> Access
-    private let openLicense: () -> Void
-    private let purchaseURL: URL?
 
     /// 1 タブぶんの状態。表の View も持つ ── タブを切り替えても作り直さない
     /// （スクロール位置や選んでいた違いがそのまま残る）。
@@ -220,10 +214,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var isBinaryPane: Bool { pane is HexTable }
     private let timelineBar = TimeMachineTimelineBar()
 
-    init(access: @escaping () -> Access, openLicense: @escaping () -> Void, purchaseURL: URL?) {
-        self.access = access
-        self.openLicense = openLicense
-        self.purchaseURL = purchaseURL
+    init() {
         let window = ComparisonWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 680),
                                       styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                       backing: .buffered, defer: false)
@@ -257,10 +248,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         tabs.onClose = { [weak self] i in self?.closeTab(at: i) }
         reloadTabs()
         refreshRecents(showing: !CaptureMode.isEnabled)
-        applyAccess()
-        NotificationCenter.default.addObserver(forName: .accessChanged, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.applyAccess() }
-        }
         applyColors()
         NotificationCenter.default.addObserver(forName: .settingsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.applyColors(); self?.refreshNameLabels() }
@@ -288,34 +275,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         window?.backgroundColor = t.isSystem ? .windowBackgroundColor : t.chromeBackground
         for l in [labelA, labelB] { l.textColor = t.chromeText }
         summary.textColor = t.chromeSecondaryText
-        accessNote.textColor = t.chromeSecondaryText
         spots.applyColors()
         statusBar.applyColors(t)
         historyPanel.applyColors(t)
         tabs.applyColors()
     }
-
-    // MARK: - 試用・ライセンス
-
-    /// 買っていなければ 1 行出す。試用が終わっていれば表を隠して板を出す。
-    private func applyAccess() {
-        switch access() {
-        case .licensed:
-            accessNote.stringValue = ""
-            lock.isHidden = true
-        case .trial(let until):
-            accessNote.stringValue = S.trialUntil(until)
-            lock.isHidden = true
-        case .expired:
-            accessNote.stringValue = S.trialOver
-            lock.isHidden = false
-            lock.window?.makeFirstResponder(nil)
-        }
-        accessNote.isHidden = accessNote.stringValue.isEmpty
-    }
-
-    /// 試用が終わっていれば何もさせない（ドロップ・開く・メニュー）。
-    private var mayUse: Bool { access().allowsUse }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
 
@@ -324,7 +288,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 新しい比較をタブとして開く。**今のタブがまだ空なら、そこへ入れる**
     /// （空タブを積み上げない）。フォルダ一覧の行を開いたときも、ここを通る。
     func openNewComparison(a: URL, b: URL) {
-        guard mayUse else { NSSound.beep(); return }
         closeTimelineBar()
         if current.urlA != nil || current.urlB != nil || current.pendingA != nil || current.hasRemote {
             sessions.append(Session())
@@ -337,7 +300,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 開けたら true。開けなかったら false（`git mergetool` から呼ばれたときは、呼び出し側が、終了コード 1 で終わる）。
     @discardableResult
     func openMerge3(mine: URL, base: URL, theirs: URL, output: URL?, waitForExit: Bool = false) -> Bool {
-        guard mayUse else { NSSound.beep(); return false }
         switch Merge3Pane.load(mine: mine, base: base, theirs: theirs, output: output, allowMissingBase: waitForExit) {
         case .failure(let error):
             FileHandle.standardError.write(Data(("MrkDiff: " + error.message + "\n").utf8))
@@ -392,7 +354,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 「パスを指定して開く」。両方あれば新しいタブで比べる。片方だけなら、その側だけ差し替える
     /// （「左を選び直す」と同じ扱い）。
     func openPaths(left: URL?, right: URL?) {
-        guard mayUse else { NSSound.beep(); return }
         switch (left, right) {
         case let (a?, b?): openNewComparison(a: a, b: b)
         case let (a?, nil): replace(a, forA: true)
@@ -408,7 +369,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 返り値は、開けなかったときの理由（ダイアログに出す）。
     @discardableResult
     func openEndpoints(left: Endpoint?, right: Endpoint?) -> String? {
-        guard mayUse else { NSSound.beep(); return nil }
         if left?.remote == nil, right?.remote == nil {
             openPaths(left: left?.localURL, right: right?.localURL)
             return nil
@@ -453,7 +413,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             openNewComparison(a: localA, b: localB)
             return
         }
-        guard mayUse else { NSSound.beep(); return }
         let tabInUse = current.urlA != nil || current.urlB != nil || current.pendingA != nil
             || current.hasRemote || current.isClipboardA || current.isClipboardB
         if tabInUse {
@@ -483,7 +442,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// ssh 先を含む組を、繋いで・取って・比べる。繋ぐ間はタブに「繋いでいます」を出し、裏で進める。
     /// 失敗は、そのタブに理由を出す（ダイアログは閉じたあとなので）。
     private func loadEndpoints(a: Endpoint, b: Endpoint, in session: Session) {
-        guard mayUse else { NSSound.beep(); return }
         session.pendingA = nil
         if session.remoteA != a.remote || session.remoteB != b.remote || session.urlA != a.localURL || session.urlB != b.localURL {
             session.mergeMarks = []
@@ -695,7 +653,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 手元の 2 つ（ssh 先は取ってきた写し）を読んで比べる。
     private func reloadLocal(a: URL, b: URL, target: Session) {
-        guard mayUse else { NSSound.beep(); return }
         let session = target
         session.pendingA = nil
         if session.urlA != a || session.urlB != b { session.mergeMarks = [] }
@@ -1135,11 +1092,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 編集の内容を、ファイルへ書く（⌘S）。書く直前に、ディスクが読み込んだときのままか確かめる。
     @objc func saveEdits(_ sender: Any?) {
         if let merge = pane as? Merge3Pane {
-            guard mayUse, merge.isDirty else { NSSound.beep(); return }
+            guard merge.isDirty else { NSSound.beep(); return }
             save(merge: merge)
             return
         }
-        guard mayUse, let editor = pane as? TextEditPane, editor.isDirty else { NSSound.beep(); return }
+        guard let editor = pane as? TextEditPane, editor.isDirty else { NSSound.beep(); return }
         save(editor: editor)
     }
 
@@ -1256,7 +1213,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 編集モードの出入り（⌘E）。比較をやり直して、画面を差し替える。
     @objc func toggleEditMode(_ sender: Any?) {
-        guard mayUse, let a = urlA, let b = urlB, pane is TextTable || pane is TextEditPane || pane is CSVPane else { NSSound.beep(); return }
+        guard let a = urlA, let b = urlB, pane is TextTable || pane is TextEditPane || pane is CSVPane else { NSSound.beep(); return }
         if current.editMode, !resolveUnsaved(current) { return }   // 抜ける前に、未保存の確認
         if !current.editMode, let csv = pane as? CSVPane, csv.byteCount > Self.editableByteLimit { NSSound.beep(); return }
         if !current.editMode, let table = pane as? TextTable {
@@ -1454,7 +1411,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 履歴の行を押した：**その変更の「後」（その版）と「前」（1 つ古い版）を比べる。**
     /// A ＝ 後（左）、B ＝ 前（右）。最初の版には前が無いので、空と比べる。同じ行をもう一度押すと、やめる。
     private func selectHistory(_ item: HistoryItem, older: HistoryItem?) {
-        guard mayUse, urlA != nil, urlB != nil else { NSSound.beep(); return }
+        guard urlA != nil, urlB != nil else { NSSound.beep(); return }
         if selectedHistoryID == item.id { exitHistoryPreview(); return }
         selectedHistoryID = item.id
         historyPanel.setSelected(item.id)
@@ -1585,7 +1542,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// ⌘V（ペースト）でクリップボードを取り込む。
     /// 片側待ちの状態なら相手側へ入れ、比較中なら右側を差し替え、空なら左側へ置いて相手を待つ。
     @objc func paste(_ sender: Any?) {
-        guard mayUse else { NSSound.beep(); return }
         // 1. 片方（左）がドロップ待ちの状態（スクショの状態）
         if let pending = current.pendingA {
             completeWaitingComparisonWithClipboard(pending: pending)
@@ -1655,7 +1611,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private func replaceWithClipboard(forA: Bool) {
-        guard mayUse else { NSSound.beep(); return }
         do {
             let (fileURL, tempRoot) = try ClipboardAccess.makeTemporaryFile()
             // 古い置き場は、新しい側を読み込んだあとに消す（読み込みを始める前に消さない）。
@@ -1685,7 +1640,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 片側だけ開いていれば（ドロップ待ちを含む）、もう片方をクリップボードにして即座に比較。
     /// 空、または両方開いているならファイル選択ダイアログを出して選んだファイル vs クリップボードを比較。
     @objc func compareWithClipboard(_ sender: Any?) {
-        guard mayUse else { NSSound.beep(); return }
         switch ClipboardCompareAction.decide(urlA: urlA, urlB: urlB, pendingA: pendingA) {
         case .completeWaiting:
             if let pending = pendingA { completeWaitingComparisonWithClipboard(pending: pending) }
@@ -1722,48 +1676,48 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(clearComparison(_:)):
-            return mayUse && (sessions.count > 1 || pane != nil)
+            return (sessions.count > 1 || pane != nil)
         case #selector(reopenClosedComparison(_:)):
-            return mayUse && !closedComparisons.isEmpty
+            return !closedComparisons.isEmpty
         case #selector(nextSpot(_:)), #selector(previousSpot(_:)):
-            return pane != nil && mayUse
+            return pane != nil
         case #selector(toggleHistory(_:)):
             item.state = historyShown ? .on : .off
             if current.pane is Merge3Pane { return false }
             return true
         case #selector(saveEdits(_:)):
-            return mayUse && ((pane as? TextEditPane)?.isDirty == true || (pane as? Merge3Pane)?.isDirty == true)
+            return ((pane as? TextEditPane)?.isDirty == true || (pane as? Merge3Pane)?.isDirty == true)
         case #selector(toggleEditMode(_:)):
             item.state = current.editMode && pane is TextEditPane ? .on : .off
-            guard mayUse, pane is TextEditPane || pane is TextTable || pane is CSVPane else { return false }
+            guard pane is TextEditPane || pane is TextTable || pane is CSVPane else { return false }
             if let csv = pane as? CSVPane { return csv.byteCount <= Self.editableByteLimit }
             if let table = pane as? TextTable {
                 return table.isMergeable && table.rows.diff.left.data.count + table.rows.diff.right.data.count <= Self.editableByteLimit
             }
             return true
         case #selector(scrollToTop(_:)), #selector(scrollToBottom(_:)):
-            return mayUse && paneScrollView != nil
+            return paneScrollView != nil
         case #selector(replaceA(_:)), #selector(replaceB(_:)),
              #selector(replaceLeftWithClipboard(_:)), #selector(replaceRightWithClipboard(_:)),
              #selector(compareWithClipboard(_:)),
              #selector(paste(_:)):
-            return mayUse
+            return true
         case #selector(openLeftInEditor(_:)):
-            return mayUse && urlA != nil && canOpenInEditor && current.remoteA == nil && !current.isClipboardA
+            return urlA != nil && canOpenInEditor && current.remoteA == nil && !current.isClipboardA
         case #selector(openRightInEditor(_:)):
-            return mayUse && urlB != nil && canOpenInEditor && current.remoteB == nil && !current.isClipboardB
+            return urlB != nil && canOpenInEditor && current.remoteB == nil && !current.isClipboardB
         case #selector(applyLeftToRight(_:)):
-            if let editor = pane as? TextEditPane { return mayUse && editor.selectedHunk != nil && editor.canApply(into: .right) }
-            return mayUse && currentMergeHunk != nil && !current.isClipboardB
+            if let editor = pane as? TextEditPane { return editor.selectedHunk != nil && editor.canApply(into: .right) }
+            return currentMergeHunk != nil && !current.isClipboardB
         case #selector(applyRightToLeft(_:)):
-            if let editor = pane as? TextEditPane { return mayUse && editor.selectedHunk != nil && editor.canApply(into: .left) }
-            return mayUse && currentMergeHunk != nil && !current.isClipboardA
+            if let editor = pane as? TextEditPane { return editor.selectedHunk != nil && editor.canApply(into: .left) }
+            return currentMergeHunk != nil && !current.isClipboardA
         case #selector(undoMerge(_:)):
             return canUndoMerge
         case #selector(redoMerge(_:)):
             return canRedoMerge
         case #selector(openTimeMachineSnapshot(_:)):
-            return mayUse && (urlA != nil || urlB != nil)
+            return (urlA != nil || urlB != nil)
         default:
             return true
         }
@@ -1772,7 +1726,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: - タイムマシン（タイムラインスライダーで過去の状態へ遷移）
 
     @objc func openTimeMachineSnapshot(_ sender: Any?) {
-        guard mayUse, urlA != nil || urlB != nil else { NSSound.beep(); return }
+        guard urlA != nil || urlB != nil else { NSSound.beep(); return }
         if timelineBar.isHidden {
             timelineBar.emptyMessage = current.keptOutReason ?? S.timeMachineEmpty
             timelineBar.configure(urlA: urlA, urlB: urlB)
@@ -1907,7 +1861,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func openRightInEditor(_ sender: Any?) { openInEditor(current.remoteB == nil ? urlB : nil) }
 
     private func openInEditor(_ url: URL?) {
-        guard mayUse, let url, canOpenInEditor else { NSSound.beep(); return }
+        guard let url, canOpenInEditor else { NSSound.beep(); return }
         let editor = isBinaryPane ? Settings.hexEditorURL : Settings.textEditorURL
         if let editor {
             NSWorkspace.shared.open([url], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration())
@@ -1970,12 +1924,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func applyChecked(_ sender: Any?) {
         // 編集表示は、メモリ上の本文への適用で、その場で終わる（読み直しを待たない）。
         if let editor = pane as? TextEditPane {
-            guard mayUse else { NSSound.beep(); return }
             editor.applyChecked()
             refreshTextApplyBar()
             return
         }
-        guard mayUse, let table = pane as? TextTable else { NSSound.beep(); return }
+        guard let table = pane as? TextTable else { NSSound.beep(); return }
         checkedQueue = table.checks.sorted { $0.key > $1.key }.map { ($0.key, $0.value) }
         checkedSession = current
         stepChecked()
@@ -1986,7 +1939,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             cancelChecked(); return
         }
         let (index, target) = checkedQueue.removeFirst()
-        guard mayUse, let t = pane as? TextTable,
+        guard let t = pane as? TextTable,
               !(target == .right ? session.isClipboardB : session.isClipboardA),
               let spot = t.selectSpot(index) else { NSSound.beep(); cancelChecked(); return }
         spots.select(spot)
@@ -2029,10 +1982,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func applyMerge(into target: TextRows.MergeTarget) -> Bool {
         // 編集中は、ファイルでなく、画面の本文へ適用する（保存は ⌘S。⌘Z で戻せる）。
         if let editor = pane as? TextEditPane {
-            guard mayUse, let index = editor.selectedHunk else { NSSound.beep(); return false }
+            guard let index = editor.selectedHunk else { NSSound.beep(); return false }
             return editor.applyHunk(index, into: target)
         }
-        guard mayUse, let (rows, index) = currentMergeHunk,
+        guard let (rows, index) = currentMergeHunk,
               let urlA, let urlB,
               let result = rows.mergeResult(hunk: index, into: target) else { NSSound.beep(); return false }
         let data = result.data
@@ -2090,9 +2043,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 切り替えたあとの記録は捨てる）。**書いた後に別の場所で変えられていたら戻さない** ──
     /// 戻すと、その変更を黙って消してしまう。
     @objc func undoMerge(_ sender: Any?) {
-        if let merge = pane as? Merge3Pane { guard mayUse else { NSSound.beep(); return }; merge.undo(); return }
-        if let editor = pane as? TextEditPane { guard mayUse else { NSSound.beep(); return }; editor.undo(); return }   // 編集中は、編集の取り消し
-        guard mayUse, let urlA, let urlB else { NSSound.beep(); return }
+        if let merge = pane as? Merge3Pane { merge.undo(); return }
+        if let editor = pane as? TextEditPane { editor.undo(); return }   // 編集中は、編集の取り消し
+        guard let urlA, let urlB else { NSSound.beep(); return }
         let session = current
         while let last = session.mergeHistory.last, last.url != urlA, last.url != urlB {
             session.mergeHistory.removeLast()
@@ -2143,9 +2096,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 戻した適用をやり直す（⌘⇧Z）。戻した直後の中身のままのときだけ ── 戻したあとに
     /// 別の場所で変えられていたら、その変更を消さない。
     @objc func redoMerge(_ sender: Any?) {
-        if let merge = pane as? Merge3Pane { guard mayUse else { NSSound.beep(); return }; merge.redo(); return }
-        if let editor = pane as? TextEditPane { guard mayUse else { NSSound.beep(); return }; editor.redo(); return }
-        guard mayUse, let urlA, let urlB else { NSSound.beep(); return }
+        if let merge = pane as? Merge3Pane { merge.redo(); return }
+        if let editor = pane as? TextEditPane { editor.redo(); return }
+        guard let urlA, let urlB else { NSSound.beep(); return }
         let session = current
         while let last = session.mergeRedo.last, last.url != urlA, last.url != urlB {
             session.mergeRedo.removeLast()
@@ -2194,9 +2147,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private var canUndoMerge: Bool {
-        if let merge = pane as? Merge3Pane { return mayUse && merge.canUndo }
-        if let editor = pane as? TextEditPane { return mayUse && editor.canUndo }
-        guard mayUse, let urlA, let urlB else { return false }
+        if let merge = pane as? Merge3Pane { return merge.canUndo }
+        if let editor = pane as? TextEditPane { return editor.canUndo }
+        guard let urlA, let urlB else { return false }
         if current.mergeHistory.contains(where: { $0.url == urlA || $0.url == urlB }) {
             return true
         }
@@ -2205,9 +2158,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private var canRedoMerge: Bool {
-        if let merge = pane as? Merge3Pane { return mayUse && merge.canRedo }
-        if let editor = pane as? TextEditPane { return mayUse && editor.canRedo }
-        guard mayUse, let urlA, let urlB else { return false }
+        if let merge = pane as? Merge3Pane { return merge.canRedo }
+        if let editor = pane as? TextEditPane { return editor.canRedo }
+        guard let urlA, let urlB else { return false }
         if current.mergeRedo.contains(where: { $0.url == urlA || $0.url == urlB }) {
             return true
         }
@@ -2228,7 +2181,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// ファイル ▸ 閉じた比較を開き直す（⌘⇧T）。いちばん新しく閉じた組を新しいタブで開く。
     @objc func reopenClosedComparison(_ sender: Any?) {
-        guard mayUse else { NSSound.beep(); return }
         guard let entry = closedComparisons.pop() else { NSSound.beep(); return }
         openNewComparison(a: entry.a, b: entry.b)
     }
@@ -2237,7 +2189,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 1 つで、組がもうあるなら**落とした側だけ差し替える**（左半分なら A、右半分なら B）。
     /// 組が無ければ、もう 1 つを待つ。
     func drop(urls: [URL], at point: NSPoint?) {
-        guard mayUse else { NSSound.beep(); return }
         let files = urls.filter {
             let v = try? $0.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
             return v?.isRegularFile == true || v?.isDirectory == true
@@ -2271,7 +2222,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func scrollToBottom(_ sender: Any?) { scrollPane(toBottom: true) }
 
     private func scrollPane(toBottom: Bool) {
-        guard mayUse, let scroll = paneScrollView, let doc = scroll.documentView else { NSSound.beep(); return }
+        guard let scroll = paneScrollView, let doc = scroll.documentView else { NSSound.beep(); return }
         let clip = scroll.contentView
         let y = toBottom ? max(0, doc.frame.height - clip.bounds.height) : 0
         clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
@@ -2281,7 +2232,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 表にキー入力を渡す（fn+↑↓ の PageUp／PageDown、↑↓ の 1 行移動が効くように）。
     /// 渡さないと、ファイルを開いた直後はどのキーも受け手がいない。
     private func focusPaneTable() {
-        guard mayUse else { return }
         // 編集表示は、本文にキーを渡す（渡さないと、見出しの `⋯` ボタンが、最初の受け手になり、青い印が出る）。
         if let editor = pane as? TextEditPane { window?.makeFirstResponder(editor.leftTextView); return }
         guard let table = paneScrollView?.documentView as? NSTableView else { return }
@@ -2363,8 +2313,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 組が無いときは「前へ／次へ」を灰色に。「開く」だけは常に。
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
         switch Tool(rawValue: item.itemIdentifier.rawValue) {
-        case .open, .none: return mayUse
-        case .timeMachine: return mayUse && (urlA != nil || urlB != nil)
+        case .open, .none: return true
+        case .timeMachine: return (urlA != nil || urlB != nil)
         }
     }
 
@@ -2411,11 +2361,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                                         nameHead(path: pathB, button: moreB, side: #selector(showMoreB(_:)))])
         names.orientation = .horizontal
         names.distribution = .fillEqually
-
-        accessNote.font = .systemFont(ofSize: 11)
-        accessNote.textColor = .secondaryLabelColor
-        accessNote.alignment = .right
-        accessNote.setContentHuggingPriority(.required, for: .horizontal)
 
         let header = NSStackView(views: [names])
         header.orientation = .vertical
@@ -2500,19 +2445,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             tabs.scrollView.topAnchor.constraint(equalTo: content.topAnchor),
             tabs.scrollView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             tabsWidthConstraint,
-        ])
-
-        // 試用切れの板。表の上に被せる（表そのものは残しておき、鍵を入れたら戻る）。
-        lock.onLicense = { [weak self] in self?.openLicense() }
-        lock.onBuy = { [weak self] in if let u = self?.purchaseURL { NSWorkspace.shared.open(u) } }
-        lock.translatesAutoresizingMaskIntoConstraints = false
-        lock.isHidden = true
-        content.addSubview(lock)
-        NSLayoutConstraint.activate([
-            lock.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            lock.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            lock.topAnchor.constraint(equalTo: paneHost.topAnchor),
-            lock.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
 
         // 見出しを、左右の文字の列の真上へ（TextTable の並び: 行番号 56｜文字｜矢印の列 40｜行番号 56｜文字｜地図 16）。
@@ -2705,50 +2637,4 @@ final class DropView: NSView {
         let size = label.size(withAttributes: attrs)
         label.draw(at: NSPoint(x: half.midX - size.width / 2, y: half.midY - size.height / 2), withAttributes: attrs)
     }
-}
-
-/// 試用が終わったあとの板。理由と、次にできること（買う・鍵を入れる）だけを言う。
-final class LockView: NSView {
-    var onLicense: (() -> Void)?
-    var onBuy: (() -> Void)?
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        let title = NSTextField(labelWithString: S.trialOverTitle)
-        title.font = .systemFont(ofSize: 20, weight: .semibold)
-        title.alignment = .center
-        let body = NSTextField(wrappingLabelWithString: S.trialOverBody)
-        body.alignment = .center
-        body.textColor = .secondaryLabelColor
-        body.preferredMaxLayoutWidth = 420
-        let buy = NSButton(title: S.purchase, target: self, action: #selector(buyTapped))
-        buy.keyEquivalent = "\r"
-        let lic = NSButton(title: S.menuLicense, target: self, action: #selector(licenseTapped))
-        let buttons = NSStackView(views: [lic, buy])
-        buttons.orientation = .horizontal
-        buttons.spacing = 12
-        let stack = NSStackView(views: [title, body, buttons])
-        stack.orientation = .vertical
-        stack.alignment = .centerX
-        stack.spacing = 14
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) は使わない") }
-
-    override func updateLayer() {
-        layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-    }
-
-    /// 下の表へクリックやドロップを通さない。
-    override func mouseDown(with event: NSEvent) {}
-    override func hitTest(_ point: NSPoint) -> NSView? { isHidden ? nil : (super.hitTest(point) ?? self) }
-
-    @objc private func buyTapped() { onBuy?() }
-    @objc private func licenseTapped() { onLicense?() }
 }

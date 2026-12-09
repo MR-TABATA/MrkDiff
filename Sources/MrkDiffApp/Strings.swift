@@ -19,7 +19,6 @@ enum S {
     // MARK: - メニュー
 
     static let menuAbout        = t("MrkDiff について", "About MrkDiff")
-    static let menuLicense      = t("ライセンス…", "License…")
     static let menuPreferences  = t("設定…", "Settings…")
     static let prefsTitle       = t("設定", "Settings")
     static let prefsTheme       = t("配色:", "Theme:")
@@ -300,24 +299,6 @@ enum S {
         return f.string(from: NSNumber(value: n)) ?? String(n)
     }
 
-    // MARK: - 試用
-
-    static let trialOver         = t("試用は終わりました", "Trial over")
-    static let trialOverTitle    = t("14 日の試用が終わりました", "The 14-day trial is over")
-    static let trialOverBody     = t("ここまで使ってくださってありがとうございます。続けるにはライセンスをどうぞ。購入後に届くキーを「ライセンス…」から入れると、そのまま使えます。",
-                                     "Thank you for trying it. To keep going, please buy a license — paste the key from your purchase email under “License…” and everything comes back.")
-    static func trialUntil(_ until: Date) -> String {
-        let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .short
-        return t("試用中 ── \(f.string(from: until)) まで", "Trial — until \(f.string(from: until))")
-    }
-
-    // MARK: - ライセンス（MrkEditor と同じ文言）
-
-    static let windowTitle       = t("ライセンス", "License")
-    static let keyPlaceholder    = "XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"
-    static let activate          = t("有効化", "Activate")
-    static let deactivate        = t("この Mac から外す", "Remove from this Mac")
-    static let purchase          = t("購入…", "Buy…")
     static let working           = t("確認中…", "Checking…")
     static let remoteConnecting  = t("ssh 先へ繋いでいます…", "Connecting over ssh…")
     static func remoteMissing(_ what: String) -> String { t("ssh 先に見つかりません: \(what)", "Not found over ssh: \(what)") }
@@ -329,31 +310,6 @@ enum S {
     }
     static let remoteNeedsBoth   = t("ssh 先は、もう片方も指定してください（今のタブにもう片方が無いので）。",
                                      "Enter the other side too (this tab has no other side to pair with).")
-    static let statusNone        = t("未購入", "Not purchased")
-    static let statusActive      = t("有効", "Active")
-    static let statusLapsed      = t("期限切れ。もう一度インターネットに繋いで有効化してください。",
-                                     "Lapsed. Connect to the internet and activate again.")
-    static let statusRevoked     = t("このキーは無効になりました（返金・失効）。",
-                                     "This key is no longer valid (refunded or revoked).")
-    static let notSellable       = t("販売の準備中です。まだキーを発行していません。",
-                                     "Sales are not set up yet — no keys have been issued.")
-    static let failed            = t("有効化できませんでした", "Could not activate")
-    static let deactivatedButSlotHeld = t(
-        "この Mac からは外しました。ただしインターネットに繋がらなかったので、台数の枠は使われたままです。繋がるときにもう一度押すと戻ります。",
-        "Removed from this Mac. The activation slot was not released because the network was unreachable — press it again when you are online.")
-
-    static func statusActive(until: Date) -> String {
-        let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .none
-        return t("有効（\(f.string(from: until)) まで）", "Active until \(f.string(from: until))")
-    }
-    static func statusGrace(until: Date) -> String {
-        let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .none
-        return t("有効（オフラインのまま使用中。\(f.string(from: until)) までに接続してください）",
-                 "Active offline — please connect before \(f.string(from: until)).")
-    }
-    static func keySuffix(_ suffix: String) -> String {
-        t("キー ····\(suffix)", "Key ····\(suffix)")
-    }
 
     // MARK: - Git 連携
 
