@@ -36,7 +36,8 @@ open -n ".build/MrkDiff.app" --args a.bin b.bin
 swift test
 ```
 
-配布用（universal・.dmg）は `sh scripts/make_dmg.sh`（既定は ad-hoc 署名）。Developer ID 署名と公証は
+配布版（署名・公証済み dmg）の出し方は [RELEASING.md](RELEASING.md)。
+手元の確認用の dmg（universal・ad-hoc 署名）は `sh scripts/make_dmg.sh`。Developer ID 署名と公証は
 スクリプト冒頭のコメントのとおり、環境変数で指定する。バンドル ID は `com.aaedit.MrkDiff`。
 版番号は `VERSION` が正本。
 
