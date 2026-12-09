@@ -20,6 +20,10 @@ binaries (hex), folders, CSV/TSV tables, and three-way merges. The GUI for
 - **SQLite** — schema only.
 - Also: compare against a file over ssh, compare from the clipboard, tabs, and a history of past comparisons.
 
+## Download
+
+A signed and notarized `.dmg` for macOS 13 or later: [GitHub Releases](https://github.com/MR-TABATA/MrkDiff/releases/latest).
+
 ## Build
 
 Requires macOS 13 or later and Swift 5.9 or later.
